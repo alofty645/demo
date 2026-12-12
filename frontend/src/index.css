@@ -90,3 +90,32 @@ body {
 .excel-grid .ag-cell {
   user-select: none;
 }
+
+/* Save as PDF (print): keep the dark surfaces and colours, let the page grow */
+@media print {
+  @page {
+    size: A4 landscape;
+    margin: 0;
+  }
+  html {
+    background: var(--color-background);
+  }
+  body {
+    padding: 6mm;
+  }
+  /* Tooltips and menus left open by the click on "Save as PDF" */
+  [data-radix-popper-content-wrapper],
+  [data-sonner-toaster] {
+    display: none !important;
+  }
+  html,
+  body,
+  #root {
+    height: auto !important;
+    overflow: visible !important;
+  }
+  * {
+    print-color-adjust: exact;
+    -webkit-print-color-adjust: exact;
+  }
+}

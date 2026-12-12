@@ -1,0 +1,608 @@
+//! Shared dashboards: a named page of charts drawn from any tables, for a
+//! product or programme view that no single table's Dashboard tab gives.
+//!
+//! Each chart keeps its own table (`dashboard_charts.item_type_id`) and is
+//! worked out exactly like a chart on that table's tab ([`super::chart_data`],
+//! [`super::line_data`]), so every chart kind, link path, calculated column
+//! and chart filter behaves the same. Records are loaded once per table per
+//! request. Anyone can create and edit shared dashboards (no sign-in in the POC).
+
+use std::collections::HashMap;
+
+use axum::{
+    extract::{Path, Query, State},
+    Json,
+};
+use chrono::{DateTime, Utc};
+use serde::{Deserialize, Serialize};
+use serde_json::{json, Value};
+use sqlx::{PgConnection, PgPool};
+use uuid::Uuid;
+
+use super::engine::{self, Columns, Schema};
+use super::{
+    chart_data, line_data, problem, resolve_tz, validate_chart, ChartInput, DashboardChart,
+    ReorderInput, CHART_COLUMNS, MAX_CHARTS,
+};
+use crate::actor::Actor;
+use crate::audit::insert_outbox;
+use crate::error::{AppError, AppResult};
+use crate::routes::items::hydrate::get_item_type_by_slug;
+
+const MAX_NAME: usize = 120;
+const MAX_DESCRIPTION: usize = 500;
+
+#[derive(Debug, Serialize)]
+pub struct TableRef {
+    pub slug: String,
+    pub name: String,
+    pub icon: String,
+}
+
+#[derive(Debug, Serialize)]
+pub struct DashboardInfo {
+    pub id: Uuid,
+    pub name: String,
+    pub description: Option<String>,
+    pub chart_count: i64,
+    pub tables: Vec<TableRef>,
+    pub created_by: Option<String>,
+    pub created_at: DateTime<Utc>,
+    pub updated_at: DateTime<Utc>,
+}
+
+#[derive(Serialize)]
+pub struct SharedChart {
+    #[serde(flatten)]
+    pub chart: DashboardChart,
+    pub type_slug: String,
+    pub type_name: String,
+    pub type_icon: String,
+    pub data: Value,
+}
+
+#[derive(Serialize)]
+pub struct SharedDashboard {
+    #[serde(flatten)]
+    pub info: DashboardInfo,
+    pub charts: Vec<SharedChart>,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct DashboardInput {
+    pub name: Option<String>,
+    /// `null` clears it; absent leaves it alone on PATCH
+    #[serde(default, deserialize_with = "some_value")]
+    pub description: Option<Option<String>>,
+}
+
+fn some_value<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<Option<String>>, D::Error> {
+    Ok(Some(Option::deserialize(d)?))
+}
+
+#[derive(Debug, Deserialize)]
+pub struct SharedChartInput {
+    /// The table the chart counts (its slug); fixed once the chart exists
+    pub table: Option<String>,
+    #[serde(flatten)]
+    pub chart: ChartInput,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct TzQuery {
+    pub tz: Option<String>,
+}
+
+fn clean_name(name: Option<&str>) -> AppResult<String> {
+    let name = name.map(str::trim).unwrap_or_default();
+    if name.is_empty() {
+        return Err(AppError::field("name", "Give the dashboard a name"));
+    }
+    if name.chars().count() > MAX_NAME {
+        return Err(AppError::field(
+            "name",
+            format!("Keep the name to {} characters", MAX_NAME),
+        ));
+    }
+    Ok(name.to_string())
+}
+
+fn clean_description(description: Option<&str>) -> AppResult<Option<String>> {
+    let d = description.map(str::trim).filter(|d| !d.is_empty());
+    if d.is_some_and(|d| d.chars().count() > MAX_DESCRIPTION) {
+        return Err(AppError::field(
+            "description",
+            format!("Keep the description to {} characters", MAX_DESCRIPTION),
+        ));
+    }
+    Ok(d.map(String::from))
+}
+
+async fn name_taken(conn: &mut PgConnection, name: &str, except: Option<Uuid>) -> AppResult<()> {
+    let taken: bool = sqlx::query_scalar(
+        "SELECT EXISTS (SELECT 1 FROM dashboards WHERE lower(name) = lower($1) AND id IS DISTINCT FROM $2)",
+    )
+    .bind(name)
+    .bind(except)
+    .fetch_one(conn)
+    .await?;
+    if taken {
+        return Err(AppError::Conflict(format!(
+            "There is already a dashboard called \"{}\"",
+            name
+        )));
+    }
+    Ok(())
+}
+
+/// Summaries of the dashboards `ids` names, or every dashboard; by name.
+async fn infos(pool: &PgPool, id: Option<Uuid>) -> AppResult<Vec<DashboardInfo>> {
+    #[allow(clippy::type_complexity)]
+    let rows: Vec<(
+        Uuid,
+        String,
+        Option<String>,
+        Option<String>,
+        DateTime<Utc>,
+        DateTime<Utc>,
+        i64,
+    )> = sqlx::query_as(
+        r#"SELECT d.id, d.name, d.description, u.name, d.created_at, d.updated_at,
+                  (SELECT count(*) FROM dashboard_charts c WHERE c.dashboard_id = d.id)
+           FROM dashboards d LEFT JOIN users u ON u.id = d.created_by_id
+           WHERE $1::uuid IS NULL OR d.id = $1
+           ORDER BY lower(d.name)"#,
+    )
+    .bind(id)
+    .fetch_all(pool)
+    .await?;
+
+    // Tables each dashboard draws from, in the order their first chart appears
+    let tables: Vec<(Uuid, String, String, String)> = sqlx::query_as(
+        r#"SELECT c.dashboard_id, t.slug, t.name, t.icon
+           FROM dashboard_charts c JOIN item_types t ON t.id = c.item_type_id
+           WHERE c.dashboard_id IS NOT NULL AND ($1::uuid IS NULL OR c.dashboard_id = $1)
+           GROUP BY c.dashboard_id, t.slug, t.name, t.icon
+           ORDER BY c.dashboard_id, min(c.position)"#,
+    )
+    .bind(id)
+    .fetch_all(pool)
+    .await?;
+    let mut by_dashboard: HashMap<Uuid, Vec<TableRef>> = HashMap::new();
+    for (dashboard, slug, name, icon) in tables {
+        by_dashboard
+            .entry(dashboard)
+            .or_default()
+            .push(TableRef { slug, name, icon });
+    }
+
+    Ok(rows
+        .into_iter()
+        .map(
+            |(id, name, description, created_by, created_at, updated_at, chart_count)| {
+                DashboardInfo {
+                    id,
+                    name,
+                    description,
+                    chart_count,
+                    tables: by_dashboard.remove(&id).unwrap_or_default(),
+                    created_by,
+                    created_at,
+                    updated_at,
+                }
+            },
+        )
+        .collect())
+}
+
+async fn info(pool: &PgPool, id: Uuid) -> AppResult<DashboardInfo> {
+    infos(pool, Some(id))
+        .await?
+        .pop()
+        .ok_or_else(|| AppError::NotFound("Dashboard not found".into()))
+}
+
+/// Lock the dashboard row (so chart positions and names don't race); 404 if gone.
+async fn lock(conn: &mut PgConnection, id: Uuid) -> AppResult<()> {
+    let found: Option<Uuid> =
+        sqlx::query_scalar("SELECT id FROM dashboards WHERE id = $1 FOR UPDATE")
+            .bind(id)
+            .fetch_optional(conn)
+            .await?;
+    found
+        .map(|_| ())
+        .ok_or_else(|| AppError::NotFound("Dashboard not found".into()))
+}
+
+async fn touch(conn: &mut PgConnection, id: Uuid) -> AppResult<()> {
+    sqlx::query("UPDATE dashboards SET updated_at = now() WHERE id = $1")
+        .bind(id)
+        .execute(conn)
+        .await?;
+    Ok(())
+}
+
+// ---------------------------------------------------------------- Dashboards
+
+/// `GET /api/dashboards`
+pub async fn list_dashboards(State(pool): State<PgPool>) -> AppResult<Json<Vec<DashboardInfo>>> {
+    Ok(Json(infos(&pool, None).await?))
+}
+
+/// `POST /api/dashboards` `{ name, description? }`
+pub async fn create_dashboard(
+    State(pool): State<PgPool>,
+    actor: Actor,
+    Json(input): Json<DashboardInput>,
+) -> AppResult<Json<DashboardInfo>> {
+    let name = clean_name(input.name.as_deref())?;
+    let description = clean_description(input.description.flatten().as_deref())?;
+    let id = Uuid::now_v7();
+
+    let mut tx = pool.begin().await?;
+    // One add at a time, so two people can't both take a name
+    sqlx::query("LOCK TABLE dashboards IN SHARE ROW EXCLUSIVE MODE")
+        .execute(&mut *tx)
+        .await?;
+    name_taken(&mut tx, &name, None).await?;
+    sqlx::query(
+        "INSERT INTO dashboards (id, name, description, created_by_id) VALUES ($1, $2, $3, $4)",
+    )
+    .bind(id)
+    .bind(&name)
+    .bind(&description)
+    .bind(actor.id)
+    .execute(&mut *tx)
+    .await?;
+    insert_outbox(
+        &mut tx,
+        "dashboard",
+        id,
+        "DASHBOARD_CREATED",
+        json!({ "name": name, "by": actor.id }),
+    )
+    .await?;
+    tx.commit().await?;
+    Ok(Json(info(&pool, id).await?))
+}
+
+/// `GET /api/dashboards/{id}?tz=` → the dashboard with every chart's numbers.
+pub async fn get_shared_dashboard(
+    State(pool): State<PgPool>,
+    Path(id): Path<Uuid>,
+    Query(query): Query<TzQuery>,
+) -> AppResult<Json<SharedDashboard>> {
+    let info = info(&pool, id).await?;
+    let tz = resolve_tz(&pool, query.tz.as_deref()).await?;
+
+    let rows: Vec<(DashboardChart, String)> = {
+        let charts = sqlx::query_as::<_, DashboardChart>(&format!(
+            "SELECT {} FROM dashboard_charts WHERE dashboard_id = $1 ORDER BY position, created_at",
+            CHART_COLUMNS
+        ))
+        .bind(id)
+        .fetch_all(&pool)
+        .await?;
+        let slugs: HashMap<Uuid, String> = sqlx::query_as::<_, (Uuid, String)>(
+            "SELECT id, slug FROM item_types WHERE id = ANY($1)",
+        )
+        .bind(charts.iter().map(|c| c.item_type_id).collect::<Vec<_>>())
+        .fetch_all(&pool)
+        .await?
+        .into_iter()
+        .collect();
+        charts
+            .into_iter()
+            .filter_map(|c| slugs.get(&c.item_type_id).cloned().map(|s| (c, s)))
+            .collect()
+    };
+
+    // Work out each table's charts together so its records load once
+    let mut order: Vec<String> = Vec::new();
+    let mut by_table: HashMap<String, Vec<usize>> = HashMap::new();
+    for (i, (_, slug)) in rows.iter().enumerate() {
+        by_table
+            .entry(slug.clone())
+            .or_insert_with(|| {
+                order.push(slug.clone());
+                Vec::new()
+            })
+            .push(i);
+    }
+    let mut data: Vec<Option<(String, String, String, Value)>> =
+        (0..rows.len()).map(|_| None).collect();
+    for slug in order {
+        let item_type = get_item_type_by_slug(&pool, &slug).await?;
+        let schema = Schema::load(&pool, item_type.id).await?;
+        let records = engine::load_records(&pool, &item_type, schema.fields()).await?;
+        let mut columns = Columns::new(&pool, &schema, &records);
+        let all = match columns.filter(&[]).await? {
+            Ok(all) => all,
+            Err(m) => return Err(AppError::Internal(anyhow::anyhow!(m))),
+        };
+        for &i in &by_table[&slug] {
+            let chart = &rows[i].0;
+            let value = if chart.kind == "line" {
+                line_data(&pool, item_type.id, &chart.config, None, &tz).await?
+            } else {
+                match chart_data(&mut columns, &all, &chart.kind, &chart.config).await? {
+                    Ok(v) => v,
+                    Err(message) => problem(&message),
+                }
+            };
+            data[i] = Some((
+                item_type.slug.clone(),
+                item_type.name.clone(),
+                item_type.icon.clone(),
+                value,
+            ));
+        }
+    }
+
+    let charts = rows
+        .into_iter()
+        .zip(data)
+        .filter_map(|((chart, _), d)| {
+            d.map(|(type_slug, type_name, type_icon, data)| SharedChart {
+                chart,
+                type_slug,
+                type_name,
+                type_icon,
+                data,
+            })
+        })
+        .collect();
+    Ok(Json(SharedDashboard { info, charts }))
+}
+
+/// `PATCH /api/dashboards/{id}` `{ name?, description? }`
+pub async fn update_dashboard(
+    State(pool): State<PgPool>,
+    actor: Actor,
+    Path(id): Path<Uuid>,
+    Json(input): Json<DashboardInput>,
+) -> AppResult<Json<DashboardInfo>> {
+    let mut tx = pool.begin().await?;
+    lock(&mut tx, id).await?;
+    if input.name.is_some() {
+        let name = clean_name(input.name.as_deref())?;
+        name_taken(&mut tx, &name, Some(id)).await?;
+        sqlx::query("UPDATE dashboards SET name = $2 WHERE id = $1")
+            .bind(id)
+            .bind(&name)
+            .execute(&mut *tx)
+            .await?;
+    }
+    if let Some(description) = &input.description {
+        sqlx::query("UPDATE dashboards SET description = $2 WHERE id = $1")
+            .bind(id)
+            .bind(clean_description(description.as_deref())?)
+            .execute(&mut *tx)
+            .await?;
+    }
+    touch(&mut tx, id).await?;
+    insert_outbox(
+        &mut tx,
+        "dashboard",
+        id,
+        "DASHBOARD_CHANGED",
+        json!({ "name": input.name, "by": actor.id }),
+    )
+    .await?;
+    tx.commit().await?;
+    Ok(Json(info(&pool, id).await?))
+}
+
+/// `DELETE /api/dashboards/{id}` (its charts go with it; tables' own charts stay)
+pub async fn delete_dashboard(
+    State(pool): State<PgPool>,
+    actor: Actor,
+    Path(id): Path<Uuid>,
+) -> AppResult<Json<Value>> {
+    let mut tx = pool.begin().await?;
+    lock(&mut tx, id).await?;
+    sqlx::query("DELETE FROM dashboards WHERE id = $1")
+        .bind(id)
+        .execute(&mut *tx)
+        .await?;
+    insert_outbox(
+        &mut tx,
+        "dashboard",
+        id,
+        "DASHBOARD_DELETED",
+        json!({ "by": actor.id }),
+    )
+    .await?;
+    tx.commit().await?;
+    Ok(Json(json!({ "deleted": id })))
+}
+
+// ---------------------------------------------------------------- Charts
+
+async fn fetch_chart(
+    conn: &mut PgConnection,
+    dashboard_id: Uuid,
+    chart_id: Uuid,
+) -> AppResult<DashboardChart> {
+    sqlx::query_as::<_, DashboardChart>(&format!(
+        "SELECT {} FROM dashboard_charts WHERE id = $1 AND dashboard_id = $2 FOR UPDATE",
+        CHART_COLUMNS
+    ))
+    .bind(chart_id)
+    .bind(dashboard_id)
+    .fetch_optional(conn)
+    .await?
+    .ok_or_else(|| AppError::NotFound("Chart not found".into()))
+}
+
+/// `POST /api/dashboards/{id}/charts` `{ table, title, kind, config }`
+pub async fn add_chart(
+    State(pool): State<PgPool>,
+    actor: Actor,
+    Path(id): Path<Uuid>,
+    Json(input): Json<SharedChartInput>,
+) -> AppResult<Json<DashboardChart>> {
+    let slug = input
+        .table
+        .as_deref()
+        .filter(|s| !s.trim().is_empty())
+        .ok_or_else(|| AppError::field("table", "Pick the table the chart counts"))?;
+    let item_type = match get_item_type_by_slug(&pool, slug).await {
+        Err(AppError::NotFound(_)) => {
+            return Err(AppError::field("table", "That table doesn't exist"))
+        }
+        other => other?,
+    };
+    let schema = Schema::load(&pool, item_type.id).await?;
+    let (title, config) = validate_chart(&input.chart, &schema)?;
+
+    let mut tx = pool.begin().await?;
+    lock(&mut tx, id).await?;
+    let (count, next): (i64, i32) = sqlx::query_as(
+        "SELECT count(*), COALESCE(max(position) + 1, 0) FROM dashboard_charts WHERE dashboard_id = $1",
+    )
+    .bind(id)
+    .fetch_one(&mut *tx)
+    .await?;
+    if count >= MAX_CHARTS {
+        return Err(AppError::Conflict(format!(
+            "A dashboard holds at most {} charts",
+            MAX_CHARTS
+        )));
+    }
+    let chart = sqlx::query_as::<_, DashboardChart>(&format!(
+        r#"INSERT INTO dashboard_charts (id, item_type_id, dashboard_id, title, kind, config, position, created_by_id)
+           VALUES ($1, $2, $3, $4, $5, $6, $7, $8) RETURNING {}"#,
+        CHART_COLUMNS
+    ))
+    .bind(Uuid::now_v7())
+    .bind(item_type.id)
+    .bind(id)
+    .bind(&title)
+    .bind(&input.chart.kind)
+    .bind(&config)
+    .bind(next)
+    .bind(actor.id)
+    .fetch_one(&mut *tx)
+    .await?;
+    touch(&mut tx, id).await?;
+    insert_outbox(
+        &mut tx,
+        "dashboard",
+        id,
+        "DASHBOARD_CHART_ADDED",
+        json!({ "chart_id": chart.id, "table": item_type.slug, "kind": chart.kind, "config": chart.config, "by": actor.id }),
+    )
+    .await?;
+    tx.commit().await?;
+    Ok(Json(chart))
+}
+
+/// `PATCH /api/dashboards/{id}/charts/{chart_id}` `{ title, kind, config }`;
+/// the chart keeps its table.
+pub async fn update_shared_chart(
+    State(pool): State<PgPool>,
+    actor: Actor,
+    Path((id, chart_id)): Path<(Uuid, Uuid)>,
+    Json(input): Json<SharedChartInput>,
+) -> AppResult<Json<DashboardChart>> {
+    let mut tx = pool.begin().await?;
+    lock(&mut tx, id).await?;
+    let existing = fetch_chart(&mut tx, id, chart_id).await?;
+    let schema = Schema::load(&pool, existing.item_type_id).await?;
+    let (title, config) = validate_chart(&input.chart, &schema)?;
+    let chart = sqlx::query_as::<_, DashboardChart>(&format!(
+        r#"UPDATE dashboard_charts SET title = $2, kind = $3, config = $4, updated_at = now()
+           WHERE id = $1 RETURNING {}"#,
+        CHART_COLUMNS
+    ))
+    .bind(chart_id)
+    .bind(&title)
+    .bind(&input.chart.kind)
+    .bind(&config)
+    .fetch_one(&mut *tx)
+    .await?;
+    touch(&mut tx, id).await?;
+    insert_outbox(
+        &mut tx,
+        "dashboard",
+        id,
+        "DASHBOARD_CHART_CHANGED",
+        json!({ "chart_id": chart.id, "kind": chart.kind, "config": chart.config, "by": actor.id }),
+    )
+    .await?;
+    tx.commit().await?;
+    Ok(Json(chart))
+}
+
+/// `DELETE /api/dashboards/{id}/charts/{chart_id}`
+pub async fn delete_shared_chart(
+    State(pool): State<PgPool>,
+    actor: Actor,
+    Path((id, chart_id)): Path<(Uuid, Uuid)>,
+) -> AppResult<Json<Value>> {
+    let mut tx = pool.begin().await?;
+    lock(&mut tx, id).await?;
+    fetch_chart(&mut tx, id, chart_id).await?;
+    sqlx::query("DELETE FROM dashboard_charts WHERE id = $1")
+        .bind(chart_id)
+        .execute(&mut *tx)
+        .await?;
+    touch(&mut tx, id).await?;
+    insert_outbox(
+        &mut tx,
+        "dashboard",
+        id,
+        "DASHBOARD_CHART_REMOVED",
+        json!({ "chart_id": chart_id, "by": actor.id }),
+    )
+    .await?;
+    tx.commit().await?;
+    Ok(Json(json!({ "deleted": chart_id })))
+}
+
+/// `PUT /api/dashboards/{id}/order` `{ chart_ids }`: must name each chart once.
+pub async fn reorder_shared_charts(
+    State(pool): State<PgPool>,
+    actor: Actor,
+    Path(id): Path<Uuid>,
+    Json(input): Json<ReorderInput>,
+) -> AppResult<Json<Value>> {
+    let mut tx = pool.begin().await?;
+    lock(&mut tx, id).await?;
+    let existing: Vec<Uuid> =
+        sqlx::query_scalar("SELECT id FROM dashboard_charts WHERE dashboard_id = $1")
+            .bind(id)
+            .fetch_all(&mut *tx)
+            .await?;
+    let given: std::collections::HashSet<Uuid> = input.chart_ids.iter().copied().collect();
+    if given.len() != input.chart_ids.len()
+        || given
+            != existing
+                .iter()
+                .copied()
+                .collect::<std::collections::HashSet<_>>()
+    {
+        return Err(AppError::Conflict(
+            "The dashboard changed; reload and try again".into(),
+        ));
+    }
+    for (position, chart) in input.chart_ids.iter().enumerate() {
+        sqlx::query("UPDATE dashboard_charts SET position = $2 WHERE id = $1")
+            .bind(chart)
+            .bind(position as i32)
+            .execute(&mut *tx)
+            .await?;
+    }
+    touch(&mut tx, id).await?;
+    insert_outbox(
+        &mut tx,
+        "dashboard",
+        id,
+        "DASHBOARD_REORDERED",
+        json!({ "chart_ids": input.chart_ids, "by": actor.id }),
+    )
+    .await?;
+    tx.commit().await?;
+    Ok(Json(json!({ "chart_ids": input.chart_ids })))
+}

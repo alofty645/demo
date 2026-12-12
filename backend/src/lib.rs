@@ -155,6 +155,31 @@ pub fn build_router_with(
             "/api/item-types/{slug}/dashboard/order",
             put(routes::dashboards::reorder_charts),
         )
+        // Shared dashboards (charts from several tables)
+        .route(
+            "/api/dashboards",
+            get(routes::dashboards::shared::list_dashboards)
+                .post(routes::dashboards::shared::create_dashboard),
+        )
+        .route(
+            "/api/dashboards/{id}",
+            get(routes::dashboards::shared::get_shared_dashboard)
+                .patch(routes::dashboards::shared::update_dashboard)
+                .delete(routes::dashboards::shared::delete_dashboard),
+        )
+        .route(
+            "/api/dashboards/{id}/charts",
+            post(routes::dashboards::shared::add_chart),
+        )
+        .route(
+            "/api/dashboards/{id}/charts/{chart_id}",
+            patch(routes::dashboards::shared::update_shared_chart)
+                .delete(routes::dashboards::shared::delete_shared_chart),
+        )
+        .route(
+            "/api/dashboards/{id}/order",
+            put(routes::dashboards::shared::reorder_shared_charts),
+        )
         // Items by type
         .route(
             "/api/item-types/{slug}/items",
