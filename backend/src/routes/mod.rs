@@ -5,6 +5,7 @@ pub mod dashboards;
 pub mod format_rules;
 pub mod graph;
 pub mod health;
+pub mod impact;
 pub mod imports;
 pub mod item_types;
 pub mod items;
