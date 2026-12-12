@@ -67,6 +67,7 @@ A graph-native, low-code Product Lifecycle Management platform for engineers to 
 │   │   │   ├── quality.rs    # data quality dashboard
 │   │   │   ├── dashboards/   # per-table charts (mod.rs), shared dashboards (shared.rs), chart engine (engine.rs)
 │   │   │   ├── graph.rs      # relationship map (records + links across tables)
+│   │   │   ├── impact.rs     # impact view: what a record or change notice reaches back through links
 │   │   │   ├── approval_flows.rs # per-table approval flow builder
 │   │   │   ├── notifications.rs  # the acting user's notifications
 │   │   │   ├── users.rs
@@ -98,7 +99,7 @@ A graph-native, low-code Product Lifecycle Management platform for engineers to 
         │   ├── approvals/    # Diff view, flow steps
         │   ├── windchill/    # WC mark, open-in-Windchill link, sync panel
         │   └── dialogs/      # AddColumn, NewTable, etc.
-        └── routes/           # Page components
+        └── routes/           # Page components (ImpactView: impact of a change)
 ```
 
 ## Architectural Invariants
@@ -291,6 +292,12 @@ docker run --rm -v "$PWD/frontend:/app" -w /app node:22-alpine sh -c "npm ci && 
 - `POST /api/links/{id}/clear-suspect` → clear suspect flag on link
 - `GET /api/graph?focus=<id>&depth=1..6` → relationship map `{ focus, depth, tables, nodes: [{ id, item_code, revision, label, lifecycle_state, type_slug, distance, suspect_links }], edges: [{ id, source, target, field_key, field_name, is_suspect, pinned_target_revision }], suspect_count, truncated }`; nodes are latest revisions, a link to an older revision lands on its record's latest; no `focus` = every record (max 600), with `focus` = records within `depth` links either way (default 2); 400 bad depth, 404 unknown focus
 
+### Impact (read only; `/impact` in the app)
+- `GET /api/impact?focus=<id>|change_notice=<number>&depth=1..10` (default 6) → `{ source: { kind: record|change_notice, number, record }, changed, records, tables: [{ slug, name, icon, is_external, count }], counts: { total, released, in_review, draft, suspect, by_distance }, depth, truncated }`
+- Walks links backwards (records that link to the change, then records that link to those, …), breadth first over latest revisions; a link pinned to an older revision still counts. Each record: `distance`, `via` (the link it holds onto a record one hop nearer: `target_id, target_code, field_name, is_suspect, pinned_target_revision`), `via_count`, `path` (codes from the change); max 2000 records
+- A change notice starts from the Windchill copies whose `change_notice` (latest change notice) is that number, case-insensitive, whether or not the notice itself was copied in; a focus on a copied-in change notice does the same. 400 neither/both or bad depth, 404 unknown record or a number nothing refers to
+- `GET /api/impact/change-notices` → `[{ number, name, record_id, changed_count, changed: [{ code, name }] (first 3) }]`, newest number first
+
 ### Windchill (read-only; off unless `WINDCHILL_URL` is set)
 - Env: `WINDCHILL_URL` (…/Windchill), `WINDCHILL_USER`, `WINDCHILL_PASSWORD` (both required with the URL), optional `WINDCHILL_LINK_URL`, `WINDCHILL_ODATA_PATH` (default `servlet/odata`), `WINDCHILL_SYNC_MINUTES` (default 60, 0 = manual only), `WINDCHILL_TIMEOUT_SECS` (default 20); bad values fail startup
 - Each Windchill object is a read-only record in table `windchill-parts` | `windchill-documents` | `windchill-change-notices` (`is_external`, `external_source` `windchill:<kind>`, `item_code` = number, `external_id` = Windchill ID, `external_url` = deep link, state Released); columns `name, wc_revision, state, wc_created_by, wc_modified_by, wc_modified, change_notice` (no `change_notice` on change notices). Writes to these tables (edit, revise, submit, import, column changes) = 409 `RECORD_LOCKED`
@@ -387,4 +394,5 @@ Status codes: 400 (malformed), 401 (`UNAUTHORIZED`, entra mode), 403 (`FORBIDDEN
 | 2026-12-12 | Windchill sync is read-only (GET via WRS OData, basic auth service account), scheduled plus on demand, one run at a time via `windchill_sync_lease` | Windchill stays the master; no write access to request from IT |
 | 2026-12-12 | A Windchill revision or state change marks inbound links suspect through `graph_engine::mark_suspect_for_external_change`; other field changes only update the copy | Reuses the existing review/clear flow; name or owner edits don't need engineering review |
 | 2026-12-12 | Sync writes are attributed to a "Windchill sync" system actor (`changed_by_id` NULL) | Every change still has an audit row without inventing a user |
+| 2026-12-12 | Impact follows links backwards from the change (who depends on it), not both ways like the map; a change notice's scope is the Windchill copies whose latest change notice it is | A record's own links are what it uses, not what a change to it breaks; the sync already keeps `change_notice`, so no extra Windchill calls or stored copy |
 | 2026-12-12 | Windchill is off unless `WINDCHILL_URL` is set; bad settings fail startup; the stand-in mock is a separate binary in the API image under a compose profile | Same pattern as `AUTH_MODE`; demos and CI exercise the real client code path |

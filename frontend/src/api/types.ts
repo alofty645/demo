@@ -952,3 +952,73 @@ export interface SharedChartWithData extends DashboardChartWithData {
 export interface SharedDashboard extends SharedDashboardInfo {
   charts: SharedChartWithData[]
 }
+
+// Impact view (GET /api/impact): what a change reaches through links
+
+export interface ImpactVia {
+  link_id: string
+  /** The record this one links to, one hop nearer the change */
+  target_id: string
+  target_code: string
+  field_name: string
+  is_suspect: boolean
+  pinned_target_revision: string | null
+}
+
+export interface ImpactRecord {
+  id: string
+  item_code: string
+  revision: string
+  label: string
+  lifecycle_state: LifecycleState
+  type_slug: string
+  type_name: string
+  is_external: boolean
+  external_url: string | null
+  /** Links back from the change; 0 = changed itself */
+  distance: number
+  via: ImpactVia | null
+  /** Records nearer the change this one links to (1 = a single path) */
+  via_count: number
+  /** Item codes from the change to this record, not including it */
+  path: string[]
+}
+
+export interface ImpactTable {
+  slug: string
+  name: string
+  icon: string
+  is_external: boolean
+  count: number
+}
+
+export interface Impact {
+  source: {
+    kind: 'record' | 'change_notice'
+    number: string | null
+    record: ImpactRecord | null
+  }
+  changed: ImpactRecord[]
+  records: ImpactRecord[]
+  tables: ImpactTable[]
+  counts: {
+    total: number
+    released: number
+    in_review: number
+    draft: number
+    suspect: number
+    by_distance: number[]
+  }
+  depth: number
+  truncated: boolean
+}
+
+export interface ChangeNoticeSummary {
+  number: string
+  name: string | null
+  record_id: string | null
+  /** Windchill records whose latest change notice this is */
+  changed_count: number
+  /** The first few of them */
+  changed: { code: string; name: string | null }[]
+}
