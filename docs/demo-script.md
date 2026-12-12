@@ -1,4 +1,4 @@
-# Executive demo script (15 minutes)
+# Executive demo script (18 minutes)
 
 The story: **engineering data lives in spreadsheets today. Here it lives in linked
 tables that check themselves, record who changed what, and cannot be changed
@@ -11,6 +11,10 @@ behind the approver's back.** Three acts, one per executive theme.
 2. Have `demo/messy-parts-list.xlsx` ready in a Downloads folder.
 3. Open a second browser tab on the same address (for Act 2).
 4. Top right should read **Acting as: Sam Lee, Design Engineer**.
+5. Save the baseline Act 3 compares against: open **Parts**, tab
+   **Table**, click **Save baseline**, name it `Design review 1`, *Why:* `Parts list as reviewed
+   with the customer`, click **Save baseline of 60 records**. (Do it before Act 1,
+   so everything the demo changes shows up against it.)
 
 The demo data is one product, the HX-200 pump skid: 8 Suppliers, 60 Parts,
 10 Assemblies, 15 Requirements and 20 Tests, linked to each other, in a mix of
@@ -94,7 +98,29 @@ good that data is. This page can."
 5. **Backups.** Show `docs/restore-drill.md` (from the hardening work): nightly
    backups and a restore that has been practised, not just configured.
 
-## Act 3: Security and control (4 min)
+## Act 3: Configuration control (3 min)
+
+**Say:** "A spreadsheet can't tell you what it looked like last month. This can,
+for one part or for the whole list."
+
+1. **Revision history.** Open **Parts**, tab **Table**, eye on **BRK-1003**, tab **Revisions**.
+   Rev A was started by Sam Lee and released by its approver; Rev B was started
+   by Jordan Taylor and is still a Draft. The compare underneath shows exactly
+   what Rev B changes: **Material** Steel S355 → Stainless 316, **Weight kg**
+   7.9 → 8.3. Click **Open** on Rev A to show it is still there, read-only.
+   **Say:** "Every revision is kept, with who started it and who signed it off,
+   and you can see the difference between any two."
+2. **Baselines** (sidebar) → **Design review 1**, saved before the demo started.
+   *Compare with today* lists everything that moved since: the 100 imported parts
+   under **Added since**, and under **Changed** the two drawing numbers fixed by
+   paste and the weight changed in Act 2, each with the value then and now.
+   **Say:** "This is the parts list as the customer saw it at the review, and
+   every change made since. That question takes days to answer from emailed
+   spreadsheets."
+3. Click **Records in the baseline**: the frozen list, every part at the revision
+   and values it had, even the Drafts that have been edited since.
+
+## Act 4: Security and control (4 min)
 
 **Say:** "Every change is attributed, and nobody signs off their own work."
 
@@ -133,5 +159,7 @@ can quietly change, and a record of who did what."
   committed `demo/messy-parts-list.xlsx` (rebuild it with `python3 demo/make_messy.py`).
 - **A table opens on charts, not rows:** that's its Dashboard; the **Table** tab
   next to the name has the grid. Links from Data quality and Activity open the grid.
+- **Baseline shows no differences:** it was saved after the demo changes, or not
+  at all. Save `Design review 2` now, make one change (Act 2 step 3) and compare.
 - **Paste does nothing:** click a cell first (paste starts at the focused cell)
   and make sure the cell isn't being edited.

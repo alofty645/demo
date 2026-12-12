@@ -398,3 +398,110 @@ export interface Dashboard {
   }
   charts: DashboardChartWithData[]
 }
+
+// Revision history and baselines
+
+/** One link target as a snapshot saw it. */
+export interface LinkRef {
+  target_id: string
+  item_code: string
+  revision: string
+  label: string
+}
+
+/** A column that differs: stored values for `field`, LinkRef[] for `link`. */
+export interface FieldChange {
+  key: string
+  name: string
+  kind: 'field' | 'link'
+  before: unknown
+  after: unknown
+}
+
+export interface RevisionHistoryEntry {
+  id: string
+  revision: string
+  lifecycle_state: LifecycleState
+  is_latest: boolean
+  created_at: string
+  created_by: string
+  released_at: string | null
+  released_by: string | null
+  updated_at: string
+  /** Columns changed from the previous revision; null for the first */
+  changes_from_previous: number | null
+}
+
+export interface RevisionRef {
+  id: string
+  item_code: string
+  revision: string
+  lifecycle_state: LifecycleState
+  label: string
+}
+
+export interface RevisionCompare {
+  from: RevisionRef
+  to: RevisionRef
+  changes: FieldChange[]
+}
+
+export interface BaselineSummary {
+  id: string
+  name: string
+  description: string | null
+  /** table: every record in the table; selection: the records picked */
+  scope: 'table' | 'selection'
+  type_slug: string
+  type_name: string
+  type_icon: string
+  record_count: number
+  created_by: string
+  created_by_id: string | null
+  created_at: string
+}
+
+export interface BaselineEntry {
+  item_id: string
+  item_code: string
+  revision: string
+  lifecycle_state: LifecycleState
+  label: string
+  properties: Record<string, unknown>
+  links: Record<string, LinkRef[]>
+}
+
+export interface BaselineDetail extends BaselineSummary {
+  fields: FieldDefinition[]
+  entries: BaselineEntry[]
+}
+
+export type BaselineRowStatus = 'changed' | 'added' | 'removed' | 'unchanged'
+
+export interface BaselineRecordRef {
+  item_id: string
+  revision: string
+  lifecycle_state: LifecycleState
+}
+
+export interface BaselineCompareRow {
+  item_code: string
+  label: string
+  status: BaselineRowStatus
+  baseline: BaselineRecordRef | null
+  current: BaselineRecordRef | null
+  changes: FieldChange[]
+}
+
+export interface BaselineCompare {
+  baseline: BaselineSummary
+  counts: Record<BaselineRowStatus, number>
+  rows: BaselineCompareRow[]
+}
+
+export interface CreateBaseline {
+  name: string
+  description?: string
+  /** Omit for the whole table at its latest revisions */
+  item_ids?: string[]
+}

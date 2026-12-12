@@ -6,6 +6,7 @@ import type { ColDef, CellValueChangedEvent, GridReadyEvent, GridApi } from 'ag-
 import { themeQuartz } from 'ag-grid-community'
 import { toast } from 'sonner'
 import {
+  Camera,
   Download,
   Eye,
   FileSpreadsheet,
@@ -44,6 +45,7 @@ import { AddColumnDialog } from '@/components/dialogs/AddColumnDialog'
 import { RecordInspectorSheet } from '@/components/dialogs/RecordInspectorSheet'
 import { NewRecordDialog } from '@/components/dialogs/NewRecordDialog'
 import { ImportDialog } from '@/components/dialogs/ImportDialog'
+import { SaveBaselineDialog } from '@/components/dialogs/SaveBaselineDialog'
 import { parseClipboardTable, planPaste } from '@/components/grid/pasteHandler'
 import { ISSUE_LABELS } from '@/lib/quality'
 import { LinkCellEditor } from '@/components/grid/LinkCellEditor'
@@ -112,6 +114,8 @@ export function TableView() {
   const [newRecordOpen, setNewRecordOpen] = useState(false)
   const [gridApi, setGridApi] = useState<GridApi | null>(null)
   const [importOpen, setImportOpen] = useState(false)
+  // Baseline dialog: null = closed; filteredIds null = grid shows every record
+  const [baselineScope, setBaselineScope] = useState<{ filteredIds: string[] | null } | null>(null)
   // Cells a pasted block could not save, as `${rowId}:${fieldKey}` → message
   const [pasteErrors, setPasteErrors] = useState<Map<string, string>>(new Map())
 
@@ -484,6 +488,17 @@ export function TableView() {
 
   const getRowId = useCallback((params: { data: HydratedItem }) => params.data.id, [])
 
+  /** Offer the filtered records too when a column filter or issue filter hides some. */
+  const openBaseline = () => {
+    let filteredIds: string[] | null = null
+    if (gridApi) {
+      const shown: string[] = []
+      gridApi.forEachNodeAfterFilter((node) => node.data && shown.push(node.data.id))
+      if (shown.length > 0 && shown.length < items.length) filteredIds = shown
+    }
+    setBaselineScope({ filteredIds })
+  }
+
   if (typeLoading || itemsLoading) {
     return (
       <div className="flex items-center justify-center h-full">
@@ -531,6 +546,10 @@ export function TableView() {
           <Button variant="outline" size="sm" onClick={() => setImportOpen(true)}>
             <FileSpreadsheet className="h-4 w-4 mr-1" />
             Import
+          </Button>
+          <Button variant="outline" size="sm" onClick={openBaseline}>
+            <Camera className="h-4 w-4 mr-1" />
+            Save baseline
           </Button>
           <Button variant="outline" size="sm" onClick={exportCsv}>
             <Download className="h-4 w-4 mr-1" />
@@ -629,6 +648,13 @@ export function TableView() {
         open={importOpen}
         onOpenChange={setImportOpen}
         itemType={itemType}
+      />
+
+      <SaveBaselineDialog
+        open={!!baselineScope}
+        onOpenChange={(open) => !open && setBaselineScope(null)}
+        typeSlug={itemType.slug}
+        filteredIds={baselineScope?.filteredIds ?? null}
       />
 
       {/* Record Inspector */}

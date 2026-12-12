@@ -14,6 +14,7 @@ export const ACTION_LABELS: Record<string, string> = {
   MARK_SUSPECT: 'Marked suspect',
   CLEAR_SUSPECT: 'Cleared suspect',
   IMPORT: 'Imported',
+  BASELINE: 'Baselined',
 }
 
 export function actionLabel(action: string): string {
@@ -67,6 +68,9 @@ export function changeValues(e: AuditChange): { old: unknown; new: unknown } {
       return { old: target, new: null }
     case 'MARK_SUSPECT':
       return { old: null, new: `${target} was revised` }
+    case 'BASELINE':
+      // The baseline's name is the row's comment
+      return { old: null, new: null }
     default:
       return { old: e.old_value, new: e.new_value }
   }

@@ -576,13 +576,27 @@ async fn seed(api: &Api) -> AppResult<()> {
         .iter()
         .find(|p| code(p) == "BRK-1003")
         .ok_or_else(|| anyhow!("seed: no BRK-1003"))?;
-    api.post(
-        &format!(
-            "/api/items/{}/revise",
-            bracket["id"].as_str().unwrap_or_default()
-        ),
+    let rev_b = api
+        .post(
+            &format!(
+                "/api/items/{}/revise",
+                bracket["id"].as_str().unwrap_or_default()
+            ),
+            JORDAN,
+            json!({}),
+        )
+        .await?;
+    // ...and changed on its new revision, so revision compare has a story:
+    // stainless instead of steel, a little heavier
+    let weight = rev_b["properties"]["weight_kg"].as_f64().unwrap_or(1.0);
+    api.call(
+        Method::PATCH,
+        &format!("/api/items/{}", rev_b["id"].as_str().unwrap_or_default()),
         JORDAN,
-        json!({}),
+        json!({
+            "expected_updated_at": rev_b["updated_at"],
+            "properties": { "material": "Stainless 316", "weight_kg": ((weight + 0.4) * 10.0).round() / 10.0 }
+        }),
     )
     .await?;
 

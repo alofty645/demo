@@ -25,7 +25,8 @@ A graph-native, low-code Product Lifecycle Management platform for engineers to 
 │   │   ├── 0004_rules_ids_multilinks.sql
 │   │   ├── 0005_activity_approvals.sql
 │   │   ├── 0006_import.sql
-│   │   └── 0007_dashboards.sql
+│   │   ├── 0007_dashboards.sql
+│   │   └── 0008_revision_history_baselines.sql
 │   ├── src/
 │   │   ├── main.rs           # Thin entrypoint
 │   │   ├── lib.rs            # Router builder, app state
@@ -34,6 +35,7 @@ A graph-native, low-code Product Lifecycle Management platform for engineers to 
 │   │   ├── schema_validator.rs # Property validation and column rules
 │   │   ├── data_quality.rs   # Unique checks and rule-violation scan
 │   │   ├── graph_engine.rs   # Links, lookups, suspect propagation
+│   │   ├── snapshot.rs       # Record snapshots and field/link diff (revisions, baselines)
 │   │   ├── import/           # parse (xlsx/csv) and run (dry run/commit)
 │   │   ├── audit.rs          # audit_logs / outbox_events row helpers
 │   │   ├── actor.rs          # X-Acting-As demo identity extractor
@@ -41,7 +43,8 @@ A graph-native, low-code Product Lifecycle Management platform for engineers to 
 │   │   │   ├── mod.rs
 │   │   │   ├── health.rs
 │   │   │   ├── item_types.rs
-│   │   │   ├── items/        # crud, lifecycle, hydrate, links, audit
+│   │   │   ├── items/        # crud, lifecycle, hydrate, links, audit, revisions
+│   │   │   ├── baselines.rs  # save, view, compare with today
 │   │   │   ├── imports.rs    # preview and import
 │   │   │   ├── quality.rs    # data quality dashboard
 │   │   │   ├── dashboards.rs # per-table dashboard charts and their data
@@ -171,6 +174,8 @@ docker run --rm -v "$PWD/frontend:/app" -w /app node:22-alpine sh -c "npm ci && 
 - `POST /api/items/{id}/release` → release item (pins links, 409 if suspects exist)
 - `POST /api/items/{id}/revise` → create new revision from released item
 - `GET /api/items/{id}/graph` → outbound and inbound links
+- `GET /api/items/{id}/revisions` → every revision oldest first: `{ id, revision, lifecycle_state, is_latest, created_at, created_by, released_at, released_by, updated_at, changes_from_previous }`
+- `GET /api/items/compare?from=<id>&to=<id>` → `{ from, to, changes: [{ key, name, kind: field|link, before, after }] }`; link sides are `[{ target_id, item_code, revision, label }]`; 400 if the records are in different tables
 - `GET /api/items/{id}/audit` → audit trail across all revisions; link rows (ADD_LINK, REMOVE_LINK, MARK_SUSPECT) carry `link_target` ("CODE Rev X")
 
 ### Column rules (in `field_definitions.config`)
@@ -196,6 +201,13 @@ docker run --rm -v "$PWD/frontend:/app" -w /app node:22-alpine sh -c "npm ci && 
 - `bar`/`pie` config `{ group_by: <text|enum|boolean|record_link key> | "lifecycle_state", measure: count|sum|avg, value_field: <number key> }` (no `avg` on pie) → `data { buckets: [{ key, label, count, value }], measure, unit, records }`; enum and lifecycle buckets follow their order, others largest first, blank last; a multi-link record counts under each target
 - `line` config `{ series: [created|submitted|released], cumulative }` → `data { dates, series: [{ key, label, values }] }`, one point per day (in `tz`) from the first event to today, max 365 days; created = CREATE or a new-record IMPORT, released = RELEASE or APPROVE
 - A chart whose column was removed returns `data: { problem }` instead of failing
+
+### Baselines
+- `POST /api/item-types/{slug}/baselines` `{ name, description?, item_ids? }` → summary; no `item_ids` = whole table at latest revisions (`scope: table`), else those records (`scope: selection`); 422 for empty name/ids or ids from another table, 409 for a name the table already uses (case-insensitive)
+- `GET /api/baselines?type=<slug>` → summaries newest first: `{ id, name, description, scope, type_slug, type_name, type_icon, record_count, created_by, created_at }`
+- `GET /api/baselines/{id}` → summary + `fields` + `entries: [{ item_id, item_code, revision, lifecycle_state, label, properties, links }]`
+- `GET /api/baselines/{id}/compare` → `{ baseline, counts: { changed, added, removed, unchanged }, rows: [{ item_code, label, status, baseline, current, changes }] }`; each record against its latest revision; `added` only for `table` scope
+- Saving writes one `BASELINE` audit row per record (comment = baseline name) and one `BASELINE_CREATED` outbox event
 
 ### Links
 - `POST /api/links/{id}/clear-suspect` → clear suspect flag on link
@@ -252,3 +264,5 @@ Status codes: 400 (malformed), 404 (not found), 408 (`TIMEOUT`, over 30 s), 409 
 | 2026-12-12 | Dashboard charts are rows in `dashboard_charts` (per table, ordered); numbers are worked out on request over current records and the audit log, never stored | Charts can't go stale; no second copy of the data to keep in step |
 | 2026-12-12 | Charts are hand-written SVG with the dataviz palette (validated against the dark surface), not a chart library | No new dependency for CI's npm audit; marks, colours and hover follow one spec |
 | 2026-12-12 | Demo seeder drives the API in-process (`seed.rs`), then spreads history over the past days | Seeded data passes every rule and carries real audit rows from all four users |
+| 2026-12-12 | Baselines copy each record's values and links into `baseline_items`; revision compare reads the revision rows live | Drafts are edited in place, so a baseline must keep its own copy; released revisions never change |
+| 2026-12-12 | A baseline compares each record with its latest revision now; a new revision with identical values still counts as changed | "What moved since the review" includes re-revised parts even when nothing in them differs |

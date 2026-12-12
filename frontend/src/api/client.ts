@@ -26,6 +26,12 @@ import type {
   ChartInput,
   Dashboard,
   DashboardChart,
+  RevisionHistoryEntry,
+  RevisionCompare,
+  BaselineSummary,
+  BaselineDetail,
+  BaselineCompare,
+  CreateBaseline,
 } from './types'
 import { getActorId } from '@/lib/actor'
 
@@ -190,6 +196,45 @@ export async function getItemGraph(id: string): Promise<ItemGraph> {
 
 export async function getItemAudit(id: string): Promise<AuditLog[]> {
   const response = await apiFetch(`${API_BASE}/items/${id}/audit`)
+  return handleResponse(response)
+}
+
+/** Every revision of the record, oldest first, with who started and released it. */
+export async function getItemRevisions(id: string): Promise<RevisionHistoryEntry[]> {
+  const response = await apiFetch(`${API_BASE}/items/${id}/revisions`)
+  return handleResponse(response)
+}
+
+/** Field and link changes from one revision to another (same table). */
+export async function compareRevisions(from: string, to: string): Promise<RevisionCompare> {
+  const params = new URLSearchParams({ from, to })
+  const response = await apiFetch(`${API_BASE}/items/compare?${params}`)
+  return handleResponse(response)
+}
+
+// Baselines
+export async function listBaselines(typeSlug?: string): Promise<BaselineSummary[]> {
+  const params = typeSlug ? `?${new URLSearchParams({ type: typeSlug })}` : ''
+  const response = await apiFetch(`${API_BASE}/baselines${params}`)
+  return handleResponse(response)
+}
+
+export async function createBaseline(slug: string, data: CreateBaseline): Promise<BaselineSummary> {
+  const response = await apiFetch(`${API_BASE}/item-types/${slug}/baselines`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(data),
+  })
+  return handleResponse(response)
+}
+
+export async function getBaseline(id: string): Promise<BaselineDetail> {
+  const response = await apiFetch(`${API_BASE}/baselines/${id}`)
+  return handleResponse(response)
+}
+
+export async function compareBaseline(id: string): Promise<BaselineCompare> {
+  const response = await apiFetch(`${API_BASE}/baselines/${id}/compare`)
   return handleResponse(response)
 }
 

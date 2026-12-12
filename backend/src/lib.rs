@@ -8,6 +8,7 @@ pub mod models;
 pub mod routes;
 pub mod schema_validator;
 pub mod seed;
+pub mod snapshot;
 
 use std::time::Duration;
 
@@ -109,18 +110,34 @@ pub fn build_router(pool: PgPool) -> Router {
             "/api/item-types/{slug}/items/bulk",
             patch(routes::items::bulk_update_items),
         )
-        // Items by ID
+        // Items by ID (compare before {id} so "compare" never parses as an id)
+        .route("/api/items/compare", get(routes::items::compare_revisions))
         .route(
             "/api/items/{id}",
             get(routes::items::get_item).patch(routes::items::update_item),
         )
         .route("/api/items/{id}/graph", get(routes::items::get_item_graph))
         .route("/api/items/{id}/audit", get(routes::items::get_item_audit))
+        .route(
+            "/api/items/{id}/revisions",
+            get(routes::items::get_item_revisions),
+        )
         .route("/api/items/{id}/release", post(routes::items::release_item))
         .route("/api/items/{id}/revise", post(routes::items::revise_item))
         .route("/api/items/{id}/submit", post(routes::items::submit_item))
         .route("/api/items/{id}/approve", post(routes::items::approve_item))
         .route("/api/items/{id}/reject", post(routes::items::reject_item))
+        // Baselines
+        .route(
+            "/api/item-types/{slug}/baselines",
+            post(routes::baselines::create_baseline),
+        )
+        .route("/api/baselines", get(routes::baselines::list_baselines))
+        .route("/api/baselines/{id}", get(routes::baselines::get_baseline))
+        .route(
+            "/api/baselines/{id}/compare",
+            get(routes::baselines::compare_baseline),
+        )
         // Approvals and activity
         .route("/api/approvals", get(routes::items::list_approvals))
         .route("/api/activity", get(routes::activity::list_activity))
