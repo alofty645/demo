@@ -54,7 +54,9 @@ export function QualityView() {
     0
   )
   const overall = band(data.overall_clean_pct)
-  const tables = [...data.tables].sort(
+  // A table with no records has nothing to check; a "100% clean" card for it only adds noise
+  const withRecords = data.tables.filter((t) => t.record_count > 0)
+  const tables = [...(withRecords.length ? withRecords : data.tables)].sort(
     (a, b) => a.clean_pct - b.clean_pct || a.name.localeCompare(b.name)
   )
 
@@ -82,8 +84,8 @@ export function QualityView() {
               {overall.label}
             </div>
             <div className="text-muted-foreground">
-              {clean.toLocaleString()} of {total.toLocaleString()} records across{' '}
-              {data.tables.length} tables
+              {clean.toLocaleString()} of {total.toLocaleString()} records across {tables.length}{' '}
+              tables
             </div>
           </div>
         </div>
