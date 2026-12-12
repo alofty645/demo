@@ -18,7 +18,7 @@ Draft, In Review and Released, with a week of activity from four people.
 
 ---
 
-## Act 1: Time saved and data quality (6 min)
+## Act 1: Time saved and data quality (7 min)
 
 **Say:** "Every team here keeps a parts list in Excel. Nobody can tell you how
 good that data is. This page can."
@@ -40,7 +40,8 @@ good that data is. This page can."
    *Optional, to show the guard rail:* paste `DWG-1300` and `DWG 1301` instead.
    Nothing is saved, the bad cell is outlined in red and the toast explains the
    format. **Say:** "Paste from Excel works, but bad data can't come in with it."
-5. **Import the old spreadsheet.** Open **Parts**, click **Import**, choose
+5. **Import the old spreadsheet.** Open **Parts** (it opens on its **Dashboard**),
+   click the **Table** tab, then **Import**, and choose
    `messy-parts-list.xlsx`.
    - *Map columns:* every column is matched to the Parts column of the same name;
      **Part Number** is the record ID; **Notes** is ignored. Click **Check rows**.
@@ -55,26 +56,36 @@ good that data is. This page can."
    - Click **Import 100 records**. The toast offers **View in Activity**.
 6. Click **View in Activity**: 100 *Imported* entries, one per record, filtered
    to this one import, each stamped with Sam Lee and the time.
-7. Open **Suppliers**, click the eye on **ACME**. Under **Where used**:
+7. **The dashboard.** Click the **Dashboard** tab on Parts. The tiles at the top
+   count Draft, In review and Released parts; **Parts released over time** shows
+   the week's work and a jump today: the 100 parts just imported (hover the line
+   for the day's numbers). **Parts by material** and **Parts per approved
+   supplier** already include them.
+   **Say:** "Nobody built a report for this. Every table opens on its own
+   dashboard, counted live from the records."
+   *Build one live (30 seconds):* click **Add chart**, pick **Bar**, group by
+   **Approved Suppliers**, show **Total of Weight kg**, click **Add chart**. The
+   new chart lands at the end; the arrows move it, the pencil changes it.
+8. Open **Suppliers**, click the **Table** tab, then the eye on **ACME**. Under **Where used**:
    *Used by N Parts*; expand it to list them.
    **Say:** "In Excel, answering 'what uses this supplier?' is a VLOOKUP across
    files. Here it's built in, because the links are real."
-8. Back on **Data quality**: Parts has moved up after the paste fix, and the
+9. Back on **Data quality**: Parts has moved up after the paste fix, and the
    imported parts arrived clean.
 
-## Act 2: Reliability (4 min)
+## Act 2: Reliability (3 min)
 
 **Say:** "Spreadsheets get overwritten. Released data here can't be."
 
-1. Open **Parts**, find a row with the lock icon and a green Rev badge
+1. Open **Parts**, **Table** tab, find a row with the lock icon and a green Rev badge
    (e.g. **BRK-1002**, Released). Double-click a cell: nothing happens. Hover the
    lock: *Released records can't be edited. Create a new revision to change it.*
    **Say:** "Once approved, a part is frozen. Changes go into a new revision, and
    anything that used the old one is flagged."
-2. Open **Assemblies**, eye on **ASM-103**: it shows a **Suspect link**, because
+2. Open **Assemblies**, **Table** tab, eye on **ASM-103**: it shows a **Suspect link**, because
    BRK-1003 was revised after the assembly linked it.
 3. **Two people editing at once.** In tab 1 and tab 2 open Parts, eye on the same
-   Draft part (e.g. **BRK-1006**). In tab 1 change the Weight and save. In tab 2
+   Draft part (e.g. **BRK-1006**) on the **Table** tab. In tab 1 change the Weight and save. In tab 2
    change the Weight too: the save is refused with *Sam Lee changed this just now.
    Reload to see their changes.* Nothing is silently overwritten.
 4. **Automated checks.** Show the repository's README: the green **CI** badge.
@@ -95,8 +106,8 @@ good that data is. This page can."
 2. **Approvals** (sidebar, badge shows 4). Switch **Acting as** to
    **Priya Shah, Engineering Manager**. Open one waiting part, click **Approve**.
    It becomes Released and locks.
-3. **No self-approval.** Still as Priya, open **Parts**, eye on a Draft part
-   (e.g. **BRK-1008**), click **Submit for approval**, then **Submit**. There is
+3. **No self-approval.** Still as Priya, open **Parts**, **Table** tab, eye on a Draft
+   part (e.g. **BRK-1008**), click **Submit for approval**, then **Submit**. There is
    no Approve button: *You submitted this, so another approver must decide.*
    (The server refuses it too, so a script can't get round the screen.)
 4. Switch back to **Sam Lee** and open **Approvals**: the list is there but
@@ -120,5 +131,7 @@ can quietly change, and a record of who did what."
   `docker compose down -v && docker compose up -d --build` and reload.
 - **Import says the table has no column called …:** the file was edited; use the
   committed `demo/messy-parts-list.xlsx` (rebuild it with `python3 demo/make_messy.py`).
+- **A table opens on charts, not rows:** that's its Dashboard; the **Table** tab
+  next to the name has the grid. Links from Data quality and Activity open the grid.
 - **Paste does nothing:** click a cell first (paste starts at the focused cell)
   and make sure the cell isn't being edited.

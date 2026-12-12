@@ -23,6 +23,9 @@ import type {
   QualityReport,
   IssueKind,
   BulkUpdateRow,
+  ChartInput,
+  Dashboard,
+  DashboardChart,
 } from './types'
 import { getActorId } from '@/lib/actor'
 
@@ -360,4 +363,53 @@ export async function bulkUpdateItems(
     body: JSON.stringify({ updates }),
   })
   return handleResponse(response)
+}
+
+// Dashboards
+
+/** A table's dashboard: summary counts and each saved chart with its data. */
+export async function getDashboard(slug: string): Promise<Dashboard> {
+  const tz = Intl.DateTimeFormat().resolvedOptions().timeZone
+  const response = await apiFetch(
+    `${API_BASE}/item-types/${slug}/dashboard?tz=${encodeURIComponent(tz)}`
+  )
+  return handleResponse(response)
+}
+
+export async function createChart(slug: string, input: ChartInput): Promise<DashboardChart> {
+  const response = await apiFetch(`${API_BASE}/item-types/${slug}/dashboard/charts`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(input),
+  })
+  return handleResponse(response)
+}
+
+export async function updateChart(
+  slug: string,
+  id: string,
+  input: ChartInput
+): Promise<DashboardChart> {
+  const response = await apiFetch(`${API_BASE}/item-types/${slug}/dashboard/charts/${id}`, {
+    method: 'PATCH',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(input),
+  })
+  return handleResponse(response)
+}
+
+export async function deleteChart(slug: string, id: string): Promise<void> {
+  const response = await apiFetch(`${API_BASE}/item-types/${slug}/dashboard/charts/${id}`, {
+    method: 'DELETE',
+  })
+  await handleResponse(response)
+}
+
+export async function reorderCharts(slug: string, chartIds: string[]): Promise<void> {
+  const response = await apiFetch(`${API_BASE}/item-types/${slug}/dashboard/order`, {
+    method: 'PUT',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ chart_ids: chartIds }),
+  })
+  await handleResponse(response)
 }

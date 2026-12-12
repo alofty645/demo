@@ -10,7 +10,9 @@ import {
   Eye,
   FileSpreadsheet,
   Filter,
+  LayoutDashboard,
   Plus,
+  Table2,
   Lock,
   SlidersHorizontal,
   X,
@@ -36,6 +38,8 @@ import type {
 import { Button } from '@/components/ui/button'
 import { Badge } from '@/components/ui/badge'
 import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip'
+import { Tabs, TabsList, TabsTrigger } from '@/components/ui/tabs'
+import { DashboardView } from '@/components/dashboard/DashboardView'
 import { AddColumnDialog } from '@/components/dialogs/AddColumnDialog'
 import { RecordInspectorSheet } from '@/components/dialogs/RecordInspectorSheet'
 import { NewRecordDialog } from '@/components/dialogs/NewRecordDialog'
@@ -72,7 +76,36 @@ export function TableView() {
   const selectedItemId = searchParams.get('item')
   const issueKind = searchParams.get('issue') as IssueKind | 'any' | null
   const issueField = searchParams.get('field')
+  // The dashboard is the table's main screen; links to a record or a data
+  // quality issue open the grid.
+  const view = searchParams.get('view') ?? (selectedItemId || issueKind ? 'table' : 'dashboard')
   const queryClient = useQueryClient()
+
+  // Pin the grid in the URL once a link opened it, so closing the record or
+  // clearing the filter stays on the grid.
+  useEffect(() => {
+    if (!searchParams.get('view') && (selectedItemId || issueKind)) {
+      setSearchParams(
+        (prev) => {
+          const next = new URLSearchParams(prev)
+          next.set('view', 'table')
+          return next
+        },
+        { replace: true }
+      )
+    }
+  }, [searchParams, selectedItemId, issueKind, setSearchParams])
+
+  const setView = useCallback(
+    (v: string) =>
+      setSearchParams((prev) => {
+        const next = new URLSearchParams(prev)
+        if (v === 'dashboard') next.delete('view')
+        else next.set('view', v)
+        return next
+      }),
+    [setSearchParams]
+  )
 
   const [addColumnOpen, setAddColumnOpen] = useState(false)
   const [rulesField, setRulesField] = useState<FieldDefinition | null>(null)
@@ -470,14 +503,31 @@ export function TableView() {
   return (
     <div className="h-full flex flex-col">
       {/* Header */}
-      <div className="px-4 py-3 border-b flex items-center justify-between shrink-0">
-        <div>
-          <h2 className="text-lg font-semibold">{itemType.name}</h2>
-          {itemType.description && (
-            <p className="text-sm text-muted-foreground">{itemType.description}</p>
-          )}
+      <div className="px-4 py-3 border-b flex items-center justify-between gap-4 shrink-0">
+        <div className="flex items-center gap-6 min-w-0">
+          <div className="min-w-0">
+            <h2 className="text-lg font-semibold">{itemType.name}</h2>
+            {itemType.description && (
+              <p className="text-sm text-muted-foreground truncate">{itemType.description}</p>
+            )}
+          </div>
+          <Tabs value={view} onValueChange={setView}>
+            <TabsList>
+              <TabsTrigger value="dashboard">
+                <LayoutDashboard className="h-4 w-4 mr-1.5" />
+                Dashboard
+              </TabsTrigger>
+              <TabsTrigger value="table">
+                <Table2 className="h-4 w-4 mr-1.5" />
+                Table
+                <span className="ml-1.5 text-xs text-muted-foreground tabular-nums">
+                  {items.length}
+                </span>
+              </TabsTrigger>
+            </TabsList>
+          </Tabs>
         </div>
-        <div className="flex gap-2">
+        <div className={cn('flex gap-2 shrink-0', view !== 'table' && 'hidden')}>
           <Button variant="outline" size="sm" onClick={() => setImportOpen(true)}>
             <FileSpreadsheet className="h-4 w-4 mr-1" />
             Import
@@ -497,7 +547,13 @@ export function TableView() {
         </div>
       </div>
 
-      {issueKind && (
+      {view !== 'table' && (
+        <div className="flex-1 min-h-0 overflow-auto">
+          <DashboardView itemType={itemType} />
+        </div>
+      )}
+
+      {view === 'table' && issueKind && (
         <div className="px-4 py-2 border-b bg-warning/10 text-sm flex items-center gap-2 shrink-0">
           <Filter className="h-4 w-4 text-warning" />
           <span>
@@ -525,7 +581,7 @@ export function TableView() {
       )}
 
       {/* Grid - fills remaining space. Paste a block from Excel onto the focused cell. */}
-      <div className="flex-1 min-h-0" onPaste={handlePaste}>
+      <div className={cn('flex-1 min-h-0', view !== 'table' && 'hidden')} onPaste={handlePaste}>
         <AgGridReact
           theme={darkTheme}
           columnDefs={columnDefs}

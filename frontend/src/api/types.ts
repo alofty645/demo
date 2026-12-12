@@ -324,3 +324,77 @@ export interface BulkUpdateRow {
   expected_updated_at: string
   properties: Record<string, unknown>
 }
+
+// Per-table dashboards
+
+export type ChartKind = 'bar' | 'pie' | 'line'
+export type ChartMeasure = 'count' | 'sum' | 'avg'
+export type ProgressSeries = 'created' | 'submitted' | 'released'
+
+/** `group_by` is a column key or `lifecycle_state`. */
+export interface GroupedChartConfig {
+  group_by: string
+  measure?: ChartMeasure
+  value_field?: string
+}
+
+export interface ProgressChartConfig {
+  series: ProgressSeries[]
+  cumulative?: boolean
+}
+
+export type ChartConfig = GroupedChartConfig | ProgressChartConfig
+
+export interface ChartInput {
+  title: string
+  kind: ChartKind
+  config: ChartConfig
+}
+
+export interface DashboardChart extends ChartInput {
+  id: string
+  item_type_id: string
+  position: number
+  created_at: string
+  updated_at: string
+}
+
+export interface ChartBucket {
+  key: string | null
+  label: string
+  count: number
+  value: number
+}
+
+export interface GroupedChartData {
+  measure: ChartMeasure
+  value_field: string | null
+  unit: string | null
+  records: number
+  buckets: ChartBucket[]
+}
+
+export interface ProgressChartData {
+  cumulative: boolean
+  dates: string[]
+  series: { key: ProgressSeries; label: string; values: number[] }[]
+}
+
+export interface ChartProblem {
+  problem: string
+}
+
+export interface DashboardChartWithData extends DashboardChart {
+  data: GroupedChartData | ProgressChartData | ChartProblem
+}
+
+export interface Dashboard {
+  summary: {
+    records: number
+    draft: number
+    in_review: number
+    released: number
+    clean_pct: number
+  }
+  charts: DashboardChartWithData[]
+}
