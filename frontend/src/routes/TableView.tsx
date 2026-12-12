@@ -7,13 +7,15 @@ import { themeQuartz } from 'ag-grid-community'
 import { toast } from 'sonner'
 import { Eye, Plus, AlertTriangle, Link, Lock } from 'lucide-react'
 import { getItemType, listItems, createItem, updateItem } from '@/api/client'
-import type { HydratedItem, FieldDefinition, HydratedLink } from '@/api/types'
+import type { HydratedItem, FieldDefinition, HydratedLink, UpdateItem } from '@/api/types'
 import { Button } from '@/components/ui/button'
 import { Badge } from '@/components/ui/badge'
 import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip'
 import { AddColumnDialog } from '@/components/dialogs/AddColumnDialog'
 import { RecordInspectorSheet } from '@/components/dialogs/RecordInspectorSheet'
 import { cn, stringToColor } from '@/lib/utils'
+import { isLocked, lockReason } from '@/lib/lifecycle'
+import { notifySaveRefused } from '@/lib/editConflict'
 
 // Dark theme for AG Grid matching shadcn
 const darkTheme = themeQuartz.withParams({
@@ -54,14 +56,26 @@ export function TableView() {
   })
 
   const updateMutation = useMutation({
-    mutationFn: ({ id, data }: { id: string; data: { properties?: Record<string, unknown> } }) =>
-      updateItem(id, data),
-    onSuccess: () => {
+    mutationFn: ({ id, data }: { id: string; data: UpdateItem }) => updateItem(id, data),
+    onSuccess: (updated) => {
+      // Put the new updated_at in the cache straight away so a quick second edit
+      // on the same row isn't refused as a conflict with our own first edit.
+      queryClient.setQueryData<HydratedItem[]>(['items', slug], (rows) =>
+        rows?.map((row) => (row.id === updated.id ? updated : row))
+      )
       queryClient.invalidateQueries({ queryKey: ['items', slug] })
+      queryClient.invalidateQueries({ queryKey: ['item', updated.id] })
     },
     onError: (error: Error) => {
-      toast.error(error.message)
-      queryClient.invalidateQueries({ queryKey: ['items', slug] })
+      const reload = () => {
+        queryClient.invalidateQueries({ queryKey: ['items', slug] })
+        queryClient.invalidateQueries({ queryKey: ['item'] })
+      }
+      if (!notifySaveRefused(error, reload)) {
+        toast.error(error.message)
+      }
+      // Put the grid back to the saved values
+      reload()
     },
   })
 
@@ -116,7 +130,10 @@ export function TableView() {
 
       updateMutation.mutate({
         id: data.id,
-        data: { properties: { [fieldKey]: formattedValue } },
+        data: {
+          properties: { [fieldKey]: formattedValue },
+          expected_updated_at: (data as HydratedItem).updated_at,
+        },
       })
     },
     [itemType, updateMutation]
@@ -150,6 +167,23 @@ export function TableView() {
     if (!itemType) return []
 
     const cols: ColDef[] = [
+      {
+        field: '_lock',
+        headerName: '',
+        headerTooltip: 'Locked records',
+        pinned: 'left',
+        width: 48,
+        minWidth: 48,
+        maxWidth: 48,
+        flex: 0,
+        cellStyle: { padding: 0, display: 'flex', alignItems: 'center', justifyContent: 'center' },
+        sortable: false,
+        filter: false,
+        resizable: false,
+        editable: false,
+        cellRenderer: LockCellRenderer,
+        cellRendererParams: { onInspect: handleInspect },
+      },
       {
         field: 'item_code',
         headerName: 'Code',
@@ -251,8 +285,7 @@ export function TableView() {
             filter: true,
             resizable: true,
             // Released and Obsolete items are immutable; edit them via a new revision.
-            editable: (params) =>
-              ((params.data as HydratedItem | undefined)?.lifecycle_state ?? 'Draft') === 'Draft',
+            editable: (params) => !isLocked((params.data as HydratedItem | undefined)?.lifecycle_state),
             flex: 1,
             minWidth: 100,
           }}
@@ -351,6 +384,32 @@ function InspectCellRenderer(props: { data: HydratedItem; onInspect: (id: string
     >
       <Eye className="h-4 w-4" />
     </button>
+  )
+}
+
+/** Lock icon for Released/Obsolete rows; click opens the record, where Revise lives. */
+function LockCellRenderer(props: { data?: HydratedItem; onInspect: (id: string) => void }) {
+  const state = props.data?.lifecycle_state
+  if (!props.data || !isLocked(state)) return null
+  const id = props.data.id
+  return (
+    <Tooltip>
+      <TooltipTrigger asChild>
+        <button
+          className="p-1 hover:bg-accent rounded text-muted-foreground"
+          onClick={() => props.onInspect(id)}
+          aria-label={lockReason(state)}
+        >
+          <Lock className="h-4 w-4" />
+        </button>
+      </TooltipTrigger>
+      <TooltipContent className="max-w-xs">
+        <div>{lockReason(state)}</div>
+        {state === 'Released' && (
+          <div className="text-muted-foreground mt-1">Click to open it and use Create new revision.</div>
+        )}
+      </TooltipContent>
+    </Tooltip>
   )
 }
 

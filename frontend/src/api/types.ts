@@ -162,12 +162,30 @@ export interface CreateItem {
 export interface UpdateItem {
   properties?: Record<string, unknown>
   links?: Record<string, string | null>
+  /** The updated_at the client last saw; a mismatch is a 409 EDIT_CONFLICT. */
+  expected_updated_at: string
 }
 
 export interface ApiError {
   error: {
     code: string
     message: string
-    details?: Record<string, string>
+    details?: Record<string, unknown>
   }
+}
+
+export type Role = 'Engineer' | 'Approver'
+
+export interface User {
+  id: string
+  name: string
+  title: string
+  role: Role
+}
+
+/** details of a 409 EDIT_CONFLICT response */
+export interface EditConflictDetails {
+  current: HydratedItem
+  changed_by: string
+  changed_at: string
 }
