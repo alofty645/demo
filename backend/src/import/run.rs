@@ -151,6 +151,9 @@ fn cell_to_value(cell: &CellValue, field: &FieldDefinition) -> Result<Value, Str
             .as_bool()
             .map(Value::Bool)
             .ok_or_else(|| "Must be yes or no".to_string()),
+        "date" => crate::dates::parse_date(&cell.as_text())
+            .map(|d| Value::String(crate::dates::format_date(d)))
+            .ok_or_else(|| "Must be a date, like 2027-03-31 or 31/03/2027".to_string()),
         "enum" => {
             let text = cell.as_text();
             let canonical = field

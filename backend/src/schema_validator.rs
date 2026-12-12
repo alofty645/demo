@@ -170,7 +170,7 @@ async fn validate_type_config(
     tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
 ) -> AppResult<Value> {
     match data_type {
-        "text" | "number" | "boolean" => {
+        "text" | "number" | "boolean" | "date" => {
             // No config needed
             Ok(Value::Object(serde_json::Map::new()))
         }
@@ -463,6 +463,11 @@ fn validate_value(value: &Value, field: &FieldDefinition) -> Result<Value, Strin
             .as_bool()
             .map(Value::Bool)
             .ok_or_else(|| "Must be a boolean".to_string()),
+        "date" => value
+            .as_str()
+            .and_then(crate::dates::parse_date)
+            .map(|d| Value::String(crate::dates::format_date(d)))
+            .ok_or_else(|| "Must be a date (YYYY-MM-DD)".to_string()),
         "enum" => {
             let s = value
                 .as_str()

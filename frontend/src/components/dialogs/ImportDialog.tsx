@@ -48,6 +48,7 @@ const TYPE_LABELS: Record<GuessedType, string> = {
   number: 'Number',
   boolean: 'Yes / No',
   enum: 'Choice list',
+  date: 'Date',
 }
 
 type Step = 'upload' | 'map' | 'check'

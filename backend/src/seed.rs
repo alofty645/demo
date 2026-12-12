@@ -600,11 +600,14 @@ async fn seed(api: &Api, windchill: bool) -> AppResult<()> {
               "config": { "options": ["Inspection", "Analysis", "Demonstration", "Test"] } },
             { "name": "Result", "data_type": "enum",
               "config": { "options": ["Not run", "Pass", "Fail"] } },
+            { "name": "Planned Date", "data_type": "date" },
+            { "name": "Hours", "data_type": "number", "config": { "min": 0 } },
             { "name": "Requirements", "data_type": "record_link",
               "config": { "target_item_type_id": requirements_table["id"], "allow_multiple": true } }
         ]
     }))
     .await?;
+    let today = chrono::Utc::now().date_naive();
     for t in 0..20 {
         let covers: Vec<&Value> = if t % 4 == 0 {
             vec![&requirements[t % 15], &requirements[(t + 5) % 15]]
@@ -619,13 +622,17 @@ async fn seed(api: &Api, windchill: bool) -> AppResult<()> {
         } else {
             "Not run"
         };
+        // Planned a few days apart from eight weeks ago; run tests took longer
+        let planned = today - chrono::Days::new(56) + chrono::Days::new((t as u64) * 4);
+        let hours = [2, 6, 3, 1][t % 4] + if result == "Fail" { 5 } else { t as i64 % 3 };
         let test = api
             .record(
                 "tests",
                 if t % 2 == 0 { ALEX } else { JORDAN },
                 json!({ "item_code": format!("TST-{:03}", t + 1),
                         "properties": { "title": format!("{} of {}", method,
-                            requirement_titles[t % 15].0.to_lowercase()), "method": method, "result": result },
+                            requirement_titles[t % 15].0.to_lowercase()), "method": method, "result": result,
+                            "planned_date": crate::dates::format_date(planned), "hours": hours },
                         "links": { "requirements": ids(&covers) } }),
             )
             .await?;
@@ -756,6 +763,11 @@ async fn seed(api: &Api, windchill: bool) -> AppResult<()> {
                     json!({ "group_by": "material" }),
                 ),
                 (
+                    "Parts by material and state",
+                    "bar",
+                    json!({ "group_by": "material", "split_by": "lifecycle_state" }),
+                ),
+                (
                     "Parts per approved supplier",
                     "bar",
                     json!({ "group_by": "approved_suppliers" }),
@@ -803,7 +815,31 @@ async fn seed(api: &Api, windchill: bool) -> AppResult<()> {
             "tests",
             vec![
                 ("Test results", "pie", json!({ "group_by": "result" })),
-                ("Tests by method", "bar", json!({ "group_by": "method" })),
+                (
+                    "Test hours booked",
+                    "kpi",
+                    json!({ "measure": "sum", "value_field": "hours" }),
+                ),
+                (
+                    "Results by method",
+                    "bar",
+                    json!({ "group_by": "method", "split_by": "result" }),
+                ),
+                (
+                    "Tests planned per week",
+                    "trend",
+                    json!({ "group_by": "planned_date", "step": "week", "split_by": "result", "cumulative": false }),
+                ),
+                (
+                    "Average hours: method by result",
+                    "table",
+                    json!({ "group_by": "method", "split_by": "result", "measure": "avg", "value_field": "hours" }),
+                ),
+                (
+                    "Hours against planned date",
+                    "scatter",
+                    json!({ "x_field": "planned_date", "y_field": "hours", "color_by": "result" }),
+                ),
                 ("Tests released over time", "line", progress.clone()),
             ],
         ),

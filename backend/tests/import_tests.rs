@@ -159,6 +159,55 @@ async fn test_import_numeric_text_and_formula_values(pool: PgPool) {
 }
 
 #[sqlx::test(migrations = "./migrations")]
+async fn test_import_dates(pool: PgPool) {
+    let app = build_router(pool);
+    let csv = "Code,Due\nD-1,2027-03-31\nD-2,1/4/2027\nD-3,15 Apr 2027\nD-4,next week\n";
+    let (status, body) = preview(&app, "dates.csv", csv.as_bytes()).await;
+    assert_eq!(status, StatusCode::OK, "{}", body);
+    // One cell isn't a date, so the column reads as text
+    assert_eq!(body["guessed_types"]["Due"], "text");
+    let (_, body) = preview(
+        &app,
+        "dates.csv",
+        b"Code,Due\nD-1,2027-03-31\nD-2,1/4/2027\n",
+    )
+    .await;
+    assert_eq!(body["guessed_types"]["Due"], "date");
+
+    create_table(
+        &app,
+        json!({ "name": "Jobs", "id_mode": "user", "fields": [{ "name": "Due", "data_type": "date" }] }),
+    )
+    .await;
+    let (status, body) = upload(
+        &app,
+        "/api/item-types/jobs/import?dry_run=false",
+        "dates.csv",
+        csv.as_bytes(),
+        Some(json!({ "id_column": "Code", "mapping": { "Due": "due" }, "update_existing": false })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{}", body);
+    assert_eq!(body["summary"]["ok"], 3, "{}", body);
+    assert_eq!(body["summary"]["error"], 1, "{}", body);
+    let bad = &body["rows"].as_array().unwrap()[3];
+    assert!(
+        bad["errors"].to_string().contains("Must be a date"),
+        "{}",
+        bad
+    );
+    let items = get(&app, "/api/item-types/jobs/items").await;
+    let mut dues: Vec<&str> = items
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|i| i["properties"]["due"].as_str().unwrap())
+        .collect();
+    dues.sort();
+    assert_eq!(dues, ["2027-03-31", "2027-04-01", "2027-04-15"]);
+}
+
+#[sqlx::test(migrations = "./migrations")]
 async fn test_import_blank_rows_and_duplicate_headers(pool: PgPool) {
     let app = build_router(pool);
     let (status, body) = preview(&app, "blanks.xlsx", &fixture("blanks.xlsx")).await;

@@ -246,6 +246,7 @@ export function NewTableDialog({ open, onOpenChange }: NewTableDialogProps) {
                   <SelectItem value="text">Text</SelectItem>
                   <SelectItem value="number">Number</SelectItem>
                   <SelectItem value="boolean">Boolean</SelectItem>
+                  <SelectItem value="date">Date</SelectItem>
                 </SelectContent>
               </Select>
               <Button variant="outline" onClick={addField}>

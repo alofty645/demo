@@ -23,7 +23,8 @@ export interface FieldDefinition {
   item_type_id: string
   name: string
   key: string
-  data_type: 'text' | 'number' | 'boolean' | 'enum' | 'unit_number' | 'record_link' | 'lookup'
+  data_type:
+    'text' | 'number' | 'boolean' | 'enum' | 'unit_number' | 'record_link' | 'lookup' | 'date'
   config: FieldConfig
   is_required: boolean
   display_order: number
@@ -395,7 +396,7 @@ export interface NotificationList {
 
 // Spreadsheet import
 
-export type GuessedType = 'text' | 'number' | 'boolean' | 'enum'
+export type GuessedType = 'text' | 'number' | 'boolean' | 'enum' | 'date'
 
 export interface ImportPreview {
   headers: string[]
@@ -457,15 +458,49 @@ export interface BulkUpdateRow {
 
 // Per-table dashboards
 
-export type ChartKind = 'bar' | 'pie' | 'line'
-export type ChartMeasure = 'count' | 'sum' | 'avg'
+export type ChartKind = 'bar' | 'pie' | 'table' | 'trend' | 'scatter' | 'kpi' | 'line'
+export type ChartMeasure = 'count' | 'sum' | 'avg' | 'min' | 'max'
+export type DateStep = 'day' | 'week' | 'month' | 'quarter' | 'year'
 export type ProgressSeries = 'created' | 'submitted' | 'released'
 
-/** `group_by` is a column key or `lifecycle_state`. */
+/**
+ * Narrows the records a chart counts. `values` keeps records with any of those
+ * bucket keys (null = blank; date keys are the first day of `step`);
+ * `min`/`max` keep numbers or ISO dates in range, both ends included.
+ */
+export interface ChartFilter {
+  column: string
+  step?: DateStep
+  values?: (string | null)[]
+  min?: number | string
+  max?: number | string
+}
+
+/** Config of bar, pie, table and trend charts. `group_by` is a column key or `lifecycle_state`. */
 export interface GroupedChartConfig {
   group_by: string
+  step?: DateStep
+  split_by?: string
+  split_step?: DateStep
   measure?: ChartMeasure
   value_field?: string
+  /** trend only */
+  cumulative?: boolean
+  filters?: ChartFilter[]
+}
+
+export interface ScatterChartConfig {
+  x_field: string
+  y_field: string
+  color_by?: string
+  color_step?: DateStep
+  filters?: ChartFilter[]
+}
+
+export interface KpiChartConfig {
+  measure?: ChartMeasure
+  value_field?: string
+  filters?: ChartFilter[]
 }
 
 export interface ProgressChartConfig {
@@ -473,7 +508,8 @@ export interface ProgressChartConfig {
   cumulative?: boolean
 }
 
-export type ChartConfig = GroupedChartConfig | ProgressChartConfig
+export type ChartConfig =
+  GroupedChartConfig | ScatterChartConfig | KpiChartConfig | ProgressChartConfig
 
 export interface ChartInput {
   title: string
@@ -489,11 +525,24 @@ export interface DashboardChart extends ChartInput {
   updated_at: string
 }
 
+export interface ChartPart {
+  count: number
+  value: number | null
+}
+
 export interface ChartBucket {
   key: string | null
   label: string
   count: number
-  value: number
+  value: number | null
+  /** One per series when the chart is split */
+  parts?: ChartPart[]
+}
+
+export interface ChartDimension {
+  name: string
+  kind: 'text' | 'choice' | 'yes/no' | 'link' | 'lifecycle' | 'number' | 'date'
+  step: DateStep | null
 }
 
 export interface GroupedChartData {
@@ -501,7 +550,38 @@ export interface GroupedChartData {
   value_field: string | null
   unit: string | null
   records: number
+  group: ChartDimension
   buckets: ChartBucket[]
+  split?: ChartDimension
+  series?: { key: string | null; label: string }[]
+}
+
+export interface ScatterPoint {
+  id: string
+  code: string
+  label: string
+  x: number | string
+  y: number | string
+  group: string | null
+}
+
+export interface ScatterChartData {
+  x: { name: string; kind: string; unit: string | null }
+  y: { name: string; kind: string; unit: string | null }
+  color: string | null
+  series: { key: string | null; label: string }[] | null
+  points: ScatterPoint[]
+  records: number
+  plotted: number
+  truncated: boolean
+}
+
+export interface KpiChartData {
+  measure: ChartMeasure
+  value_field: string | null
+  unit: string | null
+  records: number
+  value: number | null
 }
 
 export interface ProgressChartData {
@@ -514,8 +594,11 @@ export interface ChartProblem {
   problem: string
 }
 
+export type ChartData =
+  GroupedChartData | ScatterChartData | KpiChartData | ProgressChartData | ChartProblem
+
 export interface DashboardChartWithData extends DashboardChart {
-  data: GroupedChartData | ProgressChartData | ChartProblem
+  data: ChartData
 }
 
 export interface Dashboard {
@@ -527,6 +610,17 @@ export interface Dashboard {
     clean_pct: number
   }
   charts: DashboardChartWithData[]
+}
+
+/** The records behind one bar, slice, stacked part or pivot cell. */
+export interface ChartSelection {
+  group_by: string
+  step?: DateStep
+  key: string | null
+  split_by?: string
+  split_step?: DateStep
+  split_key?: string | null
+  filters?: ChartFilter[]
 }
 
 // Revision history and baselines

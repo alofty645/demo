@@ -1,16 +1,27 @@
 //! Per-table dashboards. Each table keeps a list of saved charts; the
 //! dashboard endpoint returns them with the numbers behind each one, worked
 //! out on request over the table's current records (latest revision, not
-//! Obsolete) and, for progress charts, its audit trail.
+//! Obsolete) and, for progress charts, its audit trail. The numbers
+//! themselves are worked out in [`engine`].
 //!
-//! Chart kinds and their `config`:
-//! - `bar` / `pie`: `{ group_by, measure, value_field }`. `group_by` is a
-//!   column key or `lifecycle_state`; `measure` is `count` (default), `sum`
-//!   or `avg` of the number column `value_field`.
+//! Chart kinds and their `config` (every kind but `line` also takes
+//! `filters`, a list of [`engine::Filter`]):
+//! - `bar` / `pie` / `table`: `{ group_by, step?, split_by?, split_step?,
+//!   measure, value_field? }`. `group_by` is a column key or
+//!   `lifecycle_state`; date columns group by `step` (day, week, month,
+//!   quarter, year). `measure` is `count` (default), `sum`, `avg`, `min` or
+//!   `max` of the number column `value_field`. `split_by` (bar and table
+//!   only) splits each bar into stacked parts or each row into columns.
+//! - `trend`: as `bar` but `group_by` must be a date column; drawn as lines,
+//!   optionally `cumulative` (count and sum only).
+//! - `scatter`: `{ x_field, y_field, color_by? }`, number or date columns.
+//! - `kpi`: `{ measure, value_field? }`, one number.
 //! - `line`: `{ series, cumulative }`. `series` is any of `created`,
 //!   `submitted`, `released`; one point per day from the first event to today.
 
-use std::collections::{BTreeMap, HashMap, HashSet};
+pub mod engine;
+
+use std::collections::{HashMap, HashSet};
 
 use axum::{
     extract::{Path, Query, State},
@@ -28,27 +39,21 @@ use crate::data_quality::find_violations;
 use crate::error::{AppError, AppResult};
 use crate::models::FieldDefinition;
 use crate::routes::items::hydrate::{get_fields_for_type, get_item_type_by_slug};
+use engine::{
+    check_filters, describe, parse_filters, Columns, DateStep, Dimension, Filter, Kind, Measure,
+    Metric, Record, OTHER_KEY,
+};
 
-pub const LIFECYCLE_KEY: &str = "lifecycle_state";
+pub use engine::LIFECYCLE_KEY;
 const MAX_CHARTS: i64 = 24;
 /// Progress charts show at most this many days; earlier events form the baseline.
 const MAX_DAYS: u64 = 365;
-const KINDS: [&str; 3] = ["bar", "pie", "line"];
+const KINDS: [&str; 7] = ["bar", "pie", "table", "trend", "scatter", "kpi", "line"];
 const SERIES: [(&str, &str); 3] = [
     ("created", "Created"),
     ("submitted", "Submitted for review"),
     ("released", "Released"),
 ];
-const LIFECYCLE_ORDER: [(&str, &str); 4] = [
-    ("Draft", "Draft"),
-    ("InReview", "In Review"),
-    ("Released", "Released"),
-    ("Obsolete", "Obsolete"),
-];
-/// Column types a chart can group by. Lookups are worked out per record when
-/// hydrating, so they are left out for now.
-const GROUPABLE: [&str; 4] = ["text", "enum", "boolean", "record_link"];
-const NUMERIC: [&str; 2] = ["number", "unit_number"];
 
 #[derive(Debug, Serialize, sqlx::FromRow)]
 pub struct DashboardChart {
@@ -73,12 +78,6 @@ pub struct ChartInput {
     pub config: Value,
 }
 
-#[derive(Debug, Deserialize)]
-pub struct DashboardQuery {
-    /// IANA time zone for the day buckets of progress charts; UTC if absent or unknown
-    pub tz: Option<String>,
-}
-
 #[derive(Serialize)]
 pub struct DashboardSummary {
     pub records: i64,
@@ -101,20 +100,48 @@ pub struct Dashboard {
     pub charts: Vec<ChartWithData>,
 }
 
+#[derive(Debug, Deserialize)]
+pub struct FiltersQuery {
+    /// IANA time zone for the day buckets of progress charts; UTC if absent or unknown
+    pub tz: Option<String>,
+    /// Dashboard filters, a JSON list of [`engine::Filter`], applied to every chart
+    pub filters: Option<String>,
+}
+
+/// Dashboard filters from the query string, checked against the table.
+fn query_filters(raw: Option<&str>, fields: &[FieldDefinition]) -> AppResult<Vec<Filter>> {
+    let Some(raw) = raw.filter(|r| !r.trim().is_empty()) else {
+        return Ok(Vec::new());
+    };
+    let value: Value = serde_json::from_str(raw)
+        .map_err(|_| AppError::field("filters", "Filters must be a JSON list"))?;
+    let filters = parse_filters(&value).map_err(|m| AppError::field("filters", m))?;
+    check_filters(fields, &filters).map_err(|m| AppError::field("filters", m))
+}
+
 // ---------------------------------------------------------------- Reads
 
-/// `GET /api/item-types/{slug}/dashboard?tz=`
+/// `GET /api/item-types/{slug}/dashboard?tz=&filters=`
 pub async fn get_dashboard(
     State(pool): State<PgPool>,
     Path(slug): Path<String>,
-    Query(query): Query<DashboardQuery>,
+    Query(query): Query<FiltersQuery>,
 ) -> AppResult<Json<Dashboard>> {
     let item_type = get_item_type_by_slug(&pool, &slug).await?;
     let fields = get_fields_for_type(&pool, item_type.id).await?;
     let tz = resolve_tz(&pool, query.tz.as_deref()).await?;
+    let filters = query_filters(query.filters.as_deref(), &fields)?;
 
-    let records = load_records(&pool, item_type.id).await?;
-    let summary = summarize(&pool, item_type.id, &records).await?;
+    let records = engine::load_records(&pool, &item_type, &fields).await?;
+    let mut columns = Columns::new(&pool, &fields, &records);
+    let shown = columns
+        .filter(&filters)
+        .await?
+        .map_err(|m| AppError::field("filters", m))?;
+    let summary = summarize(&pool, item_type.id, &shown).await?;
+    // Progress lines follow the records the filters keep
+    let codes: Option<Vec<String>> =
+        (!filters.is_empty()).then(|| shown.iter().map(|r| r.code.clone()).collect());
 
     let charts = sqlx::query_as::<_, DashboardChart>(&format!(
         "SELECT {} FROM dashboard_charts WHERE item_type_id = $1 ORDER BY position, created_at",
@@ -126,7 +153,14 @@ pub async fn get_dashboard(
 
     let mut out = Vec::with_capacity(charts.len());
     for chart in charts {
-        let data = chart_data(&pool, item_type.id, &fields, &records, &chart, &tz).await?;
+        let data = if chart.kind == "line" {
+            line_data(&pool, item_type.id, &chart.config, codes.as_deref(), &tz).await?
+        } else {
+            match chart_data(&mut columns, &shown, &chart.kind, &chart.config).await? {
+                Ok(data) => data,
+                Err(message) => problem(&message),
+            }
+        };
         out.push(ChartWithData { chart, data });
     }
     Ok(Json(Dashboard {
@@ -135,35 +169,10 @@ pub async fn get_dashboard(
     }))
 }
 
-/// One current record: id, lifecycle state and properties.
-struct Record {
-    id: Uuid,
-    state: String,
-    properties: Value,
-}
-
-async fn load_records(pool: &PgPool, item_type_id: Uuid) -> AppResult<Vec<Record>> {
-    let rows: Vec<(Uuid, String, Value)> = sqlx::query_as(
-        r#"SELECT id, lifecycle_state, properties FROM items
-           WHERE item_type_id = $1 AND is_latest AND lifecycle_state <> 'Obsolete'"#,
-    )
-    .bind(item_type_id)
-    .fetch_all(pool)
-    .await?;
-    Ok(rows
-        .into_iter()
-        .map(|(id, state, properties)| Record {
-            id,
-            state,
-            properties,
-        })
-        .collect())
-}
-
 async fn summarize(
     pool: &PgPool,
     item_type_id: Uuid,
-    records: &[Record],
+    records: &[&Record],
 ) -> AppResult<DashboardSummary> {
     let count = |state: &str| records.iter().filter(|r| r.state == state).count() as i64;
     let dirty: HashSet<Uuid> = find_violations(pool, item_type_id)
@@ -199,243 +208,102 @@ async fn resolve_tz(pool: &PgPool, tz: Option<&str>) -> AppResult<String> {
     Ok(if known { tz.to_string() } else { "UTC".into() })
 }
 
-async fn chart_data(
-    pool: &PgPool,
-    item_type_id: Uuid,
-    fields: &[FieldDefinition],
-    records: &[Record],
-    chart: &DashboardChart,
-    tz: &str,
-) -> AppResult<Value> {
-    if chart.kind == "line" {
-        let series: Vec<String> = chart.config["series"]
-            .as_array()
-            .map(|a| {
-                a.iter()
-                    .filter_map(|s| s.as_str().map(String::from))
-                    .collect()
-            })
-            .unwrap_or_default();
-        let cumulative = chart.config["cumulative"].as_bool().unwrap_or(true);
-        return progress_data(pool, item_type_id, &series, cumulative, tz).await;
-    }
-    let group_by = chart.config["group_by"].as_str().unwrap_or_default();
-    let measure = chart.config["measure"].as_str().unwrap_or("count");
-    let value_field = match chart.config["value_field"].as_str() {
-        Some(key) if measure != "count" => match fields.iter().find(|f| f.key == key) {
-            Some(f) => Some(f),
-            None => return Ok(problem("The number column this chart adds up was removed.")),
-        },
-        _ => None,
-    };
-    let grouping = match grouping(pool, fields, records, group_by).await? {
-        Ok(g) => g,
-        Err(message) => return Ok(problem(message)),
-    };
-    Ok(grouped(records, value_field, measure, &grouping))
-}
-
-/// How a column splits records into buckets.
-struct Grouping {
-    /// Each record's bucket keys, by record id; None is the blank bucket.
-    /// A record with several links has several keys.
-    keys: HashMap<Uuid, Vec<Option<String>>>,
-    /// Bucket order for enum options, lifecycle states and yes/no
-    order: Option<Vec<String>>,
-    labels: Labels,
-}
-
-enum Labels {
-    Plain,
-    Lifecycle,
-    YesNo,
-}
-
-impl Labels {
-    fn label(&self, key: &str) -> String {
-        match self {
-            Labels::Plain => key.to_string(),
-            Labels::Lifecycle => LIFECYCLE_ORDER
-                .iter()
-                .find(|(k, _)| *k == key)
-                .map(|(_, label)| label.to_string())
-                .unwrap_or_else(|| key.to_string()),
-            Labels::YesNo => if key == "true" { "Yes" } else { "No" }.to_string(),
-        }
-    }
-}
-
-/// The buckets of `group_by` for these records, or a message when the column is gone.
-async fn grouping(
-    pool: &PgPool,
-    fields: &[FieldDefinition],
-    records: &[Record],
-    group_by: &str,
-) -> AppResult<Result<Grouping, &'static str>> {
-    let each = |f: &dyn Fn(&Record) -> Option<String>| -> HashMap<Uuid, Vec<Option<String>>> {
-        records.iter().map(|r| (r.id, vec![f(r)])).collect()
-    };
-    if group_by == LIFECYCLE_KEY {
-        return Ok(Ok(Grouping {
-            keys: each(&|r| Some(r.state.clone())),
-            order: Some(LIFECYCLE_ORDER.iter().map(|(k, _)| k.to_string()).collect()),
-            labels: Labels::Lifecycle,
-        }));
-    }
-    let Some(field) = fields.iter().find(|f| f.key == group_by) else {
-        return Ok(Err("The column this chart groups by was removed."));
-    };
-    let key = field.key.as_str();
-    Ok(Ok(match field.data_type.as_str() {
-        "record_link" => {
-            let ids: Vec<Uuid> = records.iter().map(|r| r.id).collect();
-            let rows: Vec<(Uuid, String)> = sqlx::query_as(
-                r#"SELECT l.source_item_id, t.item_code FROM item_links l
-                   JOIN items t ON t.id = l.target_item_id
-                   WHERE l.source_item_id = ANY($1) AND l.source_field_key = $2
-                   ORDER BY l.position"#,
-            )
-            .bind(&ids)
-            .bind(key)
-            .fetch_all(pool)
-            .await?;
-            let mut keys: HashMap<Uuid, Vec<Option<String>>> =
-                records.iter().map(|r| (r.id, Vec::new())).collect();
-            for (source, code) in rows {
-                keys.entry(source).or_default().push(Some(code));
-            }
-            for k in keys.values_mut() {
-                if k.is_empty() {
-                    k.push(None);
-                }
-            }
-            Grouping {
-                keys,
-                order: None,
-                labels: Labels::Plain,
-            }
-        }
-        "boolean" => Grouping {
-            keys: each(&|r| r.properties[key].as_bool().map(|b| b.to_string())),
-            order: Some(vec!["true".into(), "false".into()]),
-            labels: Labels::YesNo,
-        },
-        data_type => Grouping {
-            keys: each(&|r| text_value(&r.properties[key])),
-            order: (data_type == "enum").then(|| {
-                field.config["options"]
-                    .as_array()
-                    .map(|o| {
-                        o.iter()
-                            .filter_map(|v| v.as_str().map(String::from))
-                            .collect()
-                    })
-                    .unwrap_or_default()
-            }),
-            labels: Labels::Plain,
-        },
-    }))
-}
-
 fn problem(message: &str) -> Value {
     json!({ "problem": message })
 }
 
-/// A cell as a bucket key: trimmed text, or a number/bool as text; blank is None.
-fn text_value(v: &Value) -> Option<String> {
-    let s = match v {
-        Value::String(s) => s.trim().to_string(),
-        Value::Number(n) => n.to_string(),
-        Value::Bool(b) => b.to_string(),
-        _ => return None,
-    };
-    (!s.is_empty()).then_some(s)
+fn step(config: &Value, key: &str) -> Option<DateStep> {
+    DateStep::parse(config[key].as_str()).ok()
 }
 
-/// A number or unit_number cell as f64.
-fn number_value(v: &Value) -> Option<f64> {
-    match v {
-        Value::Number(n) => n.as_f64(),
-        Value::Object(o) => o.get("value").and_then(Value::as_f64),
-        _ => None,
-    }
-}
-
-/// Count (or sum / average `value_field`) per bucket. A record with
-/// several keys (a multi-record link) counts under each.
-/// Buckets follow `order` when given (enum options, lifecycle), else largest
-/// first; blanks come last.
-fn grouped(
-    records: &[Record],
-    value_field: Option<&FieldDefinition>,
-    measure: &str,
-    grouping: &Grouping,
-) -> Value {
-    let order = &grouping.order;
-    // key -> (records, sum of values, records with a value)
-    let mut acc: BTreeMap<Option<String>, (u64, f64, u64)> = BTreeMap::new();
-    for record in records {
-        let value = value_field.and_then(|f| number_value(&record.properties[&f.key]));
-        for key in grouping.keys.get(&record.id).into_iter().flatten() {
-            let entry = acc.entry(key.clone()).or_default();
-            entry.0 += 1;
-            if let Some(v) = value {
-                entry.1 += v;
-                entry.2 += 1;
+/// The data for one saved chart (any kind but `line`) over `dashboard`, the
+/// records the dashboard filters keep; a message when a column is gone.
+async fn chart_data(
+    columns: &mut Columns<'_>,
+    dashboard: &[&Record],
+    kind: &str,
+    config: &Value,
+) -> AppResult<Result<Value, String>> {
+    macro_rules! try_col {
+        ($e:expr) => {
+            match $e.await? {
+                Ok(v) => v,
+                Err(m) => return Ok(Err(m)),
             }
-        }
+        };
     }
-    let mut buckets: Vec<(Option<String>, u64, Option<f64>)> = acc
-        .into_iter()
-        .filter_map(|(key, (count, sum, with_value))| {
-            let value = match measure {
-                "sum" => Some(sum),
-                "avg" if with_value > 0 => Some(sum / with_value as f64),
-                "avg" => None,
-                _ => Some(count as f64),
-            }?;
-            Some((key, count, Some((value * 100.0).round() / 100.0)))
-        })
+    let filters = parse_filters(&config["filters"]).unwrap_or_default();
+    let own = try_col!(columns.filter(&filters));
+    let own_ids: HashSet<Uuid> = own.iter().map(|r| r.id).collect();
+    let records: Vec<&Record> = dashboard
+        .iter()
+        .copied()
+        .filter(|r| own_ids.contains(&r.id))
         .collect();
-    let rank = |key: &Option<String>| -> usize {
-        match (key, order) {
-            (None, _) => usize::MAX,
-            (Some(k), Some(order)) => order.iter().position(|o| o == k).unwrap_or(order.len()),
-            _ => 0,
-        }
+
+    let measure = Measure::parse(config["measure"].as_str()).unwrap_or(Measure::Count);
+    let value_column = match (measure, config["value_field"].as_str()) {
+        (Measure::Count, _) | (_, None) => None,
+        (_, Some(key)) => Some(try_col!(columns.get(key))),
     };
-    buckets.sort_by(|a, b| {
-        rank(&a.0).cmp(&rank(&b.0)).then_with(|| {
-            if order.is_some() {
-                a.0.cmp(&b.0)
-            } else {
-                b.2.partial_cmp(&a.2)
-                    .unwrap_or(std::cmp::Ordering::Equal)
-                    .then_with(|| a.0.cmp(&b.0))
+    let metric = Metric {
+        measure,
+        column: value_column.as_deref(),
+    };
+
+    Ok(Ok(match kind {
+        "kpi" => engine::kpi(&records, &metric),
+        "scatter" => {
+            let x = try_col!(columns.get(config["x_field"].as_str().unwrap_or_default()));
+            let y = try_col!(columns.get(config["y_field"].as_str().unwrap_or_default()));
+            let color = match config["color_by"].as_str() {
+                Some(key) => Some(try_col!(columns.dimension(key, step(config, "color_step")))),
+                None => None,
+            };
+            engine::scatter(&records, &x, &y, color.as_ref())
+        }
+        _ => {
+            let group_by = config["group_by"].as_str().unwrap_or_default();
+            let group = try_col!(columns.dimension(group_by, step(config, "step")));
+            let split = match config["split_by"].as_str() {
+                Some(key) => Some(try_col!(columns.dimension(key, step(config, "split_step")))),
+                None => None,
+            };
+            match engine::grouped(&records, &group, split.as_ref(), &metric) {
+                Ok(data) => data,
+                Err(m) => return Ok(Err(m)),
             }
-        })
-    });
-    let unit = value_field.and_then(|f| f.config["unit"].as_str().map(String::from));
-    json!({
-        "measure": measure,
-        "value_field": value_field.map(|f| f.name.clone()),
-        "unit": unit,
-        "records": records.len(),
-        "buckets": buckets.into_iter().map(|(key, count, value)| json!({
-            "key": key,
-            "label": key.as_deref().map(|k| grouping.labels.label(k)).unwrap_or_else(|| "(blank)".into()),
-            "count": count,
-            "value": value,
-        })).collect::<Vec<_>>(),
-    })
+        }
+    }))
 }
 
-/// Daily counts of created / submitted / released records, from the audit log.
+async fn line_data(
+    pool: &PgPool,
+    item_type_id: Uuid,
+    config: &Value,
+    codes: Option<&[String]>,
+    tz: &str,
+) -> AppResult<Value> {
+    let series: Vec<String> = config["series"]
+        .as_array()
+        .map(|a| {
+            a.iter()
+                .filter_map(|s| s.as_str().map(String::from))
+                .collect()
+        })
+        .unwrap_or_default();
+    let cumulative = config["cumulative"].as_bool().unwrap_or(true);
+    progress_data(pool, item_type_id, &series, cumulative, codes, tz).await
+}
+
+/// Daily counts of created / submitted / released records, from the audit
+/// log; only the records `codes` names when given.
 async fn progress_data(
     pool: &PgPool,
     item_type_id: Uuid,
     series: &[String],
     cumulative: bool,
+    codes: Option<&[String]>,
     tz: &str,
 ) -> AppResult<Value> {
     let rows: Vec<(NaiveDate, String, i64)> = sqlx::query_as(
@@ -449,12 +317,14 @@ async fn progress_data(
                FROM audit_logs a JOIN items i ON i.id = a.item_id
                WHERE i.item_type_id = $1
                  AND a.action IN ('CREATE', 'IMPORT', 'SUBMIT', 'RELEASE', 'APPROVE')
+                 AND ($3::text[] IS NULL OR i.item_code = ANY($3))
            ) e
            WHERE s IS NOT NULL
            GROUP BY d, s"#,
     )
     .bind(item_type_id)
     .bind(tz)
+    .bind(codes)
     .fetch_all(pool)
     .await?;
     let today: NaiveDate = sqlx::query_scalar("SELECT (now() AT TIME ZONE $1)::date")
@@ -522,12 +392,20 @@ async fn progress_data(
 #[derive(Debug, Deserialize)]
 pub struct BucketQuery {
     pub group_by: String,
+    pub step: Option<String>,
     /// The bucket's key; absent for the blank bucket
     pub key: Option<String>,
+    pub split_by: Option<String>,
+    pub split_step: Option<String>,
+    /// The part's key within the bucket; absent for blank
+    pub split_key: Option<String>,
+    /// The chart's and the dashboard's filters together, as a JSON list
+    pub filters: Option<String>,
 }
 
-/// `GET /api/item-types/{slug}/dashboard/records?group_by=&key=`: ids of the
-/// current records in one bar or slice (the blank bucket when `key` is absent).
+/// `GET /api/item-types/{slug}/dashboard/records?group_by=&step=&key=&split_by=&split_step=&split_key=&filters=`:
+/// ids of the current records in one bar, slice or stacked part (the blank
+/// bucket when a key is absent).
 pub async fn bucket_records(
     State(pool): State<PgPool>,
     Path(slug): Path<String>,
@@ -535,26 +413,130 @@ pub async fn bucket_records(
 ) -> AppResult<Json<Vec<Uuid>>> {
     let item_type = get_item_type_by_slug(&pool, &slug).await?;
     let fields = get_fields_for_type(&pool, item_type.id).await?;
-    let records = load_records(&pool, item_type.id).await?;
-    let grouping = grouping(&pool, &fields, &records, &query.group_by)
+    let filters = query_filters(query.filters.as_deref(), &fields)?;
+    let parse_step = |s: &Option<String>, field: &str| {
+        s.as_deref()
+            .map(|s| DateStep::parse(Some(s)).map_err(|m| AppError::field(field, m)))
+            .transpose()
+    };
+    let group_step = parse_step(&query.step, "step")?;
+    let split_step = parse_step(&query.split_step, "split_step")?;
+
+    let records = engine::load_records(&pool, &item_type, &fields).await?;
+    let mut columns = Columns::new(&pool, &fields, &records);
+    let mut shown = columns
+        .filter(&filters)
         .await?
-        .map_err(|message| AppError::field("group_by", message))?;
-    let wanted = query.key.filter(|k| !k.is_empty());
-    Ok(Json(
-        records
-            .iter()
-            .filter(|r| {
-                grouping
-                    .keys
-                    .get(&r.id)
-                    .is_some_and(|keys| keys.contains(&wanted))
-            })
-            .map(|r| r.id)
-            .collect(),
-    ))
+        .map_err(|m| AppError::field("filters", m))?;
+    let wanted = |k: &Option<String>| vec![k.clone().filter(|k| !k.is_empty())];
+    let group: Dimension = columns
+        .dimension(&query.group_by, group_step)
+        .await?
+        .map_err(|m| AppError::field("group_by", m))?;
+    shown.retain(|r| group.matches(r.id, &wanted(&query.key)));
+    if let Some(split_by) = &query.split_by {
+        if query.split_key.as_deref() == Some(OTHER_KEY) {
+            return Err(AppError::field("split_key", "Pick a named part, not Other"));
+        }
+        let split = columns
+            .dimension(split_by, split_step)
+            .await?
+            .map_err(|m| AppError::field("split_by", m))?;
+        shown.retain(|r| split.matches(r.id, &wanted(&query.split_key)));
+    }
+    Ok(Json(shown.iter().map(|r| r.id).collect()))
+}
+
+#[derive(Debug, Deserialize)]
+pub struct ValuesQuery {
+    pub column: String,
+    pub step: Option<String>,
+}
+
+/// `GET /api/item-types/{slug}/dashboard/values?column=&step=`: the values a
+/// column holds across current records, with how many records hold each, in
+/// chart order. For picking filter values.
+pub async fn column_values(
+    State(pool): State<PgPool>,
+    Path(slug): Path<String>,
+    Query(query): Query<ValuesQuery>,
+) -> AppResult<Json<Value>> {
+    let item_type = get_item_type_by_slug(&pool, &slug).await?;
+    let fields = get_fields_for_type(&pool, item_type.id).await?;
+    let step = query
+        .step
+        .as_deref()
+        .map(|s| DateStep::parse(Some(s)).map_err(|m| AppError::field("step", m)))
+        .transpose()?;
+    let records = engine::load_records(&pool, &item_type, &fields).await?;
+    let mut columns = Columns::new(&pool, &fields, &records);
+    let dim = columns
+        .dimension(&query.column, step)
+        .await?
+        .map_err(|m| AppError::field("column", m))?;
+    if !dim.column.info.kind.groupable() {
+        return Err(AppError::field("column", "Filter numbers by a range"));
+    }
+    let all: Vec<&Record> = records.iter().collect();
+    let metric = Metric {
+        measure: Measure::Count,
+        column: None,
+    };
+    let data =
+        engine::grouped(&all, &dim, None, &metric).map_err(|m| AppError::field("step", m))?;
+    let values: Vec<Value> = data["buckets"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|b| b["count"].as_u64().unwrap_or(0) > 0)
+        .map(|b| json!({ "key": b["key"], "label": b["label"], "count": b["count"] }))
+        .collect();
+    Ok(Json(Value::Array(values)))
 }
 
 // ---------------------------------------------------------------- Writes
+
+/// Check one column reference in a chart's config.
+fn column_of(
+    fields: &[FieldDefinition],
+    config: &Value,
+    key: &str,
+    what: &str,
+) -> AppResult<engine::ColumnInfo> {
+    let value = config[key].as_str().unwrap_or_default();
+    if value.is_empty() {
+        return Err(AppError::field(key, format!("Pick a column {}", what)));
+    }
+    describe(fields, value).map_err(|m| AppError::field(key, m))
+}
+
+/// A grouping column: anything but numbers; dates also keep their step.
+fn dimension_of(
+    fields: &[FieldDefinition],
+    config: &Value,
+    key: &str,
+    step_key: &str,
+    what: &str,
+    out: &mut serde_json::Map<String, Value>,
+) -> AppResult<engine::ColumnInfo> {
+    let info = column_of(fields, config, key, what)?;
+    if !info.kind.groupable() {
+        return Err(AppError::field(
+            key,
+            format!(
+                "'{}' can't be grouped: pick a text, choice, yes/no, link or date column",
+                info.name
+            ),
+        ));
+    }
+    out.insert(key.into(), json!(info.key));
+    if info.kind == Kind::Date {
+        let step =
+            DateStep::parse(config[step_key].as_str()).map_err(|m| AppError::field(step_key, m))?;
+        out.insert(step_key.into(), json!(step.as_str()));
+    }
+    Ok(info)
+}
 
 /// Check a chart against the table's columns; returns the normalized config.
 fn validate_chart(input: &ChartInput, fields: &[FieldDefinition]) -> AppResult<(String, Value)> {
@@ -568,14 +550,15 @@ fn validate_chart(input: &ChartInput, fields: &[FieldDefinition]) -> AppResult<(
             "Keep the title under 120 characters",
         ));
     }
-    if !KINDS.contains(&input.kind.as_str()) {
+    let kind = input.kind.as_str();
+    if !KINDS.contains(&kind) {
         return Err(AppError::field(
             "kind",
-            "Chart type must be bar, pie or line",
+            "Chart type must be bar, pie, table, trend, scatter, kpi or line",
         ));
     }
     let config = &input.config;
-    if input.kind == "line" {
+    if kind == "line" {
         let series: Vec<String> = config["series"]
             .as_array()
             .map(|a| {
@@ -603,49 +586,103 @@ fn validate_chart(input: &ChartInput, fields: &[FieldDefinition]) -> AppResult<(
         return Ok((title, json!({ "series": series, "cumulative": cumulative })));
     }
 
-    let group_by = config["group_by"].as_str().unwrap_or_default();
-    if group_by != LIFECYCLE_KEY {
-        match fields.iter().find(|f| f.key == group_by) {
-            None => return Err(AppError::field("group_by", "Pick a column to group by")),
-            Some(f) if !GROUPABLE.contains(&f.data_type.as_str()) => {
-                return Err(AppError::field(
-                    "group_by",
-                    format!(
-                        "'{}' can't be grouped: pick a text, choice, yes/no or link column",
-                        f.name
-                    ),
-                ))
-            }
-            _ => {}
-        }
+    let mut out = serde_json::Map::new();
+    let filters = parse_filters(&config["filters"]).map_err(|m| AppError::field("filters", m))?;
+    let filters = check_filters(fields, &filters).map_err(|m| AppError::field("filters", m))?;
+    if !filters.is_empty() {
+        out.insert("filters".into(), json!(filters));
     }
-    let measure = config["measure"].as_str().unwrap_or("count");
-    if input.kind == "pie" && measure == "avg" {
+
+    if kind == "scatter" {
+        for (key, what) in [("x_field", "across"), ("y_field", "up the side")] {
+            let info = column_of(fields, config, key, what)?;
+            if !matches!(info.kind, Kind::Number | Kind::Date) {
+                return Err(AppError::field(
+                    key,
+                    format!("'{}' isn't a number or date column", info.name),
+                ));
+            }
+            out.insert(key.into(), json!(info.key));
+        }
+        if config["color_by"].as_str().is_some_and(|s| !s.is_empty()) {
+            dimension_of(
+                fields,
+                config,
+                "color_by",
+                "color_step",
+                "to colour by",
+                &mut out,
+            )?;
+        }
+        return Ok((title, Value::Object(out)));
+    }
+
+    // Measure: bar, pie, table, trend, kpi
+    let measure =
+        Measure::parse(config["measure"].as_str()).map_err(|m| AppError::field("measure", m))?;
+    if kind == "pie" && !matches!(measure, Measure::Count | Measure::Sum) {
         return Err(AppError::field(
             "measure",
-            "A pie shows parts of a whole: use a bar chart for averages",
+            "A pie shows parts of a whole: count or add up, or use a bar chart",
         ));
     }
-    match measure {
-        "count" => Ok((title, json!({ "group_by": group_by, "measure": "count" }))),
-        "sum" | "avg" => {
-            let value_field = config["value_field"].as_str().unwrap_or_default();
-            match fields.iter().find(|f| f.key == value_field) {
-                Some(f) if NUMERIC.contains(&f.data_type.as_str()) => Ok((
-                    title,
-                    json!({ "group_by": group_by, "measure": measure, "value_field": value_field }),
-                )),
-                _ => Err(AppError::field(
-                    "value_field",
-                    "Pick a number column to add up or average",
-                )),
-            }
+    out.insert("measure".into(), json!(measure.as_str()));
+    if measure != Measure::Count {
+        let info = column_of(fields, config, "value_field", "to measure")
+            .map_err(|_| AppError::field("value_field", "Pick a number column to measure"))?;
+        if info.kind != Kind::Number {
+            return Err(AppError::field(
+                "value_field",
+                "Pick a number column to measure",
+            ));
         }
-        _ => Err(AppError::field(
-            "measure",
-            "Measure must be count, sum or avg",
-        )),
+        out.insert("value_field".into(), json!(info.key));
     }
+    if kind == "kpi" {
+        return Ok((title, Value::Object(out)));
+    }
+
+    let group = dimension_of(fields, config, "group_by", "step", "to group by", &mut out)?;
+    if kind == "trend" {
+        if group.kind != Kind::Date {
+            return Err(AppError::field(
+                "group_by",
+                "A trend runs along a date column: pick one",
+            ));
+        }
+        let cumulative = config["cumulative"].as_bool().unwrap_or(false);
+        if cumulative && !matches!(measure, Measure::Count | Measure::Sum) {
+            return Err(AppError::field(
+                "cumulative",
+                "Running totals only work when counting or adding up",
+            ));
+        }
+        out.insert("cumulative".into(), json!(cumulative));
+    }
+    let split = config["split_by"].as_str().is_some_and(|s| !s.is_empty());
+    if split {
+        if kind == "pie" {
+            return Err(AppError::field(
+                "split_by",
+                "A pie can't be split: use a bar chart",
+            ));
+        }
+        let info = dimension_of(
+            fields,
+            config,
+            "split_by",
+            "split_step",
+            "to split by",
+            &mut out,
+        )?;
+        if info.key == group.key && out.get("step") == out.get("split_step") {
+            return Err(AppError::field(
+                "split_by",
+                "Split by a different column than the one you group by",
+            ));
+        }
+    }
+    Ok((title, Value::Object(out)))
 }
 
 async fn fetch_chart(

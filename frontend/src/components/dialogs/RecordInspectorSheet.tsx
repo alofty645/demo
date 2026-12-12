@@ -796,6 +796,20 @@ function FieldInput({
         </div>
       )
 
+    case 'date':
+      return (
+        <div className="grid gap-2">
+          <Label htmlFor={inputId}>{field.name}</Label>
+          <Input
+            id={inputId}
+            type="date"
+            disabled={disabled}
+            value={(value as string) ?? ''}
+            onChange={(e) => onChange(e.target.value || null)}
+          />
+        </div>
+      )
+
     case 'boolean':
       return (
         <div className="flex items-center justify-between">

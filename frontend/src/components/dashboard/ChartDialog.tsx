@@ -1,17 +1,30 @@
 import { useEffect, useMemo, useState } from 'react'
 import { useMutation, useQueryClient } from '@tanstack/react-query'
 import { toast } from 'sonner'
-import { BarChart3, LineChart, PieChart } from 'lucide-react'
+import {
+  Activity,
+  BarChart3,
+  Grid3x3,
+  Hash,
+  PieChart,
+  ScatterChart,
+  TrendingUp,
+} from 'lucide-react'
 import { createChart, updateChart, ApiRequestError } from '@/api/client'
 import type {
+  ChartConfig,
+  ChartFilter,
   ChartInput,
   ChartKind,
   ChartMeasure,
   DashboardChart,
+  DateStep,
   GroupedChartConfig,
   ItemTypeWithFields,
+  KpiChartConfig,
   ProgressChartConfig,
   ProgressSeries,
+  ScatterChartConfig,
 } from '@/api/types'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
@@ -35,34 +48,135 @@ import {
 import { cn } from '@/lib/utils'
 import {
   LIFECYCLE_KEY,
+  MEASURE_WORDS,
   PROGRESS_COLORS,
   SERIES_OPTIONS,
+  STEP_OPTIONS,
+  dateFields,
   groupLabel,
   groupableFields,
+  isDateColumn,
+  numericFields,
 } from '@/lib/dashboard'
+import { FilterChips } from './Filters'
 
-const NUMERIC = ['number', 'unit_number']
+const NONE = '__none__'
 
 const KIND_OPTIONS: { kind: ChartKind; label: string; hint: string; Icon: typeof BarChart3 }[] = [
   { kind: 'bar', label: 'Bar', hint: 'Compare groups', Icon: BarChart3 },
   { kind: 'pie', label: 'Pie', hint: 'Share of the whole', Icon: PieChart },
-  { kind: 'line', label: 'Progress', hint: 'Records over time', Icon: LineChart },
+  { kind: 'trend', label: 'Trend', hint: 'Along a date column', Icon: TrendingUp },
+  { kind: 'table', label: 'Pivot table', hint: 'Rows by columns', Icon: Grid3x3 },
+  { kind: 'scatter', label: 'Scatter', hint: 'Two values per record', Icon: ScatterChart },
+  { kind: 'kpi', label: 'Number', hint: 'One headline figure', Icon: Hash },
+  { kind: 'line', label: 'Progress', hint: 'Created and released', Icon: Activity },
 ]
 
+const HAS_GROUP: ChartKind[] = ['bar', 'pie', 'table', 'trend']
+const HAS_SPLIT: ChartKind[] = ['bar', 'table', 'trend']
+const HAS_MEASURE: ChartKind[] = ['bar', 'pie', 'table', 'trend', 'kpi']
+
 /** The title a chart gets until the person types their own. */
-function suggestTitle(
-  itemType: ItemTypeWithFields,
-  kind: ChartKind,
-  groupBy: string,
+function suggestTitle(itemType: ItemTypeWithFields, s: BuilderState): string {
+  const name = (key: string) => groupLabel(itemType, key).toLowerCase()
+  const [op, key] = s.measure.split(':')
+  const what =
+    op === 'count'
+      ? itemType.name
+      : `${MEASURE_WORDS[op as ChartMeasure]} ${itemType.fields.find((f) => f.key === key)?.name.toLowerCase() ?? ''}`
+  switch (s.kind) {
+    case 'line':
+      return `${itemType.name} progress over time`
+    case 'kpi':
+      return op === 'count' ? `${itemType.name} records` : what
+    case 'scatter':
+      return s.xField && s.yField
+        ? `${groupLabel(itemType, s.yField)} against ${name(s.xField)}`
+        : ''
+    default: {
+      if (!s.groupBy) return ''
+      const split = s.splitBy ? ` and ${name(s.splitBy)}` : ''
+      const per = isDateColumn(itemType, s.groupBy) ? ` per ${s.step}` : ''
+      return `${what} by ${name(s.groupBy)}${split}${per}`
+    }
+  }
+}
+
+interface BuilderState {
+  kind: ChartKind
+  groupBy: string
+  step: DateStep
+  splitBy: string
+  splitStep: DateStep
+  /** "count", or "<measure>:<key>" */
   measure: string
-): string {
-  if (kind === 'line') return `${itemType.name} progress over time`
-  if (!groupBy) return ''
-  const by = groupLabel(itemType, groupBy).toLowerCase()
-  const [op, key] = measure.split(':')
-  if (op === 'count') return `${itemType.name} by ${by}`
-  const field = itemType.fields.find((f) => f.key === key)
-  return `${op === 'sum' ? 'Total' : 'Average'} ${field?.name.toLowerCase() ?? ''} by ${by}`
+  cumulative: boolean
+  series: ProgressSeries[]
+  xField: string
+  yField: string
+  colorBy: string
+  filters: ChartFilter[]
+}
+
+function stateOf(itemType: ItemTypeWithFields, chart?: DashboardChart | null): BuilderState {
+  const base: BuilderState = {
+    kind: 'bar',
+    groupBy: groupableFields(itemType).find((f) => f.data_type === 'enum')?.key ?? LIFECYCLE_KEY,
+    step: 'month',
+    splitBy: '',
+    splitStep: 'month',
+    measure: 'count',
+    cumulative: false,
+    series: ['created', 'released'],
+    xField: '',
+    yField: '',
+    colorBy: '',
+    filters: [],
+  }
+  if (!chart) return base
+  const c = chart.config as GroupedChartConfig & ScatterChartConfig & ProgressChartConfig
+  return {
+    ...base,
+    kind: chart.kind,
+    groupBy: c.group_by ?? base.groupBy,
+    step: c.step ?? 'month',
+    splitBy: c.split_by ?? '',
+    splitStep: c.split_step ?? 'month',
+    measure: c.measure && c.measure !== 'count' ? `${c.measure}:${c.value_field}` : 'count',
+    cumulative: chart.kind === 'line' ? (c.cumulative ?? true) : !!c.cumulative,
+    series: c.series ?? base.series,
+    xField: c.x_field ?? '',
+    yField: c.y_field ?? '',
+    colorBy: c.color_by ?? '',
+    filters: c.filters ?? [],
+  }
+}
+
+function configOf(s: BuilderState): ChartConfig {
+  if (s.kind === 'line') return { series: s.series, cumulative: s.cumulative }
+  const [op, valueField] = s.measure.split(':')
+  const measure = {
+    measure: op as ChartMeasure,
+    ...(valueField ? { value_field: valueField } : {}),
+  }
+  const filters = s.filters.length ? { filters: s.filters } : {}
+  if (s.kind === 'scatter') {
+    return {
+      x_field: s.xField,
+      y_field: s.yField,
+      ...(s.colorBy ? { color_by: s.colorBy } : {}),
+      ...filters,
+    } satisfies ScatterChartConfig
+  }
+  if (s.kind === 'kpi') return { ...measure, ...filters } satisfies KpiChartConfig
+  return {
+    group_by: s.groupBy,
+    step: s.step,
+    ...(s.splitBy && s.kind !== 'pie' ? { split_by: s.splitBy, split_step: s.splitStep } : {}),
+    ...measure,
+    ...(s.kind === 'trend' ? { cumulative: s.cumulative } : {}),
+    ...filters,
+  } satisfies GroupedChartConfig
 }
 
 interface ChartDialogProps {
@@ -73,75 +187,46 @@ interface ChartDialogProps {
   chart?: DashboardChart | null
 }
 
-/** Chart builder: pick the chart type, the column to group by and what to measure. */
+/** Chart builder: pick the chart type, the columns it uses, what to measure and which records count. */
 export function ChartDialog({ open, onOpenChange, itemType, chart }: ChartDialogProps) {
   const queryClient = useQueryClient()
   const groupable = useMemo(() => groupableFields(itemType), [itemType])
-  const numeric = useMemo(
-    () => itemType.fields.filter((f) => NUMERIC.includes(f.data_type)),
-    [itemType]
-  )
+  const numeric = useMemo(() => numericFields(itemType), [itemType])
+  const dates = useMemo(() => dateFields(itemType), [itemType])
 
-  const [kind, setKind] = useState<ChartKind>('bar')
-  const [groupBy, setGroupBy] = useState('')
-  /** "count", or "sum:<key>" / "avg:<key>" */
-  const [measure, setMeasure] = useState('count')
-  const [series, setSeries] = useState<ProgressSeries[]>(['created', 'released'])
-  const [cumulative, setCumulative] = useState(true)
+  const [s, setS] = useState<BuilderState>(() => stateOf(itemType, chart))
   const [title, setTitle] = useState('')
   const [titleEdited, setTitleEdited] = useState(false)
   const [errors, setErrors] = useState<Record<string, string>>({})
+  const set = (patch: Partial<BuilderState>) => setS((prev) => ({ ...prev, ...patch }))
 
   // Load the chart being edited, or defaults, each time the dialog opens
   useEffect(() => {
     if (!open) return
     setErrors({})
-    if (chart) {
-      setKind(chart.kind)
-      setTitle(chart.title)
-      setTitleEdited(true)
-      if (chart.kind === 'line') {
-        const c = chart.config as ProgressChartConfig
-        setSeries(c.series)
-        setCumulative(c.cumulative ?? true)
-      } else {
-        const c = chart.config as GroupedChartConfig
-        setGroupBy(c.group_by)
-        setMeasure(c.measure && c.measure !== 'count' ? `${c.measure}:${c.value_field}` : 'count')
-      }
-    } else {
-      setKind('bar')
-      setGroupBy(groupable.find((f) => f.data_type === 'enum')?.key ?? LIFECYCLE_KEY)
-      setMeasure('count')
-      setSeries(['created', 'released'])
-      setCumulative(true)
-      setTitle('')
-      setTitleEdited(false)
-    }
-  }, [open, chart, groupable])
+    setS(stateOf(itemType, chart))
+    setTitle(chart?.title ?? '')
+    setTitleEdited(!!chart)
+  }, [open, chart, itemType])
 
-  // A pie of averages means nothing: fall back to a count
+  // Keep choices valid for the chart type
   useEffect(() => {
-    if (kind === 'pie' && measure.startsWith('avg:')) setMeasure('count')
-  }, [kind, measure])
+    const [op] = s.measure.split(':')
+    if (s.kind === 'pie' && op !== 'count' && op !== 'sum') set({ measure: 'count' })
+    if (s.kind === 'trend' && !isDateColumn(itemType, s.groupBy) && dates[0])
+      set({ groupBy: dates[0].key })
+    if (s.kind === 'scatter') {
+      const axes = [...numeric, ...dates]
+      if (!s.xField && axes[0]) set({ xField: (dates[0] ?? axes[0]).key })
+      if (!s.yField && numeric[0]) set({ yField: numeric[0].key })
+    }
+  }, [s.kind, s.measure, s.groupBy, s.xField, s.yField, itemType, dates, numeric])
 
-  const shownTitle = titleEdited ? title : suggestTitle(itemType, kind, groupBy, measure)
+  const shownTitle = titleEdited ? title : suggestTitle(itemType, s)
 
   const save = useMutation({
     mutationFn: () => {
-      const [op, valueField] = measure.split(':')
-      const input: ChartInput = {
-        title: shownTitle,
-        kind,
-        config:
-          kind === 'line'
-            ? { series, cumulative }
-            : {
-                group_by: groupBy,
-                measure: op as ChartMeasure,
-                ...(valueField ? { value_field: valueField } : {}),
-              },
-      }
+      const input: ChartInput = { title: shownTitle, kind: s.kind, config: configOf(s) }
       return chart ? updateChart(itemType.slug, chart.id, input) : createChart(itemType.slug, input)
     },
     onSuccess: () => {
@@ -158,19 +243,71 @@ export function ChartDialog({ open, onOpenChange, itemType, chart }: ChartDialog
   })
 
   const toggleSeries = (key: ProgressSeries) =>
-    setSeries((prev) => (prev.includes(key) ? prev.filter((s) => s !== key) : [...prev, key]))
+    set({ series: s.series.includes(key) ? s.series.filter((x) => x !== key) : [...s.series, key] })
 
+  const groupChoices = s.kind === 'trend' ? dates : groupable
+  const [op] = s.measure.split(':')
   const canSave =
-    shownTitle.trim().length > 0 && (kind === 'line' ? series.length > 0 : groupBy !== '')
+    shownTitle.trim().length > 0 &&
+    (s.kind === 'line'
+      ? s.series.length > 0
+      : s.kind === 'scatter'
+        ? !!s.xField && !!s.yField
+        : s.kind === 'kpi' || s.groupBy !== '')
+
+  const columnSelect = (
+    id: string,
+    value: string,
+    onChange: (v: string) => void,
+    options: { key: string; name: string }[],
+    opts: { optional?: string; lifecycle?: boolean } = {}
+  ) => (
+    <Select
+      value={value || (opts.optional ? NONE : '')}
+      onValueChange={(v) => onChange(v === NONE ? '' : v)}
+    >
+      <SelectTrigger id={id}>
+        <SelectValue placeholder="Pick a column" />
+      </SelectTrigger>
+      <SelectContent>
+        {opts.optional && <SelectItem value={NONE}>{opts.optional}</SelectItem>}
+        {opts.lifecycle && <SelectItem value={LIFECYCLE_KEY}>Lifecycle state</SelectItem>}
+        {options.map((f) => (
+          <SelectItem key={f.key} value={f.key}>
+            {f.name}
+          </SelectItem>
+        ))}
+      </SelectContent>
+    </Select>
+  )
+
+  const stepSelect = (id: string, value: DateStep, onChange: (v: DateStep) => void) => (
+    <Select value={value} onValueChange={(v) => onChange(v as DateStep)}>
+      <SelectTrigger id={id} className="w-32 shrink-0" aria-label="Date step">
+        <SelectValue />
+      </SelectTrigger>
+      <SelectContent>
+        {STEP_OPTIONS.map((o) => (
+          <SelectItem key={o.value} value={o.value}>
+            By {o.label.toLowerCase()}
+          </SelectItem>
+        ))}
+      </SelectContent>
+    </Select>
+  )
+
+  const error = (...keys: string[]) => {
+    const e = keys.map((k) => errors[k]).find(Boolean)
+    return e ? <p className="text-xs text-destructive">{e}</p> : null
+  }
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent className="max-w-lg">
+      <DialogContent className="max-w-2xl max-h-[90vh] overflow-y-auto">
         <DialogHeader>
           <DialogTitle>{chart ? 'Edit chart' : 'Add a chart'}</DialogTitle>
           <DialogDescription>
-            Charts count the current records in {itemType.name}, or show progress over time from the
-            activity log.
+            Charts work over the current records in {itemType.name}. Progress uses the activity log.
           </DialogDescription>
         </DialogHeader>
 
@@ -183,28 +320,41 @@ export function ChartDialog({ open, onOpenChange, itemType, chart }: ChartDialog
         >
           <div className="space-y-2">
             <Label>Chart type</Label>
-            <div className="grid grid-cols-3 gap-2" role="radiogroup" aria-label="Chart type">
-              {KIND_OPTIONS.map(({ kind: k, label, hint, Icon }) => (
-                <button
-                  key={k}
-                  type="button"
-                  role="radio"
-                  aria-checked={kind === k}
-                  onClick={() => setKind(k)}
-                  className={cn(
-                    'rounded-lg border p-3 text-left transition-colors hover:bg-accent',
-                    kind === k && 'border-foreground/60 bg-accent'
-                  )}
-                >
-                  <Icon className="h-4 w-4 mb-1.5" />
-                  <div className="text-sm font-medium">{label}</div>
-                  <div className="text-xs text-muted-foreground">{hint}</div>
-                </button>
-              ))}
+            <div className="grid grid-cols-4 gap-2" role="radiogroup" aria-label="Chart type">
+              {KIND_OPTIONS.map(({ kind: k, label, hint, Icon }) => {
+                const disabled =
+                  (k === 'trend' && dates.length === 0) ||
+                  (k === 'scatter' && (numeric.length === 0 || numeric.length + dates.length < 2))
+                return (
+                  <button
+                    key={k}
+                    type="button"
+                    role="radio"
+                    aria-checked={s.kind === k}
+                    disabled={disabled}
+                    title={
+                      disabled
+                        ? k === 'trend'
+                          ? 'Add a date column first'
+                          : 'Needs two number or date columns'
+                        : undefined
+                    }
+                    onClick={() => set({ kind: k, cumulative: k === 'line' })}
+                    className={cn(
+                      'rounded-lg border p-2.5 text-left transition-colors hover:bg-accent disabled:opacity-40 disabled:hover:bg-transparent',
+                      s.kind === k && 'border-foreground/60 bg-accent'
+                    )}
+                  >
+                    <Icon className="h-4 w-4 mb-1" />
+                    <div className="text-sm font-medium">{label}</div>
+                    <div className="text-xs text-muted-foreground leading-tight">{hint}</div>
+                  </button>
+                )
+              })}
             </div>
           </div>
 
-          {kind === 'line' ? (
+          {s.kind === 'line' && (
             <>
               <div className="space-y-2">
                 <Label>Lines to show</Label>
@@ -213,11 +363,11 @@ export function ChartDialog({ open, onOpenChange, itemType, chart }: ChartDialog
                     <button
                       key={key}
                       type="button"
-                      aria-pressed={series.includes(key)}
+                      aria-pressed={s.series.includes(key)}
                       onClick={() => toggleSeries(key)}
                       className={cn(
                         'flex items-center gap-2 rounded-full border px-3 py-1 text-sm hover:bg-accent',
-                        series.includes(key) ? 'bg-accent border-foreground/60' : 'opacity-70'
+                        s.series.includes(key) ? 'bg-accent border-foreground/60' : 'opacity-70'
                       )}
                     >
                       <span
@@ -228,68 +378,131 @@ export function ChartDialog({ open, onOpenChange, itemType, chart }: ChartDialog
                     </button>
                   ))}
                 </div>
-                {errors.series && <p className="text-xs text-destructive">{errors.series}</p>}
+                {error('series')}
               </div>
-              <div className="flex items-center justify-between gap-4">
-                <div>
-                  <Label htmlFor="cumulative">Running total</Label>
-                  <p className="text-xs text-muted-foreground">
-                    On: how many so far. Off: how many each day.
-                  </p>
+              <RunningTotal
+                checked={s.cumulative}
+                onChange={(v) => set({ cumulative: v })}
+                per="day"
+              />
+            </>
+          )}
+
+          {HAS_GROUP.includes(s.kind) && (
+            <div className="grid sm:grid-cols-2 gap-4">
+              <div className="space-y-2">
+                <Label htmlFor="group_by">
+                  {s.kind === 'trend' ? 'Along' : s.kind === 'table' ? 'Rows' : 'Group by'}
+                </Label>
+                <div className="flex gap-2">
+                  {columnSelect('group_by', s.groupBy, (v) => set({ groupBy: v }), groupChoices, {
+                    lifecycle: s.kind !== 'trend',
+                  })}
+                  {isDateColumn(itemType, s.groupBy) &&
+                    stepSelect('step', s.step, (v) => set({ step: v }))}
                 </div>
-                <Switch id="cumulative" checked={cumulative} onCheckedChange={setCumulative} />
-              </div>
-            </>
-          ) : (
-            <>
-              <div className="space-y-2">
-                <Label htmlFor="group_by">Group records by</Label>
-                <Select value={groupBy} onValueChange={setGroupBy}>
-                  <SelectTrigger id="group_by">
-                    <SelectValue placeholder="Pick a column" />
-                  </SelectTrigger>
-                  <SelectContent>
-                    <SelectItem value={LIFECYCLE_KEY}>Lifecycle state</SelectItem>
-                    {groupable.map((f) => (
-                      <SelectItem key={f.key} value={f.key}>
-                        {f.name}
-                      </SelectItem>
-                    ))}
-                  </SelectContent>
-                </Select>
-                {itemType.fields.find((f) => f.key === groupBy)?.config.allow_multiple && (
+                {itemType.fields.find((f) => f.key === s.groupBy)?.config.allow_multiple && (
                   <p className="text-xs text-muted-foreground">
-                    A record linked to several counts once under each.
+                    A record linked to several counts under each.
                   </p>
                 )}
-                {errors.group_by && <p className="text-xs text-destructive">{errors.group_by}</p>}
+                {error('group_by', 'step')}
+              </div>
+              {HAS_SPLIT.includes(s.kind) && (
+                <div className="space-y-2">
+                  <Label htmlFor="split_by">
+                    {s.kind === 'table'
+                      ? 'Columns'
+                      : s.kind === 'trend'
+                        ? 'One line per'
+                        : 'Split bars by'}
+                  </Label>
+                  <div className="flex gap-2">
+                    {columnSelect('split_by', s.splitBy, (v) => set({ splitBy: v }), groupable, {
+                      optional: 'Nothing',
+                      lifecycle: true,
+                    })}
+                    {isDateColumn(itemType, s.splitBy) &&
+                      stepSelect('split_step', s.splitStep, (v) => set({ splitStep: v }))}
+                  </div>
+                  {error('split_by', 'split_step')}
+                </div>
+              )}
+            </div>
+          )}
+
+          {s.kind === 'scatter' && (
+            <div className="grid sm:grid-cols-3 gap-4">
+              <div className="space-y-2">
+                <Label htmlFor="x_field">Across</Label>
+                {columnSelect('x_field', s.xField, (v) => set({ xField: v }), [
+                  ...dates,
+                  ...numeric,
+                ])}
+                {error('x_field')}
               </div>
               <div className="space-y-2">
-                <Label htmlFor="measure">Show</Label>
-                <Select value={measure} onValueChange={setMeasure}>
-                  <SelectTrigger id="measure">
-                    <SelectValue />
-                  </SelectTrigger>
-                  <SelectContent>
-                    <SelectItem value="count">Number of records</SelectItem>
-                    {numeric.map((f) => (
-                      <SelectItem key={`sum:${f.key}`} value={`sum:${f.key}`}>
-                        Total of {f.name}
-                      </SelectItem>
-                    ))}
-                    {kind === 'bar' &&
-                      numeric.map((f) => (
-                        <SelectItem key={`avg:${f.key}`} value={`avg:${f.key}`}>
-                          Average of {f.name}
-                        </SelectItem>
-                      ))}
-                  </SelectContent>
-                </Select>
-                {(errors.measure || errors.value_field) && (
-                  <p className="text-xs text-destructive">{errors.measure || errors.value_field}</p>
-                )}
+                <Label htmlFor="y_field">Up the side</Label>
+                {columnSelect('y_field', s.yField, (v) => set({ yField: v }), [
+                  ...numeric,
+                  ...dates,
+                ])}
+                {error('y_field')}
               </div>
-            </>
+              <div className="space-y-2">
+                <Label htmlFor="color_by">Colour by</Label>
+                {columnSelect('color_by', s.colorBy, (v) => set({ colorBy: v }), groupable, {
+                  optional: 'Nothing',
+                  lifecycle: true,
+                })}
+                {error('color_by')}
+              </div>
+            </div>
+          )}
+
+          {HAS_MEASURE.includes(s.kind) && (
+            <div className="space-y-2">
+              <Label htmlFor="measure">Show</Label>
+              <Select value={s.measure} onValueChange={(v) => set({ measure: v })}>
+                <SelectTrigger id="measure">
+                  <SelectValue />
+                </SelectTrigger>
+                <SelectContent>
+                  <SelectItem value="count">Number of records</SelectItem>
+                  {(['sum', 'avg', 'min', 'max'] as const)
+                    .filter((m) => s.kind !== 'pie' || m === 'sum')
+                    .flatMap((m) =>
+                      numeric.map((f) => (
+                        <SelectItem key={`${m}:${f.key}`} value={`${m}:${f.key}`}>
+                          {MEASURE_WORDS[m]} {f.name}
+                        </SelectItem>
+                      ))
+                    )}
+                </SelectContent>
+              </Select>
+              {error('measure', 'value_field')}
+            </div>
+          )}
+
+          {s.kind === 'trend' && (op === 'count' || op === 'sum') && (
+            <RunningTotal
+              checked={s.cumulative}
+              onChange={(v) => set({ cumulative: v })}
+              per={s.step}
+            />
+          )}
+
+          {s.kind !== 'line' && (
+            <div className="space-y-2">
+              <Label>Only count records where</Label>
+              <FilterChips
+                itemType={itemType}
+                filters={s.filters}
+                onChange={(filters) => set({ filters })}
+                addLabel={s.filters.length ? 'Add condition' : 'All records (add a condition)'}
+              />
+              {error('filters')}
+            </div>
           )}
 
           <div className="space-y-2">
@@ -303,7 +516,7 @@ export function ChartDialog({ open, onOpenChange, itemType, chart }: ChartDialog
                 setTitleEdited(true)
               }}
             />
-            {errors.title && <p className="text-xs text-destructive">{errors.title}</p>}
+            {error('title', 'kind', 'cumulative')}
           </div>
 
           <DialogFooter>
@@ -317,5 +530,27 @@ export function ChartDialog({ open, onOpenChange, itemType, chart }: ChartDialog
         </form>
       </DialogContent>
     </Dialog>
+  )
+}
+
+function RunningTotal({
+  checked,
+  onChange,
+  per,
+}: {
+  checked: boolean
+  onChange: (v: boolean) => void
+  per: string
+}) {
+  return (
+    <div className="flex items-center justify-between gap-4">
+      <div>
+        <Label htmlFor="cumulative">Running total</Label>
+        <p className="text-xs text-muted-foreground">
+          On: how many so far. Off: how many each {per}.
+        </p>
+      </div>
+      <Switch id="cumulative" checked={checked} onCheckedChange={onChange} />
+    </div>
   )
 }

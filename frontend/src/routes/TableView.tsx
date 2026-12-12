@@ -34,7 +34,9 @@ import type {
   ItemTypeWithFields,
   IssueKind,
   LinkValue,
+  ChartSelection,
 } from '@/api/types'
+import { formatDate } from '@/lib/dashboard'
 import { Button } from '@/components/ui/button'
 import { Badge } from '@/components/ui/badge'
 import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip'
@@ -158,19 +160,25 @@ export function TableView() {
   })
 
   // Dashboard click-through: only the records behind one bar or pie slice
-  const chartBy = searchParams.get('chart_by')
-  const chartKey = searchParams.get('chart_key')
+  const chartSelRaw = searchParams.get('chart_sel')
   const chartLabel = searchParams.get('chart_label')
+  const chartSel = useMemo<ChartSelection | null>(() => {
+    try {
+      return chartSelRaw ? JSON.parse(chartSelRaw) : null
+    } catch {
+      return null
+    }
+  }, [chartSelRaw])
+  const chartBy = chartSel?.group_by ?? null
   const { data: bucketIds } = useQuery({
-    queryKey: ['bucketItems', slug, chartBy, chartKey],
-    queryFn: () => getBucketRecords(slug!, chartBy!, chartKey),
-    enabled: !!slug && !!chartBy,
+    queryKey: ['bucketItems', slug, chartSelRaw],
+    queryFn: () => getBucketRecords(slug!, chartSel!),
+    enabled: !!slug && !!chartSel,
   })
   const clearChartFilter = useCallback(() => {
     setSearchParams((prev) => {
       const next = new URLSearchParams(prev)
-      next.delete('chart_by')
-      next.delete('chart_key')
+      next.delete('chart_sel')
       next.delete('chart_label')
       return next
     })
@@ -776,14 +784,13 @@ export function TableView() {
         <div className="px-4 py-2 border-b bg-info/10 text-sm flex items-center gap-2 shrink-0">
           <Filter className="h-4 w-4 text-info" />
           <span>
-            {`Showing ${bucketIds?.length ?? '…'} record${bucketIds?.length === 1 ? '' : 's'} where `}
-            <span className="font-medium">
-              {chartBy === 'lifecycle_state'
-                ? 'Lifecycle state'
-                : (itemType.fields.find((f) => f.key === chartBy)?.name ?? chartBy)}
-            </span>
-            {chartKey === null ? ' is blank' : ' is '}
-            {chartKey !== null && <span className="font-medium">{chartLabel ?? chartKey}</span>}
+            {`Showing ${bucketIds?.length ?? '…'} record${bucketIds?.length === 1 ? '' : 's'} from the chart: `}
+            <span className="font-medium">{chartLabel ?? ''}</span>
+            {(chartSel?.filters?.length ?? 0) > 0 && (
+              <span className="text-muted-foreground">
+                {` (with ${chartSel!.filters!.length} filter${chartSel!.filters!.length === 1 ? '' : 's'})`}
+              </span>
+            )}
           </span>
           <Button variant="ghost" size="sm" className="ml-auto h-7" onClick={clearChartFilter}>
             <X className="h-3 w-3 mr-1" />
@@ -902,6 +909,23 @@ function createColumnDef(field: FieldDefinition, ctx: ColumnContext): ColDef {
         ...base,
         cellRenderer: 'agCheckboxCellRenderer',
         cellEditor: 'agCheckboxCellEditor',
+      }
+
+    case 'date':
+      return {
+        ...base,
+        cellEditor: 'agDateStringCellEditor',
+        cellDataType: 'dateString',
+        filter: 'agDateColumnFilter',
+        filterParams: {
+          // Values are ISO date strings
+          comparator: (filterDate: Date, cell: string | null) => {
+            if (!cell) return -1
+            const d = new Date(`${cell}T00:00:00`)
+            return d < filterDate ? -1 : d > filterDate ? 1 : 0
+          },
+        },
+        valueFormatter: (params) => (params.value ? formatDate(params.value) : ''),
       }
 
     case 'enum':
@@ -1104,7 +1128,10 @@ function ColumnHeader(props: {
   const c = field.config
   const hasRules = !!c.unique || c.min != null || c.max != null || !!c.pattern || !!c.allow_multiple
   const editable =
-    field.data_type !== 'lookup' && field.data_type !== 'boolean' && field.data_type !== 'enum'
+    field.data_type !== 'lookup' &&
+    field.data_type !== 'boolean' &&
+    field.data_type !== 'enum' &&
+    field.data_type !== 'date'
   return (
     <span className="inline-flex items-center gap-1 group/header">
       <span>{props.displayName}</span>

@@ -3,7 +3,7 @@ import type { BulkUpdateRow, FieldDefinition, HydratedItem } from '@/api/types'
 import { isLocked } from '@/lib/lifecycle'
 
 /** Field types a pasted, filled or cleared cell can set; links and lookups are skipped. */
-export const FILLABLE = new Set(['text', 'number', 'unit_number', 'boolean', 'enum'])
+export const FILLABLE = new Set(['text', 'number', 'unit_number', 'boolean', 'enum', 'date'])
 const PASTEABLE = FILLABLE
 
 /**
