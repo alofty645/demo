@@ -103,10 +103,22 @@ export function measureName(measure: ChartMeasure, valueField: string | null | u
 
 export const OTHER_KEY = '__other__'
 
-/** Colour of series `i`; blank and "Other" recede. */
+/**
+ * Outcome words keep their everyday meaning: a "Fail" slice drawn green next to an
+ * orange "Pass" reads backwards to anyone glancing at the chart.
+ */
+const OUTCOME_COLORS: Record<string, string> = {
+  pass: SERIES_COLORS[5],
+  passed: SERIES_COLORS[5],
+  fail: SERIES_COLORS[7],
+  failed: SERIES_COLORS[7],
+  'not run': MUTED_FILL,
+}
+
+/** Colour of series `i`; blank and "Other" recede, pass/fail keep green/red. */
 export function seriesColor(i: number, key: string | null) {
   if (key === null || key === OTHER_KEY) return MUTED_FILL
-  return SERIES_COLORS[i % SERIES_COLORS.length]
+  return OUTCOME_COLORS[key.toLowerCase()] ?? SERIES_COLORS[i % SERIES_COLORS.length]
 }
 
 export function formatNumber(n: number) {

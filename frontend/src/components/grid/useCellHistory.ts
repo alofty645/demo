@@ -139,7 +139,11 @@ export function useCellHistory({
 
   /** Several rows' property changes in one all-or-nothing request. */
   const saveBulk = useCallback(
-    async (changes: CellChange[], values: 'before' | 'after'): Promise<boolean> => {
+    async (
+      changes: CellChange[],
+      values: 'before' | 'after',
+      failTitle?: string
+    ): Promise<boolean> => {
       if (!slug) return false
       // Let single-cell saves finish first so every row's updated_at is current
       await Promise.allSettled([...rowSaveQueue.current.values()])
@@ -171,7 +175,8 @@ export function useCellHistory({
           setCellErrors(failed)
           const first = failed.values().next().value
           toast.error(
-            `Nothing saved: ${failed.size} cell${failed.size === 1 ? '' : 's'} broke the rules`,
+            failTitle ??
+              `Nothing saved: ${failed.size} cell${failed.size === 1 ? '' : 's'} broke the rules`,
             { description: first }
           )
         } else if (!notifySaveRefused(error, reloadItems)) {
@@ -186,7 +191,7 @@ export function useCellHistory({
 
   /** Write changes using their `before` or `after` values. */
   const apply = useCallback(
-    (changes: CellChange[], values: 'before' | 'after'): Promise<boolean> => {
+    (changes: CellChange[], values: 'before' | 'after', failTitle?: string): Promise<boolean> => {
       const rows = new Set(changes.map((c) => c.id))
       // Link edits are always one cell on one row; they need the record endpoint
       if (rows.size === 1 && changes.some((c) => c.kind === 'link')) {
@@ -204,7 +209,8 @@ export function useCellHistory({
       }
       return saveBulk(
         changes.filter((c) => c.kind === 'property'),
-        values
+        values,
+        failTitle
       )
     },
     [saveRow, saveBulk]
@@ -303,7 +309,12 @@ export function useCellHistory({
           dropFrom((s) => s.slice(0, -1))
           return
         }
-        const ok = await apply(entry.changes, direction === 'undo' ? 'before' : 'after')
+        // e.g. undoing a duplicate fix would bring the duplicate back: the column rules refuse it
+        const ok = await apply(
+          entry.changes,
+          direction === 'undo' ? 'before' : 'after',
+          `Can't ${direction}: it would break the column rules`
+        )
         dropFrom((s) => s.slice(0, -1))
         if (ok) {
           pushTo((s) => [...s, entry])

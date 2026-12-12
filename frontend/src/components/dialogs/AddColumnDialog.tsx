@@ -194,7 +194,7 @@ export function AddColumnDialog({ open, onOpenChange, itemType, field }: AddColu
       queryClient.invalidateQueries({ queryKey: ['items', itemType.slug] })
       toast.success(
         fields.length > 1
-          ? `Added "${name.trim()}" and ${fields.length - 1} Windchill value column(s)`
+          ? `Added "${name.trim()}" and ${fields.length - 1} Windchill value column${fields.length === 2 ? '' : 's'}`
           : `Added "${name.trim()}"`
       )
       onOpenChange(false)

@@ -753,7 +753,7 @@ async fn seed(api: &Api, windchill: bool) -> AppResult<()> {
         (
             "parts",
             vec![
-                ("Parts released over time", "line", progress.clone()),
+                ("Parts progress over time", "line", progress.clone()),
                 (
                     "Parts by lifecycle state",
                     "pie",
@@ -789,7 +789,7 @@ async fn seed(api: &Api, windchill: bool) -> AppResult<()> {
         (
             "assemblies",
             vec![
-                ("Assemblies released over time", "line", progress.clone()),
+                ("Assemblies progress over time", "line", progress.clone()),
                 (
                     "Assemblies by build stage",
                     "pie",
@@ -805,7 +805,7 @@ async fn seed(api: &Api, windchill: bool) -> AppResult<()> {
         (
             "requirements",
             vec![
-                ("Requirements released over time", "line", progress.clone()),
+                ("Requirements progress over time", "line", progress.clone()),
                 (
                     "Requirements by category",
                     "bar",
@@ -858,7 +858,7 @@ async fn seed(api: &Api, windchill: bool) -> AppResult<()> {
                     json!({ "measure": "min", "value_field": "days_to_plan",
                             "filters": [{ "column": "result", "values": ["Not run"] }] }),
                 ),
-                ("Tests released over time", "line", progress.clone()),
+                ("Tests progress over time", "line", progress.clone()),
             ],
         ),
         (
@@ -930,7 +930,7 @@ async fn seed(api: &Api, windchill: bool) -> AppResult<()> {
         ),
         (
             "requirements",
-            "Requirements released over time",
+            "Requirements progress over time",
             "line",
             progress.clone(),
         ),

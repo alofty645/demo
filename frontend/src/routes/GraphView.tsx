@@ -60,9 +60,12 @@ export function GraphView() {
   })
   const { data: itemTypes = [] } = useQuery({ queryKey: ['itemTypes'], queryFn: listItemTypes })
 
-  // Colour by the table's place in the sidebar, so a table keeps its colour on every map
+  // Colour by the table's place in the sidebar, so a table keeps its colour on every map.
+  // Empty tables are skipped so they don't use up a colour (there are only seven).
   const colorOf = useMemo(() => {
-    const order = new Map(itemTypes.map((t, i) => [t.slug, i]))
+    const order = new Map(
+      itemTypes.filter((t) => t.item_count > 0).map((t, i) => [t.slug, i] as const)
+    )
     return (slug: string) => TABLE_COLORS[(order.get(slug) ?? 0) % TABLE_COLORS.length]
   }, [itemTypes])
 

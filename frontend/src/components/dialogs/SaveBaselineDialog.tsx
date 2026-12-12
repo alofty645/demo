@@ -41,7 +41,9 @@ export function SaveBaselineDialog({
 }: SaveBaselineDialogProps) {
   const navigate = useNavigate()
   const queryClient = useQueryClient()
-  const { data: itemTypes = [] } = useQuery({ queryKey: ['itemTypes'], queryFn: listItemTypes })
+  const { data: allTypes = [] } = useQuery({ queryKey: ['itemTypes'], queryFn: listItemTypes })
+  // An empty table has nothing to freeze; listing it only adds "0 records" lines
+  const itemTypes = allTypes.filter((t) => t.item_count > 0 || t.slug === typeSlug)
   // Tables picked on the Baselines page; the table's own button fixes typeSlug
   const [picked, setPicked] = useState<string[]>([])
   const [name, setName] = useState('')

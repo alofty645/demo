@@ -731,6 +731,13 @@ export function TableView() {
         onSaveLinks: saveLinks,
         onEditRules: setRulesField,
       })
+      // The name column is what people read first: don't squeeze it to "Pump mo..."
+      if (field.key === itemType.label_field_key) {
+        col.minWidth = Math.max(col.minWidth ?? 0, 220)
+        col.flex = 2
+      } else if (field.data_type === 'enum' || field.data_type === 'record_link') {
+        col.minWidth = Math.max(col.minWidth ?? 0, 150)
+      }
       col.cellClassRules = {
         ...cellClassRules,
         'paste-error': (params) =>

@@ -53,7 +53,9 @@ export function WindchillSyncPanel() {
         toast.success(
           run.changed === 0
             ? `Windchill sync: ${run.checked} checked, nothing changed`
-            : `Windchill sync: ${run.changed} changed, ${run.flagged_links} link(s) flagged for review`
+            : `Windchill sync: ${run.changed} changed, ${
+                run.flagged_links === 1 ? '1 link' : `${run.flagged_links} links`
+              } flagged for review`
         )
     }
     wasRunning.current = running
