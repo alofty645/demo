@@ -53,6 +53,7 @@ import {
   DialogTitle,
 } from '@/components/ui/dialog'
 import { formatDate, cn, stringToColor } from '@/lib/utils'
+import { notifySaveRefused } from '@/lib/editConflict'
 
 interface RecordInspectorSheetProps {
   itemId: string | null
@@ -111,7 +112,15 @@ export function RecordInspectorSheet({ itemId, onClose }: RecordInspectorSheetPr
       toast.success('Item updated')
     },
     onError: (error: Error) => {
-      toast.error(error.message)
+      // Pending edits stay until Reload, which drops them and shows the latest values.
+      const reload = () => {
+        setPendingChanges({})
+        setPendingLinks({})
+        invalidateItemQueries()
+      }
+      if (!notifySaveRefused(error, reload)) {
+        toast.error(error.message)
+      }
     },
   })
 
@@ -167,14 +176,15 @@ export function RecordInspectorSheet({ itemId, onClose }: RecordInspectorSheetPr
   })
 
   const handleSave = () => {
-    const data: UpdateItem = {}
+    if (!item) return
+    const data: UpdateItem = { expected_updated_at: item.updated_at }
     if (Object.keys(pendingChanges).length > 0) {
       data.properties = pendingChanges
     }
     if (Object.keys(pendingLinks).length > 0) {
       data.links = pendingLinks
     }
-    if (Object.keys(data).length > 0) {
+    if (data.properties || data.links) {
       updateMutation.mutate(data)
     }
   }
@@ -354,7 +364,7 @@ export function RecordInspectorSheet({ itemId, onClose }: RecordInspectorSheetPr
                           disabled={lifecycleBusy}
                         >
                           <GitBranch className="h-4 w-4 mr-1" />
-                          New Revision
+                          Create new revision
                         </Button>
                       )}
                     </div>

@@ -2,3 +2,4 @@ pub mod health;
 pub mod item_types;
 pub mod items;
 pub mod search;
+pub mod users;

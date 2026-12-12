@@ -17,6 +17,7 @@ import {
   CommandList,
 } from '@/components/ui/command'
 import { NewTableDialog } from '@/components/dialogs/NewTableDialog'
+import { ActingAsPicker } from '@/components/layout/ActingAsPicker'
 import { cn } from '@/lib/utils'
 
 interface LayoutProps {
@@ -112,7 +113,7 @@ export function Layout({ children }: LayoutProps) {
       {/* Main content */}
       <div className="flex-1 flex flex-col overflow-hidden">
         {/* Top bar */}
-        <header className="h-14 border-b flex items-center px-4 gap-4">
+        <header className="h-16 border-b flex items-center px-4 gap-4">
           <Button
             variant="outline"
             className="w-64 justify-start text-muted-foreground"
@@ -124,6 +125,7 @@ export function Layout({ children }: LayoutProps) {
               <span className="text-xs">⌘</span>K
             </kbd>
           </Button>
+          <ActingAsPicker />
         </header>
 
         {/* Page content */}

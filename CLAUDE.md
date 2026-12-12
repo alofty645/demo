@@ -13,7 +13,8 @@ A graph-native, low-code Product Lifecycle Management platform for engineers to 
 │   ├── Dockerfile
 │   ├── migrations/
 │   │   ├── 0001_initial_schema.sql
-│   │   └── 0002_lifecycle_and_lookups.sql
+│   │   ├── 0002_lifecycle_and_lookups.sql
+│   │   └── 0003_users_and_concurrency.sql
 │   ├── src/
 │   │   ├── main.rs           # Thin entrypoint
 │   │   ├── lib.rs            # Router builder, app state
@@ -22,11 +23,13 @@ A graph-native, low-code Product Lifecycle Management platform for engineers to 
 │   │   ├── schema_validator.rs # Property validation
 │   │   ├── graph_engine.rs   # Links, lookups, suspect propagation
 │   │   ├── audit.rs          # audit_logs / outbox_events row helpers
+│   │   ├── actor.rs          # X-Acting-As demo identity extractor
 │   │   ├── routes/
 │   │   │   ├── mod.rs
 │   │   │   ├── health.rs
 │   │   │   ├── item_types.rs
-│   │   │   ├── items.rs
+│   │   │   ├── items/        # crud, lifecycle, hydrate, links, audit
+│   │   │   ├── users.rs
 │   │   │   └── search.rs
 │   │   └── seed.rs           # Demo data seeder
 │   └── tests/
@@ -121,6 +124,10 @@ docker run --rm -v "$PWD/frontend:/app" -w /app node:22-alpine sh -c "npm ci && 
 
 ## API Contract Summary
 
+### Identity (demo, no sign-in)
+- Every request may send `X-Acting-As: <user id>`; missing = Sam Lee, unknown/malformed = 400 `BAD_REQUEST`
+- `GET /api/users` → `[{ id, name, title, role }]` (role `Engineer` | `Approver`)
+
 ### Health & Search
 - `GET /api/health` → `{ status, db }`
 - `GET /api/search?q=<query>&limit=20` → array of matching items
@@ -136,7 +143,7 @@ docker run --rm -v "$PWD/frontend:/app" -w /app node:22-alpine sh -c "npm ci && 
 - `GET /api/item-types/{slug}/items` → hydrated latest-revision rows
 - `POST /api/item-types/{slug}/items` → create item with properties and links
 - `GET /api/items/{id}` → hydrated item with type info and revision list
-- `PATCH /api/items/{id}` → update properties/links/classification
+- `PATCH /api/items/{id}` → update properties/links/classification; body must include `expected_updated_at` (422 if missing, 409 `EDIT_CONFLICT` with `details: { current, changed_by, changed_at }` if stale)
 - `POST /api/items/{id}/release` → release item (pins links, 409 if suspects exist)
 - `POST /api/items/{id}/revise` → create new revision from released item
 - `GET /api/items/{id}/graph` → outbound and inbound links
@@ -173,3 +180,5 @@ Status codes: 400 (malformed), 404 (not found), 409 (conflict), 422 (validation)
 | 2026-12-12 | Release pins every outbound link to the target's current revision and obsoletes the previous Released revision; revise moves unpinned inbound links to the new Draft and marks them suspect | Pinned links keep released configurations stable while drafts track latest |
 | 2026-12-12 | Lookup fields reject table-level dependency cycles (petgraph) | Guarantees lookup resolution terminates |
 | 2026-12-12 | Link, pinning, suspect and lookup logic lives in `graph_engine.rs`; route handlers own validation, lifecycle checks and the transaction | Keeps graph rules in one place; engine functions take the caller's transaction so invariant 3 holds |
+| 2026-12-12 | Demo identity via `X-Acting-As` header resolved to a `users` row; missing header = Sam Lee, unknown id = 400 | No sign-in in the POC; keeps scripts and old clients working while every write is attributed |
+| 2026-12-12 | Optimistic concurrency on PATCH via `expected_updated_at`, compared at microsecond precision; lifecycle lock is checked first | Refuses silent overwrites; a locked record reports the lock reason rather than a conflict |

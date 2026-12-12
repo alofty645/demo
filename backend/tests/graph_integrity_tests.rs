@@ -585,7 +585,7 @@ async fn test_patch_released_item_returns_409(pool: PgPool) {
         .uri(format!("/api/items/{}", item_id))
         .header("Content-Type", "application/json")
         .body(Body::from(
-            json!({ "properties": { "name": "Updated" } }).to_string(),
+            json!({ "properties": { "name": "Updated" }, "expected_updated_at": item["updated_at"] }).to_string(),
         ))
         .unwrap();
 
@@ -948,7 +948,7 @@ async fn test_lifecycle_transitions(pool: PgPool) {
     assert_eq!(rev_a["lifecycle_state"], "Draft");
 
     // Draft edits happen in place
-    let (status, edited) = send(&app, Method::PATCH, &format!("/api/items/{}", a_id), Some(json!({ "properties": { "name": "Bolt M8" } }))).await;
+    let (status, edited) = send(&app, Method::PATCH, &format!("/api/items/{}", a_id), Some(json!({ "properties": { "name": "Bolt M8" }, "expected_updated_at": rev_a["updated_at"] }))).await;
     assert_eq!(status, StatusCode::OK);
     assert_eq!(edited["id"].as_str(), Some(a_id.as_str()));
     assert_eq!(edited["revision"], "A");

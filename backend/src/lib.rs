@@ -1,3 +1,4 @@
+pub mod actor;
 pub mod audit;
 pub mod error;
 pub mod graph_engine;
@@ -25,6 +26,8 @@ pub fn build_router(pool: PgPool) -> Router {
     Router::new()
         // Health
         .route("/api/health", get(routes::health::health_check))
+        // Demo users
+        .route("/api/users", get(routes::users::list_users))
         // Search
         .route("/api/search", get(routes::search::search))
         // Item Types

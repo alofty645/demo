@@ -1,4 +1,4 @@
-import { useState, useEffect, useMemo, useCallback } from 'react'
+import { useState, useEffect, useMemo, useCallback, useRef } from 'react'
 import { useParams, useSearchParams } from 'react-router-dom'
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
 import { AgGridReact } from 'ag-grid-react'
@@ -14,6 +14,8 @@ import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip
 import { AddColumnDialog } from '@/components/dialogs/AddColumnDialog'
 import { RecordInspectorSheet } from '@/components/dialogs/RecordInspectorSheet'
 import { cn, stringToColor } from '@/lib/utils'
+import { isLocked, lockReason } from '@/lib/lifecycle'
+import { notifySaveRefused } from '@/lib/editConflict'
 
 // Dark theme for AG Grid matching shadcn
 const darkTheme = themeQuartz.withParams({
@@ -53,17 +55,54 @@ export function TableView() {
     enabled: !!slug,
   })
 
-  const updateMutation = useMutation({
-    mutationFn: ({ id, data }: { id: string; data: { properties?: Record<string, unknown> } }) =>
-      updateItem(id, data),
-    onSuccess: () => {
-      queryClient.invalidateQueries({ queryKey: ['items', slug] })
+  // Grid edits to one row run one at a time, each sending the updated_at the
+  // previous save returned, so quick consecutive edits never conflict with each other.
+  const rowSaveQueue = useRef(new Map<string, Promise<void>>())
+  const savedUpdatedAt = useRef(new Map<string, string>())
+
+  const reloadItems = useCallback(() => {
+    queryClient.invalidateQueries({ queryKey: ['items', slug] })
+    queryClient.invalidateQueries({ queryKey: ['item'] })
+  }, [queryClient, slug])
+
+  const saveRowEdit = useCallback(
+    (id: string, properties: Record<string, unknown>) => {
+      const run = async () => {
+        // Latest known updated_at: from our last save, else from the loaded rows
+        // (read by id, so a user column named updated_at can't shadow it).
+        const rows = queryClient.getQueryData<HydratedItem[]>(['items', slug])
+        const expected =
+          savedUpdatedAt.current.get(id) ?? rows?.find((row) => row.id === id)?.updated_at
+        if (!expected) return
+        try {
+          const updated = await updateItem(id, { properties, expected_updated_at: expected })
+          savedUpdatedAt.current.set(id, updated.updated_at)
+          queryClient.setQueryData<HydratedItem[]>(['items', slug], (old) =>
+            old?.map((row) => (row.id === updated.id ? updated : row))
+          )
+          queryClient.invalidateQueries({ queryKey: ['items', slug] })
+          queryClient.invalidateQueries({ queryKey: ['item', updated.id] })
+        } catch (error) {
+          savedUpdatedAt.current.delete(id)
+          if (!notifySaveRefused(error, reloadItems)) {
+            toast.error((error as Error).message)
+          }
+          // Put the grid back to the saved values; nothing unsaved stays on screen
+          reloadItems()
+        }
+      }
+      const previous = rowSaveQueue.current.get(id) ?? Promise.resolve()
+      const next = previous.then(run)
+      rowSaveQueue.current.set(id, next)
+      next.finally(() => {
+        if (rowSaveQueue.current.get(id) === next) {
+          rowSaveQueue.current.delete(id)
+          savedUpdatedAt.current.delete(id)
+        }
+      })
     },
-    onError: (error: Error) => {
-      toast.error(error.message)
-      queryClient.invalidateQueries({ queryKey: ['items', slug] })
-    },
-  })
+    [queryClient, slug, reloadItems]
+  )
 
   const createMutation = useMutation({
     mutationFn: () => createItem(slug!, {}),
@@ -114,12 +153,9 @@ export function TableView() {
         formattedValue = { value: newValue, unit: field.config.unit }
       }
 
-      updateMutation.mutate({
-        id: data.id,
-        data: { properties: { [fieldKey]: formattedValue } },
-      })
+      saveRowEdit((data as HydratedItem).id, { [fieldKey]: formattedValue })
     },
-    [itemType, updateMutation]
+    [itemType, saveRowEdit]
   )
 
   const handleInspect = useCallback(
@@ -150,6 +186,23 @@ export function TableView() {
     if (!itemType) return []
 
     const cols: ColDef[] = [
+      {
+        field: '_lock',
+        headerName: '',
+        headerTooltip: 'Locked records',
+        pinned: 'left',
+        width: 48,
+        minWidth: 48,
+        maxWidth: 48,
+        flex: 0,
+        cellStyle: { padding: 0, display: 'flex', alignItems: 'center', justifyContent: 'center' },
+        sortable: false,
+        filter: false,
+        resizable: false,
+        editable: false,
+        cellRenderer: LockCellRenderer,
+        cellRendererParams: { onInspect: handleInspect },
+      },
       {
         field: 'item_code',
         headerName: 'Code',
@@ -251,8 +304,7 @@ export function TableView() {
             filter: true,
             resizable: true,
             // Released and Obsolete items are immutable; edit them via a new revision.
-            editable: (params) =>
-              ((params.data as HydratedItem | undefined)?.lifecycle_state ?? 'Draft') === 'Draft',
+            editable: (params) => !isLocked((params.data as HydratedItem | undefined)?.lifecycle_state),
             flex: 1,
             minWidth: 100,
           }}
@@ -351,6 +403,32 @@ function InspectCellRenderer(props: { data: HydratedItem; onInspect: (id: string
     >
       <Eye className="h-4 w-4" />
     </button>
+  )
+}
+
+/** Lock icon for Released/Obsolete rows; click opens the record, where Revise lives. */
+function LockCellRenderer(props: { data?: HydratedItem; onInspect: (id: string) => void }) {
+  const state = props.data?.lifecycle_state
+  if (!props.data || !isLocked(state)) return null
+  const id = props.data.id
+  return (
+    <Tooltip>
+      <TooltipTrigger asChild>
+        <button
+          className="p-1 hover:bg-accent rounded text-muted-foreground"
+          onClick={() => props.onInspect(id)}
+          aria-label={lockReason(state)}
+        >
+          <Lock className="h-4 w-4" />
+        </button>
+      </TooltipTrigger>
+      <TooltipContent className="max-w-xs">
+        <div>{lockReason(state)}</div>
+        {state === 'Released' && (
+          <div className="text-muted-foreground mt-1">Click to open it and use Create new revision.</div>
+        )}
+      </TooltipContent>
+    </Tooltip>
   )
 }
 
