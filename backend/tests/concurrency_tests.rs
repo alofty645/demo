@@ -174,3 +174,90 @@ async fn test_patch_after_release_with_stale_form_is_rejected(pool: PgPool) {
     assert_eq!(status, StatusCode::CONFLICT);
     assert!(body["error"]["code"] == "CONFLICT" || body["error"]["code"] == "EDIT_CONFLICT");
 }
+
+#[sqlx::test(migrations = "./migrations")]
+async fn test_conflict_names_the_editor_not_a_later_suspect_flag(pool: PgPool) {
+    const JORDAN: &str = "00000000-0000-7000-8000-000000000004";
+    let app = build_router(pool);
+    let (_, parts) = send(
+        &app,
+        Method::POST,
+        "/api/item-types",
+        None,
+        Some(json!({ "name": "Parts", "code_prefix": "PRT", "fields": [{ "name": "Name", "data_type": "text" }] })),
+    )
+    .await;
+    let (_, _) = send(
+        &app,
+        Method::POST,
+        "/api/item-types",
+        None,
+        Some(json!({ "name": "Assemblies", "code_prefix": "ASM", "fields": [
+            { "name": "Name", "data_type": "text" },
+            { "name": "Part", "data_type": "record_link", "config": { "target_item_type_id": parts["id"] } }
+        ] })),
+    )
+    .await;
+    let (_, part) = send(
+        &app,
+        Method::POST,
+        "/api/item-types/parts/items",
+        None,
+        Some(json!({ "properties": { "name": "Bolt" } })),
+    )
+    .await;
+    let (status, asm) = send(
+        &app,
+        Method::POST,
+        "/api/item-types/assemblies/items",
+        None,
+        Some(json!({ "properties": { "name": "Frame" }, "links": { "part": part["id"] } })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{}", asm);
+    let asm_uri = format!("/api/items/{}", asm["id"].as_str().unwrap());
+
+    // Priya edits the assembly
+    let (status, _) = send(
+        &app,
+        Method::PATCH,
+        &asm_uri,
+        Some(PRIYA),
+        Some(json!({ "properties": { "name": "Frame v2" }, "expected_updated_at": asm["updated_at"] })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+
+    // Jordan revises the part, which flags the assembly's link suspect (audit row on the assembly)
+    let part_id = part["id"].as_str().unwrap();
+    let (status, _) = send(
+        &app,
+        Method::POST,
+        &format!("/api/items/{}/release", part_id),
+        Some(JORDAN),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let (status, _) = send(
+        &app,
+        Method::POST,
+        &format!("/api/items/{}/revise", part_id),
+        Some(JORDAN),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+
+    // Sam saves with the stale snapshot: the conflict names Priya, whose edit changed the record
+    let (status, body) = send(
+        &app,
+        Method::PATCH,
+        &asm_uri,
+        None,
+        Some(json!({ "properties": { "name": "Frame v3" }, "expected_updated_at": asm["updated_at"] })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CONFLICT);
+    assert_eq!(body["error"]["details"]["changed_by"], "Priya Shah");
+}

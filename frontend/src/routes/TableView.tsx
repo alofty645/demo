@@ -1,4 +1,4 @@
-import { useState, useEffect, useMemo, useCallback } from 'react'
+import { useState, useEffect, useMemo, useCallback, useRef } from 'react'
 import { useParams, useSearchParams } from 'react-router-dom'
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
 import { AgGridReact } from 'ag-grid-react'
@@ -7,7 +7,7 @@ import { themeQuartz } from 'ag-grid-community'
 import { toast } from 'sonner'
 import { Eye, Plus, AlertTriangle, Link, Lock } from 'lucide-react'
 import { getItemType, listItems, createItem, updateItem } from '@/api/client'
-import type { HydratedItem, FieldDefinition, HydratedLink, UpdateItem } from '@/api/types'
+import type { HydratedItem, FieldDefinition, HydratedLink } from '@/api/types'
 import { Button } from '@/components/ui/button'
 import { Badge } from '@/components/ui/badge'
 import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip'
@@ -55,29 +55,54 @@ export function TableView() {
     enabled: !!slug,
   })
 
-  const updateMutation = useMutation({
-    mutationFn: ({ id, data }: { id: string; data: UpdateItem }) => updateItem(id, data),
-    onSuccess: (updated) => {
-      // Put the new updated_at in the cache straight away so a quick second edit
-      // on the same row isn't refused as a conflict with our own first edit.
-      queryClient.setQueryData<HydratedItem[]>(['items', slug], (rows) =>
-        rows?.map((row) => (row.id === updated.id ? updated : row))
-      )
-      queryClient.invalidateQueries({ queryKey: ['items', slug] })
-      queryClient.invalidateQueries({ queryKey: ['item', updated.id] })
-    },
-    onError: (error: Error) => {
-      const reload = () => {
-        queryClient.invalidateQueries({ queryKey: ['items', slug] })
-        queryClient.invalidateQueries({ queryKey: ['item'] })
+  // Grid edits to one row run one at a time, each sending the updated_at the
+  // previous save returned, so quick consecutive edits never conflict with each other.
+  const rowSaveQueue = useRef(new Map<string, Promise<void>>())
+  const savedUpdatedAt = useRef(new Map<string, string>())
+
+  const reloadItems = useCallback(() => {
+    queryClient.invalidateQueries({ queryKey: ['items', slug] })
+    queryClient.invalidateQueries({ queryKey: ['item'] })
+  }, [queryClient, slug])
+
+  const saveRowEdit = useCallback(
+    (id: string, properties: Record<string, unknown>) => {
+      const run = async () => {
+        // Latest known updated_at: from our last save, else from the loaded rows
+        // (read by id, so a user column named updated_at can't shadow it).
+        const rows = queryClient.getQueryData<HydratedItem[]>(['items', slug])
+        const expected =
+          savedUpdatedAt.current.get(id) ?? rows?.find((row) => row.id === id)?.updated_at
+        if (!expected) return
+        try {
+          const updated = await updateItem(id, { properties, expected_updated_at: expected })
+          savedUpdatedAt.current.set(id, updated.updated_at)
+          queryClient.setQueryData<HydratedItem[]>(['items', slug], (old) =>
+            old?.map((row) => (row.id === updated.id ? updated : row))
+          )
+          queryClient.invalidateQueries({ queryKey: ['items', slug] })
+          queryClient.invalidateQueries({ queryKey: ['item', updated.id] })
+        } catch (error) {
+          savedUpdatedAt.current.delete(id)
+          if (!notifySaveRefused(error, reloadItems)) {
+            toast.error((error as Error).message)
+          }
+          // Put the grid back to the saved values; nothing unsaved stays on screen
+          reloadItems()
+        }
       }
-      if (!notifySaveRefused(error, reload)) {
-        toast.error(error.message)
-      }
-      // Put the grid back to the saved values
-      reload()
+      const previous = rowSaveQueue.current.get(id) ?? Promise.resolve()
+      const next = previous.then(run)
+      rowSaveQueue.current.set(id, next)
+      next.finally(() => {
+        if (rowSaveQueue.current.get(id) === next) {
+          rowSaveQueue.current.delete(id)
+          savedUpdatedAt.current.delete(id)
+        }
+      })
     },
-  })
+    [queryClient, slug, reloadItems]
+  )
 
   const createMutation = useMutation({
     mutationFn: () => createItem(slug!, {}),
@@ -128,15 +153,9 @@ export function TableView() {
         formattedValue = { value: newValue, unit: field.config.unit }
       }
 
-      updateMutation.mutate({
-        id: data.id,
-        data: {
-          properties: { [fieldKey]: formattedValue },
-          expected_updated_at: (data as HydratedItem).updated_at,
-        },
-      })
+      saveRowEdit((data as HydratedItem).id, { [fieldKey]: formattedValue })
     },
-    [itemType, updateMutation]
+    [itemType, saveRowEdit]
   )
 
   const handleInspect = useCallback(

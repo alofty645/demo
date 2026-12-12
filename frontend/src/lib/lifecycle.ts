@@ -1,8 +1,8 @@
 import type { LifecycleState } from '@/api/types'
 
-/** Records in these states can't be edited; a new revision is needed instead. */
+/** Only Drafts are editable, matching the backend; every other state is locked. */
 export function isLocked(state: LifecycleState | undefined): boolean {
-  return state === 'Released' || state === 'Obsolete'
+  return state !== undefined && state !== 'Draft'
 }
 
 export function lockReason(state: LifecycleState | undefined): string {

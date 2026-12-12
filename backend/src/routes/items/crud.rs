@@ -234,9 +234,12 @@ pub async fn update_item(
     // the client loaded it. Postgres keeps microseconds, so compare at that precision.
     if item.updated_at.timestamp_micros() != expected_updated_at.timestamp_micros() {
         let changed_by: String = sqlx::query_scalar(
-            "SELECT changed_by FROM audit_logs WHERE item_id = $1 ORDER BY changed_at DESC, id DESC LIMIT 1",
+            // The write that bumped updated_at stamps its audit rows with the same time;
+            // suspect flags from linked items add audit rows without touching updated_at.
+            "SELECT changed_by FROM audit_logs WHERE item_id = $1 AND changed_at = $2 ORDER BY id DESC LIMIT 1",
         )
         .bind(id)
+        .bind(item.updated_at)
         .fetch_optional(&mut *tx)
         .await?
         .unwrap_or_else(|| item.created_by.clone());
