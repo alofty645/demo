@@ -51,6 +51,10 @@ pub enum AppError {
     #[error("Validation failed")]
     Validation(HashMap<String, String>),
 
+    /// The upload is bigger than the route allows (413 `PAYLOAD_TOO_LARGE`).
+    #[error("Too large: {0}")]
+    TooLarge(String),
+
     #[error("Bad request: {0}")]
     BadRequest(String),
 
@@ -116,6 +120,12 @@ impl IntoResponse for AppError {
             AppError::BadRequest(msg) => {
                 (StatusCode::BAD_REQUEST, "BAD_REQUEST", msg.clone(), None)
             }
+            AppError::TooLarge(msg) => (
+                StatusCode::PAYLOAD_TOO_LARGE,
+                "PAYLOAD_TOO_LARGE",
+                msg.clone(),
+                None,
+            ),
             AppError::Internal(e) => {
                 tracing::error!("Internal error: {:?}", e);
                 (

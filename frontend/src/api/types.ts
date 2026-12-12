@@ -952,3 +952,21 @@ export interface SharedChartWithData extends DashboardChartWithData {
 export interface SharedDashboard extends SharedDashboardInfo {
   charts: SharedChartWithData[]
 }
+
+// File attachments (one revision's files)
+
+/** How the browser can show a file: inline image, PDF, text, or download only. */
+export type AttachmentPreview = 'image' | 'pdf' | 'text' | 'none'
+
+export interface Attachment {
+  id: string
+  item_id: string
+  filename: string
+  content_type: string
+  preview: AttachmentPreview
+  size_bytes: number
+  sha256: string
+  uploaded_by: string
+  uploaded_by_id: string | null
+  uploaded_at: string
+}

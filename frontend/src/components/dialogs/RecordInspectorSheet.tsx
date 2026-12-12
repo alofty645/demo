@@ -16,6 +16,7 @@ import {
   MessageSquareWarning,
   Network,
   GitCompare,
+  Paperclip,
 } from 'lucide-react'
 import {
   getItem,
@@ -47,6 +48,8 @@ import { LifecycleBadge } from '@/components/LifecycleBadge'
 import { OpenInWindchill, WindchillMark } from '@/components/windchill/WindchillMark'
 import { describeWindchillChange } from '@/lib/windchill'
 import { RevisionHistory } from '@/components/history/RevisionHistory'
+import { AttachmentsPanel } from '@/components/attachments/AttachmentsPanel'
+import { useAttachments } from '@/lib/attachments'
 import { Separator } from '@/components/ui/separator'
 import {
   Sheet,
@@ -115,6 +118,8 @@ export function RecordInspectorSheet({ itemId, onClose }: RecordInspectorSheetPr
   const { data: itemTypes } = useQuery({ queryKey: ['itemTypes'], queryFn: listItemTypes })
   const fields = itemTypes?.find((t) => t.slug === item?.item_type.slug)?.fields
   const fieldLabel = (key: string) => fields?.find((f) => f.key === key)?.name ?? key
+
+  const { data: attachments } = useAttachments(itemId ?? undefined)
 
   const { data: audit = [] } = useQuery({
     queryKey: ['itemAudit', itemId],
@@ -333,6 +338,13 @@ export function RecordInspectorSheet({ itemId, onClose }: RecordInspectorSheetPr
                 <TabsTrigger value="links" className="flex-1">
                   <LinkIcon className="h-4 w-4 mr-1" />
                   Links
+                </TabsTrigger>
+                <TabsTrigger value="files" className="flex-1">
+                  <Paperclip className="h-4 w-4 mr-1" />
+                  Files
+                  {!!attachments?.length && (
+                    <span className="ml-1 text-xs text-muted-foreground">{attachments.length}</span>
+                  )}
                 </TabsTrigger>
                 <TabsTrigger value="revisions" className="flex-1">
                   <GitBranch className="h-4 w-4 mr-1" />
@@ -593,6 +605,24 @@ export function RecordInspectorSheet({ itemId, onClose }: RecordInspectorSheetPr
                       <WhereUsedSection groups={graph?.inbound} />
                     </div>
                   </div>
+                </ScrollArea>
+              </TabsContent>
+
+              <TabsContent value="files" className="flex-1 overflow-hidden">
+                <ScrollArea className="h-full pr-4">
+                  <AttachmentsPanel
+                    itemId={item.id}
+                    editable={isEditable && !fromWindchill}
+                    lockedReason={
+                      fromWindchill
+                        ? 'Records from Windchill are read-only here; their files stay in Windchill.'
+                        : !isLatest
+                          ? `Rev ${item.revision} is superseded; its files are kept as they were.`
+                          : lifecycle === 'InReview'
+                            ? 'Files are locked while the record waits for approval. A rejection sends it back to Draft.'
+                            : `Rev ${item.revision} is ${lifecycle}; its files are fixed. Create a new revision to change them (it starts with these files).`
+                    }
+                  />
                 </ScrollArea>
               </TabsContent>
 

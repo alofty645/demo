@@ -189,6 +189,12 @@ for the whole product."
   left alone), saved personal **views**, a rollup column (**Assemblies → Add Column
   → From linked records**, *Sum* of *Weight kg*).
 - **Where used:** **Suppliers → Table**, eye on **ACME**: *Used by N Parts*.
+- **Attachments:** **Tests → Table**, eye on **TST-001** → **Files**: the test report
+  PDF and rig data CSV preview in place. **ACME**, **BOLTCO** and **CASTEC** in Suppliers
+  carry their ISO 9001 certificate. On a Draft (e.g. **TST-012**, the failed test), drop
+  a PDF or photo onto **Files**; the upload shows in **Activity** as *Attached file*. Try renaming a text file to `.pdf`: it's
+  refused, because the app checks what's inside. Released revisions keep their files fixed;
+  **New revision** carries them over. Files are in the nightly backup with everything else.
 - **Build a chart live:** **Add chart** on any Dashboard tab; the preview updates
   as you pick.
 
