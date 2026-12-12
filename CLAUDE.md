@@ -6,7 +6,14 @@ A graph-native, low-code Product Lifecycle Management platform for engineers to 
 
 ```
 ├── CLAUDE.md                 # This file - architecture, commands, decisions
-├── docker-compose.yml        # Full stack orchestration
+├── SECURITY.md               # What is hardened now vs with real sign-in
+├── .env.example              # Copy to .env; Compose refuses to start without it
+├── docker-compose.yml        # Full stack orchestration (only web is published)
+├── docker-compose.dev.yml    # Publishes db (5433) and api (8080) on 127.0.0.1 for dev
+├── .github/workflows/ci.yml  # fmt, clippy, tests, lint, build, cargo/npm audit
+├── ops/backup/               # backup service image + backup.sh (pg_dump, retention)
+├── scripts/restore.sh        # Restore a dump (refuses non-empty DB without --force)
+├── docs/restore-drill.md     # Backup/restore drill steps and last result
 ├── backend/
 │   ├── Cargo.toml
 │   ├── Cargo.lock
@@ -72,6 +79,9 @@ A graph-native, low-code Product Lifecycle Management platform for engineers to 
 
 ### Full Stack (Recommended)
 ```bash
+# One-time: create .env and set a real password
+cp .env.example .env
+
 # Start everything from clean state
 docker compose down -v && docker compose up -d --build
 
@@ -93,9 +103,9 @@ cargo check
 # Run lints
 cargo clippy
 
-# Run tests (requires db container running on port 5433)
-docker compose up -d db
-DATABASE_URL="postgres://plm:plm@localhost:5433/plm" cargo test
+# Run tests (db published on 127.0.0.1:5433 by the dev override; use your .env credentials)
+docker compose -f docker-compose.yml -f docker-compose.dev.yml up -d db
+DATABASE_URL="postgres://plm:<password>@localhost:5433/plm" cargo test
 
 # Format code
 cargo fmt
@@ -111,7 +121,7 @@ npm ci
 # Type check and build
 npm run build
 
-# Development server (proxies /api to localhost:8080)
+# Development server (proxies /api to localhost:8080; start the api with docker-compose.dev.yml)
 npm run dev
 ```
 
@@ -159,6 +169,13 @@ docker run --rm -v "$PWD/frontend:/app" -w /app node:22-alpine sh -c "npm ci && 
 ### Links
 - `POST /api/links/{id}/clear-suspect` → clear suspect flag on link
 
+### Backups
+```bash
+docker compose run --rm backup now                         # take one now
+docker compose run --rm --entrypoint ls backup -1 /backups # list
+scripts/restore.sh <dump-name> [--force]                   # restore (see docs/restore-drill.md)
+```
+
 ## Error Response Format
 ```json
 {
@@ -170,7 +187,7 @@ docker run --rm -v "$PWD/frontend:/app" -w /app node:22-alpine sh -c "npm ci && 
 }
 ```
 
-Status codes: 400 (malformed), 404 (not found), 409 (conflict), 422 (validation), 500 (internal)
+Status codes: 400 (malformed), 404 (not found), 408 (`TIMEOUT`, over 30 s), 409 (conflict), 413 (`PAYLOAD_TOO_LARGE`, body over 1 MB; import 10 MB via `IMPORT_BODY_LIMIT`), 422 (validation), 500 (`INTERNAL_ERROR`, message always "Internal server error")
 
 ## Decisions
 
@@ -193,3 +210,8 @@ Status codes: 400 (malformed), 404 (not found), 409 (conflict), 422 (validation)
 | 2026-12-12 | Rules can be added over data that breaks them; the field response reports `violations` | Lets teams tighten rules on imported spreadsheets |
 | 2026-12-12 | Tables have `id_mode` `auto`/`user`; user IDs match `^[A-Za-z0-9][A-Za-z0-9._/-]{0,63}$` and are unique per table | Teams keep their existing part numbers |
 | 2026-12-12 | Multi-record links are one `item_links` row per target with `position`; unique on (source, field, target) | Each link keeps its own pin and suspect flag |
+| 2026-12-12 | CI must pass `cargo fmt --check`, `clippy --all-targets -D warnings`, tests, lint, build and both audits | Every change is checked the same way; formatting no longer drifts |
+| 2026-12-12 | `cargo audit` ignores RUSTSEC-2023-0071 (rsa) and RUSTSEC-2026-0459 (libsqlite3-sys) in `backend/.cargo/audit.toml` | Both crates are in Cargo.lock only via sqlx's optional MySQL/SQLite drivers and are never compiled |
+| 2026-12-12 | CORS uses `AllowOrigin::list` with the single `ALLOWED_ORIGIN` | `exact` sends the header to every origin; a list omits it for others |
+| 2026-12-12 | Backups use a shell scheduler (`BACKUP_SCHEDULE=HH:MM` daily) instead of crond | busybox crond cannot run as a non-root user |
+| 2026-12-12 | Restore converts the dump to SQL first, then replaces all user schemas in one psql transaction | A truncated dump or failed restore leaves the existing data untouched |
