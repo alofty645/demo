@@ -22,7 +22,9 @@ A graph-native, low-code Product Lifecycle Management platform for engineers to 
 │   │   ├── 0001_initial_schema.sql
 │   │   ├── 0002_lifecycle_and_lookups.sql
 │   │   ├── 0003_users_and_concurrency.sql
-│   │   └── 0004_rules_ids_multilinks.sql
+│   │   ├── 0004_rules_ids_multilinks.sql
+│   │   ├── 0005_activity_approvals.sql
+│   │   └── 0006_import.sql
 │   ├── src/
 │   │   ├── main.rs           # Thin entrypoint
 │   │   ├── lib.rs            # Router builder, app state
@@ -31,6 +33,7 @@ A graph-native, low-code Product Lifecycle Management platform for engineers to 
 │   │   ├── schema_validator.rs # Property validation and column rules
 │   │   ├── data_quality.rs   # Unique checks and rule-violation scan
 │   │   ├── graph_engine.rs   # Links, lookups, suspect propagation
+│   │   ├── import/           # parse (xlsx/csv) and run (dry run/commit)
 │   │   ├── audit.rs          # audit_logs / outbox_events row helpers
 │   │   ├── actor.rs          # X-Acting-As demo identity extractor
 │   │   ├── routes/
@@ -38,6 +41,8 @@ A graph-native, low-code Product Lifecycle Management platform for engineers to 
 │   │   │   ├── health.rs
 │   │   │   ├── item_types.rs
 │   │   │   ├── items/        # crud, lifecycle, hydrate, links, audit
+│   │   │   ├── imports.rs    # preview and import
+│   │   │   ├── quality.rs    # data quality dashboard
 │   │   │   ├── users.rs
 │   │   │   └── search.rs
 │   │   └── seed.rs           # Demo data seeder
@@ -166,6 +171,19 @@ docker run --rm -v "$PWD/frontend:/app" -w /app node:22-alpine sh -c "npm ci && 
 - `unique` (text, number), `min`/`max` (number, unit_number), `pattern` + `pattern_hint` (text, whole value must match), `allow_multiple` (record_link)
 - Links payload: single field → UUID string or null; multi field → array of UUIDs in order. Hydrated `links[key]` is an object for single fields and an array for multi fields; lookups through a multi link join values with ", "
 
+### Spreadsheet import (multipart `file`, plus `options` JSON for runs)
+- `POST /api/imports/preview` → `{ headers, sample_rows (20), row_count, guessed_types, enum_options }`; .xlsx/.csv only (400 otherwise), 10 MB, 20,000 rows (422)
+- `POST /api/item-types/{slug}/import?dry_run=true|false` with `options` `{ id_column, mapping: { header: field_key|null }, update_existing }` → `{ batch_id, summary: { ok, error, duplicate, updated }, rows: [{ row_number, status, item_code, errors }] }`; `dry_run` defaults to true; `&format=problems_csv` returns the problem rows as CSV with an `error` column
+- Link cells match the target's ID then its label (case-insensitive, trimmed); multi-link cells split on `,`/`;`; unmatched → row error, never created
+- Each committed record writes one `IMPORT` audit row with the shared `import_batch_id`; `GET /api/activity?batch=<id>` filters to one import
+
+### Data quality
+- `GET /api/quality` → `{ overall_clean_pct, tables: [{ slug, name, icon, record_count, clean_pct, counts: { missing_required, duplicate, out_of_range, pattern_mismatch, obsolete_link } }] }`
+- `GET /api/quality/{slug}/items?kind=&field=` → ids of the records behind a count
+
+### Bulk edit (paste from Excel)
+- `PATCH /api/item-types/{slug}/items/bulk` `{ updates: [{ id, expected_updated_at, properties }] }` → hydrated items; all or nothing: 422 details keyed `"{row}.{field}"`, 409 if any row is stale or locked
+
 ### Links
 - `POST /api/links/{id}/clear-suspect` → clear suspect flag on link
 
@@ -215,3 +233,6 @@ Status codes: 400 (malformed), 404 (not found), 408 (`TIMEOUT`, over 30 s), 409 
 | 2026-12-12 | CORS uses `AllowOrigin::list` with the single `ALLOWED_ORIGIN` | `exact` sends the header to every origin; a list omits it for others |
 | 2026-12-12 | Backups use a shell scheduler (`BACKUP_SCHEDULE=HH:MM` daily) instead of crond | busybox crond cannot run as a non-root user |
 | 2026-12-12 | Restore converts the dump to SQL first, then replaces all user schemas in one psql transaction | A truncated dump or failed restore leaves the existing data untouched |
+| 2026-12-12 | Import parses server-side (calamine/csv) and writes each row in its own savepoint; dry run rolls the whole transaction back | Same rules as the API, one bad row never blocks the rest, and the dry run is exactly what a commit would do |
+| 2026-12-12 | Empty import cells leave existing values alone when updating | An import never wipes data the sheet simply didn't carry |
+| 2026-12-12 | Demo seeder drives the API in-process (`seed.rs`), then spreads history over the past days | Seeded data passes every rule and carries real audit rows from all four users |

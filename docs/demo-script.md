@@ -1,0 +1,121 @@
+# Executive demo script (15 minutes)
+
+The story: **engineering data lives in spreadsheets today. Here it lives in linked
+tables that check themselves, record who changed what, and cannot be changed
+behind the approver's back.** Three acts, one per executive theme.
+
+## Before the demo
+
+1. Start from clean demo data: `docker compose down -v && docker compose up -d --build`,
+   then open <http://localhost:3000>. The app lands on **Data quality**.
+2. Have `demo/messy-parts-list.xlsx` ready in a Downloads folder.
+3. Open a second browser tab on the same address (for Act 2).
+4. Top right should read **Acting as: Sam Lee, Design Engineer**.
+
+The demo data is one product, the HX-200 pump skid: 8 Suppliers, 60 Parts,
+10 Assemblies, 15 Requirements and 20 Tests, linked to each other, in a mix of
+Draft, In Review and Released, with a week of activity from four people.
+
+---
+
+## Act 1: Time saved and data quality (6 min)
+
+**Say:** "Every team here keeps a parts list in Excel. Nobody can tell you how
+good that data is. This page can."
+
+1. **Data quality** (sidebar). Point at the big number (about 94% clean overall)
+   and the Parts card (about 88%, *Needs a tidy-up*).
+   **Say:** "This is checked live against the rules each team set on its own
+   columns: required values, no duplicate drawing numbers, weights between 0 and
+   500 kg, drawing numbers in the DWG-1234 format."
+2. On the Parts card, click **Wrong format**. The Parts table opens showing only
+   the 2 records with a bad drawing number (`dwg 77`, `TBC`).
+   **Say:** "One click from the number to the exact rows."
+3. Click **Show all records**, then go back to **Data quality** and click
+   **Duplicates** on Parts. Two parts share `DWG-1211`.
+4. Click the Drawing No. cell of the first row (BRK-1005). In Excel, copy two
+   cells `DWG-1300` and `DWG-1301` in a column, then press Ctrl/Cmd+V in the grid.
+   Both rows save at once (toast: *Pasted 2 cells into 2 rows*).
+   *Optional, to show the guard rail:* paste `DWG-1300` and `DWG 1301` instead.
+   Nothing is saved, the bad cell is outlined in red and the toast explains the
+   format. **Say:** "Paste from Excel works, but bad data can't come in with it."
+5. **Import the old spreadsheet.** Open **Parts**, click **Import**, choose
+   `messy-parts-list.xlsx`.
+   - *Map columns:* every column is matched to the Parts column of the same name;
+     **Part Number** is the record ID; **Notes** is ignored. Click **Check rows**.
+   - *Check:* **100 ready · 16 problems · 4 already exist.** Scroll the list:
+     supplier typos (`No Suppliers called 'Acme Ltd.'`), a supplier nobody knows
+     (`Zenith Pumps`), missing names and materials, weights of 650 kg and -2 kg,
+     part numbers repeated in the file or already in the table.
+   **Say:** "This is the same 120-row list a team keeps today. Twenty rows were
+   wrong and nobody knew. Nothing has been saved yet; this was a dry run."
+   - Click **Download problem rows**: a CSV of just the 20 rows with an *error*
+     column, ready to hand back to the team to fix and re-import.
+   - Click **Import 100 records**. The toast offers **View in Activity**.
+6. Click **View in Activity**: 100 *Imported* entries, one per record, filtered
+   to this one import, each stamped with Sam Lee and the time.
+7. Open **Suppliers**, click the eye on **ACME**. Under **Where used**:
+   *Used by N Parts*; expand it to list them.
+   **Say:** "In Excel, answering 'what uses this supplier?' is a VLOOKUP across
+   files. Here it's built in, because the links are real."
+8. Back on **Data quality**: Parts has moved up after the paste fix, and the
+   imported parts arrived clean.
+
+## Act 2: Reliability (4 min)
+
+**Say:** "Spreadsheets get overwritten. Released data here can't be."
+
+1. Open **Parts**, find a row with the lock icon and a green Rev badge
+   (e.g. **BRK-1002**, Released). Double-click a cell: nothing happens. Hover the
+   lock: *Released, create a new revision to change it.*
+   **Say:** "Once approved, a part is frozen. Changes go into a new revision, and
+   anything that used the old one is flagged."
+2. Open **Assemblies**, eye on **ASM-103**: it shows a **Suspect link**, because
+   BRK-1003 was revised after the assembly linked it.
+3. **Two people editing at once.** In tab 1 and tab 2 open Parts, eye on the same
+   Draft part (e.g. **BRK-1006**). In tab 1 change the Weight and save. In tab 2
+   change the Weight too: the save is refused with *Sam Lee changed this just now.
+   Reload to see their changes.* Nothing is silently overwritten.
+4. **Automated checks.** Show the repository's README: the green **CI** badge.
+   **Say:** "Every change to this software runs over 90 automated tests,
+   including the import you just saw, before it can ship."
+5. **Backups.** Show `docs/restore-drill.md` (from the hardening work): nightly
+   backups and a restore that has been practised, not just configured.
+
+## Act 3: Security and control (4 min)
+
+**Say:** "Every change is attributed, and nobody signs off their own work."
+
+1. **Activity** (sidebar). Filter **User: Priya Shah**: her approvals and the
+   comments. Clear it, filter **Action: Rejected**: Alex Chen sent VLV-4006 back
+   with *"Weight doesn't match the drawing"*. Click **Export CSV**.
+   **Say:** "One audit trail across every table, filterable, exportable for an
+   auditor."
+2. **Approvals** (sidebar, badge shows 4). Switch **Acting as** to
+   **Priya Shah, Engineering Manager**. Open one waiting part, click **Approve**.
+   It becomes Released and locks.
+3. **No self-approval.** Still as Priya, open **Parts**, eye on a Draft part
+   (e.g. **BRK-1008**), click **Submit for approval**, then **Approve**:
+   refused, *You can't approve your own submission.*
+4. Switch back to **Sam Lee** and try **Approve** on anything in Approvals:
+   refused, because Sam is an Engineer, not an Approver.
+5. Close on `SECURITY.md` (from the hardening work): secrets out of the code,
+   non-root containers, request limits. **Say:** "Sign-in is the next step; the
+   identity on every action is already in place for it."
+
+## Wrap-up (1 min)
+
+**Say:** "One messy spreadsheet in, 100 clean linked records out in under a
+minute, with every problem named. Data quality you can measure, releases nobody
+can quietly change, and a record of who did what."
+
+---
+
+### If something goes wrong on stage
+
+- **Numbers differ from the script:** the data isn't fresh. Run
+  `docker compose down -v && docker compose up -d --build` and reload.
+- **Import says the table has no column called …:** the file was edited; use the
+  committed `demo/messy-parts-list.xlsx` (rebuild it with `python3 demo/make_messy.py`).
+- **Paste does nothing:** click a cell first (paste starts at the focused cell)
+  and make sure the cell isn't being edited.

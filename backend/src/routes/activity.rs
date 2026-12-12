@@ -57,6 +57,9 @@ pub async fn list_activity(
             .collect();
         qb.push(" AND a.action = ANY(").push_bind(list).push(")");
     }
+    if let Some(batch) = query.batch {
+        qb.push(" AND a.import_batch_id = ").push_bind(batch);
+    }
     if let Some(from) = query.from {
         qb.push(" AND a.changed_at >= ").push_bind(from);
     }

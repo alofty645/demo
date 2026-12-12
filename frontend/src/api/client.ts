@@ -17,6 +17,12 @@ import type {
   ActivityFilters,
   ActivityPage,
   PendingApproval,
+  ImportPreview,
+  ImportOptions,
+  ImportResult,
+  QualityReport,
+  IssueKind,
+  BulkUpdateRow,
 } from './types'
 import { getActorId } from '@/lib/actor'
 
@@ -255,6 +261,7 @@ export function activityParams(filters: ActivityFilters, cursor?: string | null)
   if (filters.from) params.set('from', filters.from)
   if (filters.to) params.set('to', filters.to)
   if (filters.q) params.set('q', filters.q)
+  if (filters.batch) params.set('batch', filters.batch)
   if (cursor) params.set('cursor', cursor)
   return params
 }
@@ -275,13 +282,99 @@ export async function downloadActivityCsv(filters: ActivityFilters): Promise<voi
   if (!response.ok) {
     throw await toApiError(response)
   }
-  const blob = await response.blob()
+  saveBlob(await response.blob(), `activity-${new Date().toISOString().slice(0, 10)}.csv`)
+}
+
+function saveBlob(blob: Blob, fileName: string) {
   const url = URL.createObjectURL(blob)
   const a = document.createElement('a')
   a.href = url
-  a.download = `activity-${new Date().toISOString().slice(0, 10)}.csv`
+  a.download = fileName
   document.body.appendChild(a)
   a.click()
   a.remove()
   URL.revokeObjectURL(url)
+}
+
+// Spreadsheet import
+
+/** Headers, first rows and guessed column types of an .xlsx/.csv file. */
+export async function previewImport(file: File): Promise<ImportPreview> {
+  const form = new FormData()
+  form.append('file', file)
+  const response = await apiFetch(`${API_BASE}/imports/preview`, { method: 'POST', body: form })
+  return handleResponse(response)
+}
+
+function importForm(file: File, options: ImportOptions): FormData {
+  const form = new FormData()
+  form.append('options', JSON.stringify(options))
+  form.append('file', file)
+  return form
+}
+
+/** Check (dryRun) or import a file into a table. Only valid rows are saved. */
+export async function runImport(
+  slug: string,
+  file: File,
+  options: ImportOptions,
+  dryRun: boolean
+): Promise<ImportResult> {
+  const response = await apiFetch(`${API_BASE}/item-types/${slug}/import?dry_run=${dryRun}`, {
+    method: 'POST',
+    body: importForm(file, options),
+  })
+  return handleResponse(response)
+}
+
+/** Download the problem rows (original columns + error) to fix and re-import. */
+export async function downloadProblemRows(
+  slug: string,
+  file: File,
+  options: ImportOptions
+): Promise<void> {
+  const response = await apiFetch(
+    `${API_BASE}/item-types/${slug}/import?dry_run=true&format=problems_csv`,
+    { method: 'POST', body: importForm(file, options) }
+  )
+  if (!response.ok) {
+    throw await toApiError(response)
+  }
+  const base = file.name.replace(/\.[^.]+$/, '')
+  saveBlob(await response.blob(), `${base}-problems.csv`)
+}
+
+// Data quality
+
+export async function getQuality(): Promise<QualityReport> {
+  const response = await apiFetch(`${API_BASE}/quality`)
+  return handleResponse(response)
+}
+
+/** Ids of the records behind a dashboard count. */
+export async function getIssueItems(
+  slug: string,
+  kind?: IssueKind | null,
+  field?: string | null
+): Promise<string[]> {
+  const params = new URLSearchParams()
+  if (kind) params.set('kind', kind)
+  if (field) params.set('field', field)
+  const response = await apiFetch(`${API_BASE}/quality/${slug}/items?${params}`)
+  return handleResponse(response)
+}
+
+// Bulk edits
+
+/** Save a pasted block: all rows or none. 422 details are keyed `"{row}.{field}"`. */
+export async function bulkUpdateItems(
+  slug: string,
+  updates: BulkUpdateRow[]
+): Promise<HydratedItem[]> {
+  const response = await apiFetch(`${API_BASE}/item-types/${slug}/items/bulk`, {
+    method: 'PATCH',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ updates }),
+  })
+  return handleResponse(response)
 }

@@ -43,3 +43,9 @@ body {
 * {
   border-color: var(--color-border);
 }
+
+/* Grid cells a pasted block could not save */
+.ag-cell.paste-error {
+  outline: 2px solid oklch(0.65 0.22 25);
+  outline-offset: -2px;
+}

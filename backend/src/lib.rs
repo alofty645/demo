@@ -3,6 +3,7 @@ pub mod audit;
 pub mod data_quality;
 pub mod error;
 pub mod graph_engine;
+pub mod import;
 pub mod models;
 pub mod routes;
 pub mod schema_validator;
@@ -31,6 +32,9 @@ pub const DEFAULT_BODY_LIMIT: usize = 1024 * 1024;
 /// Largest request body accepted by the spreadsheet import route. Apply it on that
 /// route with `.layer(DefaultBodyLimit::max(IMPORT_BODY_LIMIT))`.
 pub const IMPORT_BODY_LIMIT: usize = 10 * 1024 * 1024;
+
+/// Imports get longer: a 20,000-row file is checked row by row.
+pub const IMPORT_TIMEOUT: Duration = Duration::from_secs(300);
 
 /// Requests that take longer than this are cut off with 408.
 pub const REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
@@ -93,6 +97,10 @@ pub fn build_router(pool: PgPool) -> Router {
             "/api/item-types/{slug}/items",
             post(routes::items::create_item),
         )
+        .route(
+            "/api/item-types/{slug}/items/bulk",
+            patch(routes::items::bulk_update_items),
+        )
         // Items by ID
         .route("/api/items/{id}", get(routes::items::get_item))
         .route("/api/items/{id}", patch(routes::items::update_item))
@@ -106,6 +114,12 @@ pub fn build_router(pool: PgPool) -> Router {
         .route("/api/activity", get(routes::activity::list_activity))
         .route("/api/items/{id}/graph", get(routes::items::get_item_graph))
         .route("/api/items/{id}/audit", get(routes::items::get_item_audit))
+        // Data quality
+        .route("/api/quality", get(routes::quality::get_quality))
+        .route(
+            "/api/quality/{slug}/items",
+            get(routes::quality::get_issue_items),
+        )
         // Links
         .route(
             "/api/links/{id}/clear-suspect",
@@ -116,6 +130,21 @@ pub fn build_router(pool: PgPool) -> Router {
             StatusCode::REQUEST_TIMEOUT,
             REQUEST_TIMEOUT,
         ))
+        // Spreadsheet import: bigger bodies and more time (20,000 rows go
+        // through every rule), so these routes sit outside the limits above
+        .merge(
+            Router::new()
+                .route("/api/imports/preview", post(routes::imports::preview))
+                .route(
+                    "/api/item-types/{slug}/import",
+                    post(routes::imports::import_items),
+                )
+                .layer(DefaultBodyLimit::max(IMPORT_BODY_LIMIT))
+                .layer(TimeoutLayer::with_status_code(
+                    StatusCode::REQUEST_TIMEOUT,
+                    IMPORT_TIMEOUT,
+                )),
+        )
         .layer(CatchPanicLayer::custom(error::panic_response))
         // Outside the timeout and panic layers so their bare responses get our JSON shape too.
         .layer(middleware::map_response(error::envelope_bare_errors))

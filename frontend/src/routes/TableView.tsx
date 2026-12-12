@@ -5,15 +5,34 @@ import { AgGridReact } from 'ag-grid-react'
 import type { ColDef, CellValueChangedEvent, GridReadyEvent, GridApi } from 'ag-grid-community'
 import { themeQuartz } from 'ag-grid-community'
 import { toast } from 'sonner'
-import { Eye, Plus, Lock, SlidersHorizontal } from 'lucide-react'
-import { getItemType, listItems, listItemTypes, createItem, updateItem, ApiRequestError } from '@/api/client'
-import type { HydratedItem, FieldDefinition, ItemTypeWithFields, LinkValue, UpdateItem } from '@/api/types'
+import { Download, Eye, FileSpreadsheet, Filter, Plus, Lock, SlidersHorizontal, X } from 'lucide-react'
+import {
+  getItemType,
+  listItems,
+  listItemTypes,
+  createItem,
+  updateItem,
+  bulkUpdateItems,
+  getIssueItems,
+  ApiRequestError,
+} from '@/api/client'
+import type {
+  HydratedItem,
+  FieldDefinition,
+  ItemTypeWithFields,
+  IssueKind,
+  LinkValue,
+  UpdateItem,
+} from '@/api/types'
 import { Button } from '@/components/ui/button'
 import { Badge } from '@/components/ui/badge'
 import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip'
 import { AddColumnDialog } from '@/components/dialogs/AddColumnDialog'
 import { RecordInspectorSheet } from '@/components/dialogs/RecordInspectorSheet'
 import { NewRecordDialog } from '@/components/dialogs/NewRecordDialog'
+import { ImportDialog } from '@/components/dialogs/ImportDialog'
+import { parseClipboardTable, planPaste } from '@/components/grid/pasteHandler'
+import { ISSUE_LABELS } from '@/lib/quality'
 import { LinkCellEditor } from '@/components/grid/LinkCellEditor'
 import { LinkCellRenderer } from '@/components/grid/LinkCellRenderer'
 import { firstDetail, linkList, linkText } from '@/lib/links'
@@ -42,12 +61,17 @@ export function TableView() {
   const { slug } = useParams<{ slug: string }>()
   const [searchParams, setSearchParams] = useSearchParams()
   const selectedItemId = searchParams.get('item')
+  const issueKind = searchParams.get('issue') as IssueKind | 'any' | null
+  const issueField = searchParams.get('field')
   const queryClient = useQueryClient()
 
   const [addColumnOpen, setAddColumnOpen] = useState(false)
   const [rulesField, setRulesField] = useState<FieldDefinition | null>(null)
   const [newRecordOpen, setNewRecordOpen] = useState(false)
   const [gridApi, setGridApi] = useState<GridApi | null>(null)
+  const [importOpen, setImportOpen] = useState(false)
+  // Cells a pasted block could not save, as `${rowId}:${fieldKey}` → message
+  const [pasteErrors, setPasteErrors] = useState<Map<string, string>>(new Map())
 
   const { data: itemType, isLoading: typeLoading } = useQuery({
     queryKey: ['itemType', slug],
@@ -65,6 +89,23 @@ export function TableView() {
     queryFn: () => listItems(slug!),
     enabled: !!slug,
   })
+
+  // Dashboard drill-down: only the records behind one data quality count
+  const { data: issueIds } = useQuery({
+    queryKey: ['issueItems', slug, issueKind, issueField],
+    queryFn: () =>
+      getIssueItems(slug!, issueKind === 'any' ? null : issueKind, issueField),
+    enabled: !!slug && !!issueKind,
+  })
+
+  const clearIssueFilter = useCallback(() => {
+    setSearchParams((prev) => {
+      const next = new URLSearchParams(prev)
+      next.delete('issue')
+      next.delete('field')
+      return next
+    })
+  }, [setSearchParams])
 
   // Grid edits to one row run one at a time, each sending the updated_at the
   // previous save returned, so quick consecutive edits never conflict with each other.
@@ -194,14 +235,96 @@ export function TableView() {
 
   const handleInspect = useCallback(
     (itemId: string) => {
-      setSearchParams({ item: itemId })
+      setSearchParams((prev) => {
+        const next = new URLSearchParams(prev)
+        next.set('item', itemId)
+        return next
+      })
     },
     [setSearchParams]
   )
 
   const handleCloseInspector = useCallback(() => {
-    setSearchParams({})
+    setSearchParams((prev) => {
+      const next = new URLSearchParams(prev)
+      next.delete('item')
+      return next
+    })
   }, [setSearchParams])
+
+  // Paste a block copied from Excel onto the grid from the focused cell.
+  // All rows save together or none do; failing cells are outlined in red.
+  const handlePaste = useCallback(
+    async (event: React.ClipboardEvent) => {
+      if (!gridApi || !itemType || !slug) return
+      if (gridApi.getEditingCells().length > 0) return
+      const focused = gridApi.getFocusedCell()
+      if (!focused) return
+      const text = event.clipboardData.getData('text/plain')
+      if (!text) return
+      event.preventDefault()
+
+      const block = parseClipboardTable(text)
+      const plan = planPaste(
+        gridApi,
+        block,
+        itemType.fields,
+        { rowIndex: focused.rowIndex, colId: focused.column.getColId() },
+        (row) => savedUpdatedAt.current.get(row.id) ?? row.updated_at
+      )
+      const notes: string[] = []
+      if (plan.skippedLocked) notes.push(`${plan.skippedLocked} locked row${plan.skippedLocked > 1 ? 's' : ''} skipped`)
+      if (plan.skippedColumns) notes.push(`${plan.skippedColumns} column${plan.skippedColumns > 1 ? 's' : ''} ignored (no room, links or IDs)`)
+      if (plan.skippedRows) notes.push(`${plan.skippedRows} row${plan.skippedRows > 1 ? 's' : ''} past the last record not added`)
+      if (plan.updates.length === 0) {
+        toast.info('Nothing to paste here', { description: notes.join(' · ') || undefined })
+        return
+      }
+
+      try {
+        const updated = await bulkUpdateItems(slug, plan.updates)
+        setPasteErrors(new Map())
+        queryClient.setQueryData<HydratedItem[]>(['items', slug], (old) =>
+          old?.map((row) => updated.find((u) => u.id === row.id) ?? row)
+        )
+        queryClient.invalidateQueries({ queryKey: ['items', slug] })
+        queryClient.invalidateQueries({ queryKey: ['quality'] })
+        const cells = plan.updates.reduce((n, u) => n + Object.keys(u.properties).length, 0)
+        toast.success(`Pasted ${cells} cells into ${plan.updates.length} rows`, {
+          description: notes.join(' · ') || undefined,
+        })
+      } catch (error) {
+        if (error instanceof ApiRequestError && error.status === 422 && error.details) {
+          const failed = new Map<string, string>()
+          for (const [key, msg] of Object.entries(error.details)) {
+            const [index, field] = key.split('.')
+            const rowId = plan.rowIds[Number(index)]
+            if (rowId && field) failed.set(`${rowId}:${field}`, String(msg))
+          }
+          setPasteErrors(failed)
+          const first = failed.values().next().value
+          toast.error(`Nothing pasted: ${failed.size} cell${failed.size > 1 ? 's' : ''} broke the rules`, {
+            description: first,
+          })
+        } else if (!notifySaveRefused(error, reloadItems)) {
+          toast.error((error as Error).message)
+        }
+      }
+    },
+    [gridApi, itemType, slug, queryClient, reloadItems]
+  )
+
+  const exportCsv = useCallback(() => {
+    if (!gridApi || !slug) return
+    const columnKeys = gridApi
+      .getAllDisplayedColumns()
+      .map((c) => c.getColId())
+      .filter((id) => !id.startsWith('_'))
+    gridApi.exportDataAsCsv({
+      fileName: `${slug}-${new Date().toISOString().slice(0, 10)}.csv`,
+      columnKeys,
+    })
+  }, [gridApi, slug])
 
   const onGridReady = useCallback((params: GridReadyEvent) => {
     setGridApi(params.api)
@@ -257,13 +380,18 @@ export function TableView() {
 
     // Add field columns
     for (const field of itemType.fields) {
-      cols.push(
-        createColumnDef(field, {
-          itemTypes: allItemTypes,
-          onSaveLinks: saveLinks,
-          onEditRules: setRulesField,
-        })
-      )
+      const col = createColumnDef(field, {
+        itemTypes: allItemTypes,
+        onSaveLinks: saveLinks,
+        onEditRules: setRulesField,
+      })
+      col.cellClassRules = {
+        'paste-error': (params) =>
+          pasteErrors.has(`${(params.data as HydratedItem | undefined)?.id}:${field.key}`),
+      }
+      col.tooltipValueGetter = (params) =>
+        pasteErrors.get(`${(params.data as HydratedItem | undefined)?.id}:${field.key}`)
+      cols.push(col)
     }
 
     // Add inspect button on the right
@@ -280,16 +408,17 @@ export function TableView() {
     })
 
     return cols
-  }, [itemType, allItemTypes, handleInspect, saveLinks])
+  }, [itemType, allItemTypes, handleInspect, saveLinks, pasteErrors])
 
   const rowData = useMemo(() => {
-    return items.map((item) => ({
+    const only = issueKind && issueIds ? new Set(issueIds) : null
+    return items.filter((item) => !only || only.has(item.id)).map((item) => ({
       ...item,
       ...item.properties,
       _links: item.links,
     }))
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [items, rowDataVersion])
+  }, [items, rowDataVersion, issueKind, issueIds])
 
   const getRowId = useCallback((params: { data: HydratedItem }) => params.data.id, [])
 
@@ -320,6 +449,14 @@ export function TableView() {
           )}
         </div>
         <div className="flex gap-2">
+          <Button variant="outline" size="sm" onClick={() => setImportOpen(true)}>
+            <FileSpreadsheet className="h-4 w-4 mr-1" />
+            Import
+          </Button>
+          <Button variant="outline" size="sm" onClick={exportCsv}>
+            <Download className="h-4 w-4 mr-1" />
+            Export CSV
+          </Button>
           <Button variant="outline" size="sm" onClick={() => setAddColumnOpen(true)}>
             <Plus className="h-4 w-4 mr-1" />
             Add Column
@@ -331,8 +468,29 @@ export function TableView() {
         </div>
       </div>
 
-      {/* Grid - fills remaining space */}
-      <div className="flex-1 min-h-0">
+      {issueKind && (
+        <div className="px-4 py-2 border-b bg-warning/10 text-sm flex items-center gap-2 shrink-0">
+          <Filter className="h-4 w-4 text-warning" />
+          <span>
+            Showing {issueIds?.length ?? '…'} record{issueIds?.length === 1 ? '' : 's'} with{' '}
+            {issueKind === 'any' ? 'any data quality issue' : ISSUE_LABELS[issueKind]?.toLowerCase()}
+            {issueField && (
+              <>
+                {' '}in <span className="font-medium">
+                  {itemType.fields.find((f) => f.key === issueField)?.name ?? issueField}
+                </span>
+              </>
+            )}
+          </span>
+          <Button variant="ghost" size="sm" className="ml-auto h-7" onClick={clearIssueFilter}>
+            <X className="h-3 w-3 mr-1" />
+            Show all records
+          </Button>
+        </div>
+      )}
+
+      {/* Grid - fills remaining space. Paste a block from Excel onto the focused cell. */}
+      <div className="flex-1 min-h-0" onPaste={handlePaste}>
         <AgGridReact
           theme={darkTheme}
           columnDefs={columnDefs}
@@ -376,6 +534,13 @@ export function TableView() {
         onOpenChange={setNewRecordOpen}
         itemType={itemType}
         onCreate={(code) => createMutation.mutateAsync(code)}
+      />
+
+      <ImportDialog
+        key={itemType.slug}
+        open={importOpen}
+        onOpenChange={setImportOpen}
+        itemType={itemType}
       />
 
       {/* Record Inspector */}

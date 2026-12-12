@@ -32,6 +32,7 @@ import { Label } from '@/components/ui/label'
 import { Badge } from '@/components/ui/badge'
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
 import { ScrollArea } from '@/components/ui/scroll-area'
+import { WhereUsedSection } from '@/components/dialogs/WhereUsedSection'
 import { Separator } from '@/components/ui/separator'
 import {
   Sheet,
@@ -443,6 +444,12 @@ export function RecordInspectorSheet({ itemId, onClose }: RecordInspectorSheetPr
                       )}
                     </div>
 
+                    <Separator />
+                    <div>
+                      <h4 className="font-medium mb-2">Where used</h4>
+                      <WhereUsedSection groups={graph?.inbound} />
+                    </div>
+
                     <div className="text-xs text-muted-foreground">
                       <div>Created: {formatDate(item.created_at)}</div>
                       <div>Updated: {formatDate(item.updated_at)}</div>
@@ -476,54 +483,8 @@ export function RecordInspectorSheet({ itemId, onClose }: RecordInspectorSheetPr
                     <Separator />
 
                     <div>
-                      <h4 className="font-medium mb-2">Where Used (Inbound)</h4>
-                      {graph?.inbound.length === 0 ? (
-                        <p className="text-sm text-muted-foreground">Not referenced by any items</p>
-                      ) : (
-                        <div className="space-y-4">
-                          {graph?.inbound.map((group) => (
-                            <div key={group.item_type.slug}>
-                              <p className="text-sm font-medium text-muted-foreground mb-2">
-                                {group.item_type.name}
-                              </p>
-                              <div className="space-y-1">
-                                {group.items.map((inbound) => (
-                                  <button
-                                    key={inbound.link_id}
-                                    className={cn(
-                                      'w-full p-2 rounded-md text-left text-sm hover:bg-accent',
-                                      inbound.is_suspect && 'ring-1 ring-warning'
-                                    )}
-                                    onClick={() =>
-                                      navigate(
-                                        `/t/${group.item_type.slug}?item=${inbound.source_id}`
-                                      )
-                                    }
-                                  >
-                                    <div className="flex items-center gap-2">
-                                      {inbound.is_suspect && (
-                                        <AlertTriangle className="h-3 w-3 text-warning" />
-                                      )}
-                                      <span className="font-mono">{inbound.source_item_code}</span>
-                                      <Badge variant="outline" className="text-xs">
-                                        {inbound.source_revision}
-                                      </Badge>
-                                      <span className="text-muted-foreground truncate">
-                                        {inbound.source_label}
-                                      </span>
-                                    </div>
-                                    {inbound.pinned_target_revision && (
-                                      <p className="text-xs text-muted-foreground mt-1">
-                                        Pinned to Rev {inbound.pinned_target_revision}
-                                      </p>
-                                    )}
-                                  </button>
-                                ))}
-                              </div>
-                            </div>
-                          ))}
-                        </div>
-                      )}
+                      <h4 className="font-medium mb-2">Where used</h4>
+                      <WhereUsedSection groups={graph?.inbound} />
                     </div>
                   </div>
                 </ScrollArea>
