@@ -607,3 +607,18 @@ async fn test_bulk_patch_all_or_nothing(pool: PgPool) {
     assert_eq!(status, StatusCode::CONFLICT, "{}", body);
     assert_eq!(body["error"]["code"], "RECORD_LOCKED");
 }
+
+#[sqlx::test(migrations = "./migrations")]
+async fn test_import_accepts_files_over_the_default_body_limit(pool: PgPool) {
+    let app = build_router(pool);
+    // About 2 MB: over the 1 MB limit for ordinary requests, under the 10 MB import limit
+    let mut csv = String::from("Code,Notes\n");
+    let filler = "x".repeat(200);
+    for i in 0..10_000 {
+        csv.push_str(&format!("R{i},{filler}\n"));
+    }
+    assert!(csv.len() > plm_api::DEFAULT_BODY_LIMIT);
+    let (status, body) = preview(&app, "big.csv", csv.as_bytes()).await;
+    assert_eq!(status, StatusCode::OK, "{}", body);
+    assert_eq!(body["row_count"], 10_000);
+}

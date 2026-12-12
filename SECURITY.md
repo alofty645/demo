@@ -1,0 +1,56 @@
+# Security
+
+This is a proof of concept with no sign-in yet. This page states what is protected
+today and what arrives with real login. Report a problem to the repository owner.
+
+## In place
+
+**Secrets and network**
+- Database credentials come from `.env` (git-ignored; template in `.env.example`).
+  `docker compose up` refuses to start if they are missing, instead of running with
+  empty passwords.
+- Only the web container is published. The database and API are reachable only inside
+  the Compose network (`docker-compose.dev.yml` publishes them on 127.0.0.1 for local
+  development).
+
+**Containers**
+- Application containers run as non-root users: the API as `app` (uid 10001) on
+  `debian:bookworm-slim`, the web server on `nginx-unprivileged`, backups as `postgres`.
+  The official Postgres image starts as root and runs the database server as `postgres`.
+- CI builds the images and checks headers, published ports and non-root users on every change.
+
+**Web server (nginx)**
+- `Content-Security-Policy: default-src 'self'; img-src 'self' data:; style-src 'self' 'unsafe-inline'; frame-ancestors 'none'`
+- `X-Content-Type-Options: nosniff`, `Referrer-Policy: strict-origin-when-cross-origin`,
+  `X-Frame-Options: DENY`; server version hidden; request bodies capped at 10 MB.
+
+**API**
+- Request bodies limited to 1 MB (10 MB only for spreadsheet import); over the limit is 413.
+- Requests time out after 30 seconds (408).
+- CORS allows only the app's own origin (`ALLOWED_ORIGIN`).
+- Server errors return `"Internal server error"` and never SQL text or internals;
+  details go to the server log. A crash in one request returns 500 and the API keeps serving.
+- Every change is written in one database transaction with its audit log entry, so the
+  audit trail cannot drift from the data. Released records cannot be edited.
+- Edit conflict protection: a save based on stale data is refused (409) instead of
+  silently overwriting someone else's change.
+
+**Change control**
+- CI on every pull request: formatting, `clippy -D warnings`, integration tests against
+  Postgres, frontend lint and type check, and dependency scans (`cargo audit`,
+  `npm audit --audit-level=high`). Accepted advisories are listed with reasons in
+  `backend/.cargo/audit.toml`.
+
+**Backups**
+- Daily `pg_dump` backups, 14 kept (configurable); restore refuses to overwrite a
+  database that has data unless told to, and runs in one transaction so a bad dump
+  changes nothing. See `docs/restore-drill.md`.
+
+## Comes with real sign-in
+
+- Single sign-on (company identity provider) replacing the demo "acting as" picker,
+  which today is not authentication: anyone who can reach the app can act as any user.
+- Enforced roles (who may edit, approve, release) checked by the API, not only the UI.
+- TLS termination at the company reverse proxy, with HSTS.
+- Backups copied off the host (the `backups` volume lives on the same machine as the data).
+- Rate limiting and per-user audit of reads, if required.

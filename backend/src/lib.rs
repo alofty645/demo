@@ -9,26 +9,53 @@ pub mod routes;
 pub mod schema_validator;
 pub mod seed;
 
+use std::time::Duration;
+
 use axum::{
     extract::DefaultBodyLimit,
+    http::{header, HeaderName, HeaderValue, Method, StatusCode},
+    middleware,
     routing::{delete, get, patch, post},
     Router,
 };
 use sqlx::PgPool;
 use tower_http::{
-    cors::{Any, CorsLayer},
+    catch_panic::CatchPanicLayer,
+    cors::{AllowOrigin, CorsLayer},
+    timeout::TimeoutLayer,
     trace::TraceLayer,
 };
 
-/// Largest spreadsheet upload accepted by the import routes.
-pub const IMPORT_FILE_LIMIT: usize = 10 * 1024 * 1024;
+/// Largest request body accepted by ordinary routes.
+pub const DEFAULT_BODY_LIMIT: usize = 1024 * 1024;
+
+/// Largest request body accepted by the spreadsheet import route. Apply it on that
+/// route with `.layer(DefaultBodyLimit::max(IMPORT_BODY_LIMIT))`.
+pub const IMPORT_BODY_LIMIT: usize = 10 * 1024 * 1024;
+
+/// Requests that take longer than this are cut off with 408.
+pub const REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
+
+/// Origin allowed to call the API from a browser when `ALLOWED_ORIGIN` is not set.
+pub const DEFAULT_ALLOWED_ORIGIN: &str = "http://localhost:3000";
+
+fn cors_layer() -> CorsLayer {
+    let origin = std::env::var("ALLOWED_ORIGIN").unwrap_or_else(|_| DEFAULT_ALLOWED_ORIGIN.into());
+    let origin = HeaderValue::from_str(&origin).unwrap_or_else(|_| {
+        tracing::warn!("ALLOWED_ORIGIN {origin:?} is not a valid header value, using default");
+        HeaderValue::from_static(DEFAULT_ALLOWED_ORIGIN)
+    });
+    CorsLayer::new()
+        // A list (not `exact`) so other origins get no allow-origin header at all.
+        .allow_origin(AllowOrigin::list([origin]))
+        .allow_methods([Method::GET, Method::POST, Method::PATCH, Method::DELETE])
+        .allow_headers([
+            header::CONTENT_TYPE,
+            HeaderName::from_static(actor::ACTING_AS_HEADER),
+        ])
+}
 
 pub fn build_router(pool: PgPool) -> Router {
-    let cors = CorsLayer::new()
-        .allow_origin(Any)
-        .allow_methods(Any)
-        .allow_headers(Any);
-
     Router::new()
         // Health
         .route("/api/health", get(routes::health::health_check))
@@ -87,11 +114,11 @@ pub fn build_router(pool: PgPool) -> Router {
         // Spreadsheet import
         .route(
             "/api/imports/preview",
-            post(routes::imports::preview).layer(DefaultBodyLimit::max(IMPORT_FILE_LIMIT)),
+            post(routes::imports::preview).layer(DefaultBodyLimit::max(IMPORT_BODY_LIMIT)),
         )
         .route(
             "/api/item-types/{slug}/import",
-            post(routes::imports::import_items).layer(DefaultBodyLimit::max(IMPORT_FILE_LIMIT)),
+            post(routes::imports::import_items).layer(DefaultBodyLimit::max(IMPORT_BODY_LIMIT)),
         )
         // Data quality
         .route("/api/quality", get(routes::quality::get_quality))
@@ -104,7 +131,15 @@ pub fn build_router(pool: PgPool) -> Router {
             "/api/links/{id}/clear-suspect",
             post(routes::items::clear_suspect),
         )
-        .layer(cors)
+        .layer(DefaultBodyLimit::max(DEFAULT_BODY_LIMIT))
+        .layer(TimeoutLayer::with_status_code(
+            StatusCode::REQUEST_TIMEOUT,
+            REQUEST_TIMEOUT,
+        ))
+        .layer(CatchPanicLayer::custom(error::panic_response))
+        // Outside the timeout and panic layers so their bare responses get our JSON shape too.
+        .layer(middleware::map_response(error::envelope_bare_errors))
+        .layer(cors_layer())
         .layer(TraceLayer::new_for_http())
         .with_state(pool)
 }
