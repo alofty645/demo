@@ -1,4 +1,5 @@
 use axum::{
+    body::Bytes,
     extract::{Path, State},
     http::StatusCode,
     Json,
@@ -41,10 +42,10 @@ pub async fn submit_item(
     State(pool): State<PgPool>,
     Path(id): Path<Uuid>,
     actor: Actor,
-    body: Option<Json<SubmitInput>>,
+    body: Bytes,
 ) -> AppResult<Json<HydratedItem>> {
-    let note = body
-        .and_then(|Json(b)| b.note)
+    let note = optional_body::<SubmitInput>(&body)?
+        .note
         .map(|n| n.trim().to_string())
         .filter(|n| !n.is_empty());
 
@@ -144,11 +145,11 @@ pub async fn reject_item(
     State(pool): State<PgPool>,
     Path(id): Path<Uuid>,
     actor: Actor,
-    body: Option<Json<RejectInput>>,
+    body: Bytes,
 ) -> AppResult<Json<HydratedItem>> {
     require_approver(&actor)?;
-    let comment = body
-        .and_then(|Json(b)| b.comment)
+    let comment = optional_body::<RejectInput>(&body)?
+        .comment
         .map(|c| c.trim().to_string())
         .filter(|c| !c.is_empty())
         .ok_or_else(|| {
@@ -235,6 +236,17 @@ pub async fn list_approvals(State(pool): State<PgPool>) -> AppResult<Json<Vec<Pe
         });
     }
     Ok(Json(result))
+}
+
+/// The submit/reject bodies are optional: an empty body (with or without a
+/// JSON content type) means "no note"; malformed JSON is a 400 in our format.
+fn optional_body<T: serde::de::DeserializeOwned + Default>(body: &Bytes) -> AppResult<T> {
+    if body.iter().all(|b| b.is_ascii_whitespace()) {
+        return Ok(T::default());
+    }
+    serde_json::from_slice::<Option<T>>(body)
+        .map(Option::unwrap_or_default)
+        .map_err(|e| AppError::BadRequest(format!("Request body is not valid JSON: {}", e)))
 }
 
 fn require_approver(actor: &Actor) -> AppResult<()> {

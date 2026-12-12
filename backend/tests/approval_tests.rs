@@ -96,7 +96,12 @@ async fn test_reject_requires_comment(pool: PgPool) {
     let bolt = parts_with_bolt(&app).await;
     post(&app, &bolt["id"], "submit", SAM, None).await;
 
-    for body in [None, Some(json!({})), Some(json!({ "comment": "   " }))] {
+    for body in [
+        None,
+        Some(json!({})),
+        Some(json!({ "comment": "   " })),
+        Some(json!(null)),
+    ] {
         let (status, err) = post(&app, &bolt["id"], "reject", PRIYA, body).await;
         assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{}", err);
         assert!(err["error"]["details"]["comment"].is_string());
@@ -358,4 +363,22 @@ async fn test_approvals_inbox_lists_pending(pool: PgPool) {
     post(&app, &bolt["id"], "approve", PRIYA, None).await;
     let inbox = get(&app, "/api/approvals").await;
     assert_eq!(inbox.as_array().unwrap().len(), 1);
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn test_submit_accepts_empty_json_body(pool: PgPool) {
+    let app = build_router(pool);
+    let bolt = parts_with_bolt(&app).await;
+    // Content-Type: application/json with no body is fine: no note
+    let req = axum::http::Request::builder()
+        .method(Method::POST)
+        .uri(format!(
+            "/api/items/{}/submit",
+            bolt["id"].as_str().unwrap()
+        ))
+        .header("Content-Type", "application/json")
+        .body(axum::body::Body::empty())
+        .unwrap();
+    let res = tower::ServiceExt::oneshot(app.clone(), req).await.unwrap();
+    assert_eq!(res.status(), StatusCode::OK);
 }
