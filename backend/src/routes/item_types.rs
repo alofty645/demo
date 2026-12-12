@@ -261,7 +261,7 @@ async fn create_field_internal(
     let key = to_key(&input.name);
 
     // Validate key format and reserved names
-    let reserved_keys = ["id", "item_code", "revision", "lifecycle_state", "classification", "links", "created_at", "updated_at"];
+    let reserved_keys = ["id", "item_code", "revision", "lifecycle_state", "classification", "links", "lookups", "created_at", "updated_at"];
     if reserved_keys.contains(&key.as_str()) {
         return Err(AppError::Validation(
             [("name".to_string(), format!("'{}' is a reserved field name", key))]

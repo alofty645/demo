@@ -37,6 +37,8 @@ pub fn build_router(pool: PgPool) -> Router {
         // Items by ID
         .route("/api/items/{id}", get(routes::items::get_item))
         .route("/api/items/{id}", patch(routes::items::update_item))
+        .route("/api/items/{id}/release", post(routes::items::release_item))
+        .route("/api/items/{id}/revise", post(routes::items::revise_item))
         .route("/api/items/{id}/graph", get(routes::items::get_item_graph))
         .route("/api/items/{id}/audit", get(routes::items::get_item_audit))
         // Links

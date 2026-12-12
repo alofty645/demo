@@ -8,7 +8,7 @@ use uuid::Uuid;
 pub async fn validate_field_config(
     data_type: &str,
     config: &Value,
-    _item_type_id: Uuid,
+    item_type_id: Uuid,
     tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
 ) -> AppResult<Value> {
     match data_type {
@@ -105,38 +105,97 @@ pub async fn validate_field_config(
                 ));
             }
 
-            // Get display_field_key (required)
-            let display_field_key = config
-                .get("display_field_key")
-                .and_then(|v| v.as_str())
-                .ok_or_else(|| {
-                    AppError::Validation(
-                        [("config".to_string(), "record_link requires 'display_field_key'".to_string())]
-                            .into_iter()
-                            .collect(),
-                    )
-                })?;
-
-            // Verify display_field_key exists on target type
-            let field_exists: bool = sqlx::query_scalar(
-                "SELECT EXISTS(SELECT 1 FROM field_definitions WHERE item_type_id = $1 AND key = $2)"
-            )
+            // display_field_key is optional; when given it must exist on the target type
+            let mut result = serde_json::json!({ "target_item_type_id": target_type_id });
+            if let Some(display_field_key) = config.get("display_field_key").and_then(|v| v.as_str()) {
+                let field_exists: bool = sqlx::query_scalar(
+                    "SELECT EXISTS(SELECT 1 FROM field_definitions WHERE item_type_id = $1 AND key = $2)",
+                )
                 .bind(target_uuid)
                 .bind(display_field_key)
                 .fetch_one(&mut **tx)
                 .await?;
 
-            if !field_exists {
-                return Err(AppError::Validation(
-                    [("config".to_string(), format!("display_field_key '{}' not found on target type", display_field_key))]
-                        .into_iter()
-                        .collect(),
+                if !field_exists {
+                    return Err(config_error(format!(
+                        "display_field_key '{}' not found on target type",
+                        display_field_key
+                    )));
+                }
+                result["display_field_key"] = Value::String(display_field_key.to_string());
+            }
+
+            Ok(result)
+        }
+        "lookup" => {
+            let link_field_key = config
+                .get("link_field_key")
+                .and_then(|v| v.as_str())
+                .ok_or_else(|| config_error("lookup requires 'link_field_key'".to_string()))?;
+            let target_field_key = config
+                .get("target_field_key")
+                .and_then(|v| v.as_str())
+                .ok_or_else(|| config_error("lookup requires 'target_field_key'".to_string()))?;
+
+            // The link field must be a record_link on this type
+            let link_config: Option<Value> = sqlx::query_scalar(
+                "SELECT config FROM field_definitions WHERE item_type_id = $1 AND key = $2 AND data_type = 'record_link'",
+            )
+            .bind(item_type_id)
+            .bind(link_field_key)
+            .fetch_optional(&mut **tx)
+            .await?;
+            let link_config = link_config.ok_or_else(|| {
+                config_error(format!("'{}' is not a record_link field on this table", link_field_key))
+            })?;
+            let target_type_id = link_config
+                .get("target_item_type_id")
+                .and_then(|v| v.as_str())
+                .and_then(|s| Uuid::parse_str(s).ok())
+                .ok_or_else(|| config_error("Link field has invalid configuration".to_string()))?;
+
+            // The target field must exist on the linked type and hold a value
+            let target_data_type: Option<String> = sqlx::query_scalar(
+                "SELECT data_type FROM field_definitions WHERE item_type_id = $1 AND key = $2",
+            )
+            .bind(target_type_id)
+            .bind(target_field_key)
+            .fetch_optional(&mut **tx)
+            .await?;
+            match target_data_type.as_deref() {
+                None => {
+                    return Err(config_error(format!(
+                        "target_field_key '{}' not found on linked table",
+                        target_field_key
+                    )))
+                }
+                Some("record_link") => {
+                    return Err(config_error("A lookup cannot target a record_link field".to_string()))
+                }
+                _ => {}
+            }
+
+            // Reject lookups that would make table-level lookup dependencies circular
+            let existing_edges: Vec<(Uuid, String)> = sqlx::query_as(
+                "SELECT item_type_id, config->>'target_item_type_id' FROM field_definitions WHERE data_type = 'lookup'",
+            )
+            .fetch_all(&mut **tx)
+            .await?;
+            let mut edges: Vec<(Uuid, Uuid)> = existing_edges
+                .into_iter()
+                .filter_map(|(src, tgt)| Uuid::parse_str(&tgt).ok().map(|t| (src, t)))
+                .collect();
+            edges.push((item_type_id, target_type_id));
+            if lookup_graph_has_cycle(&edges) {
+                return Err(config_error(
+                    "This lookup would create a circular dependency between tables".to_string(),
                 ));
             }
 
             Ok(serde_json::json!({
-                "target_item_type_id": target_type_id,
-                "display_field_key": display_field_key
+                "link_field_key": link_field_key,
+                "target_field_key": target_field_key,
+                "target_item_type_id": target_type_id.to_string()
             }))
         }
         _ => Err(AppError::Validation(
@@ -145,6 +204,19 @@ pub async fn validate_field_config(
                 .collect(),
         )),
     }
+}
+
+fn config_error(msg: String) -> AppError {
+    AppError::Validation([("config".to_string(), msg)].into_iter().collect())
+}
+
+/// True if the directed table-level lookup dependency graph contains a cycle
+fn lookup_graph_has_cycle(edges: &[(Uuid, Uuid)]) -> bool {
+    let mut graph = petgraph::graphmap::DiGraphMap::<Uuid, ()>::new();
+    for (src, tgt) in edges {
+        graph.add_edge(*src, *tgt, ());
+    }
+    petgraph::algo::is_cyclic_directed(&graph)
 }
 
 /// Validate properties against field definitions
@@ -162,7 +234,7 @@ pub fn validate_properties(
     let field_map: HashMap<&str, &FieldDefinition> = fields.iter().map(|f| (f.key.as_str(), f)).collect();
 
     // Reserved keys that cannot appear in properties
-    let reserved = ["id", "item_code", "revision", "links", "created_at", "updated_at"];
+    let reserved = ["id", "item_code", "revision", "lifecycle_state", "classification", "links", "lookups", "created_at", "updated_at"];
 
     for (key, value) in obj {
         // Reject reserved keys
@@ -183,6 +255,12 @@ pub fn validate_properties(
         // Reject record_link in properties (links travel via the links object)
         if field.data_type == "record_link" {
             errors.insert(key.clone(), "record_link values must be passed in the 'links' object".to_string());
+            continue;
+        }
+
+        // Lookup values are computed from linked records
+        if field.data_type == "lookup" {
+            errors.insert(key.clone(), "Lookup fields are computed and cannot be set".to_string());
             continue;
         }
 
