@@ -109,7 +109,10 @@ Ordered by build priority. Each one names what the executive should see.
 - **Multi-valued links**: a link field can be set to "allow multiple" (for example a part
   with several approved suppliers). Requires relaxing the unique constraint to
   `(source_item_id, source_field_key, target_item_id)` and storing a `position`.
-  Lookups on a multi-valued link show a comma-joined list. (Open question for Aden, see section 10.)
+  Lookups on a multi-valued link show a comma-joined list in link order. Each link row
+  keeps its own pin and suspect flag, so release pinning and revise suspect-marking work
+  per link as today. The hydrated `links` value becomes an array for multi-valued fields.
+  (Decided by Aden: one-to-many is in.)
 - Typed references to non-existent records become impossible by construction.
 
 ### F4. Spreadsheet import with a cleanup step
@@ -127,7 +130,11 @@ Ordered by build priority. Each one names what the executive should see.
 - Option: "update existing records when the identity column matches" (off by default).
   Rows matching a record that is In Review, Released or Obsolete are flagged as errors
   ("create a new revision first"), never silently revised. (Claude's call)
-- Which spreadsheet column identifies a record: open question for Aden, see section 10.
+- **Identity = the team's existing numbers** (decided by Aden). Each table has an ID
+  setting: `auto` (today's PRT-001 codes) or `user` (the item code is the team's own
+  number, required and unique within the table, same character rules as today minus the
+  prefix). Imported tables default to `user`; the import mapping picks which spreadsheet
+  column is the ID. Link columns and "update existing" both match on this ID.
 - Limits: 10 MB file, 20,000 rows.
 
 ### F5. Data quality dashboard
@@ -212,6 +219,7 @@ Ordered by build priority. Each one names what the executive should see.
 - Audience: senior executives; themes security, reliability, time saved over spreadsheets.
 - Core purpose: replace lists of data; linked data for data quality.
 - No login for now.
+- Keep existing part numbers as IDs; allow one-to-many links.
 - Audit and revision history centralised with filtering (revision history itself is a
   nice-to-have; the central log is in).
 - Approval flows, hardening, and all reliability items are in.
@@ -220,7 +228,6 @@ Ordered by build priority. Each one names what the executive should see.
 - "Acting as" picker as a stand-in identity.
 - Single-step approval with one approver, no self-approval.
 - Server-side import parsing with dry run.
-- Multi-valued link fields.
 - Data quality computed on request rather than stored.
 - Build order F1 → F11.
 
@@ -230,6 +237,6 @@ Ordered by build priority. Each one names what the executive should see.
 - Backup schedule and retention numbers.
 - How the paste handler maps a pasted block onto columns.
 
-## 10. Open questions for Aden
-- Q1. Identity column on import (see section 10 answers once given).
-- Q2. Multi-valued links (see section 10 answers once given).
+## 10. Answers from Aden (2026-12-12)
+- Identity: keep the team's existing numbers as the record ID.
+- Links: allow one-to-many.
