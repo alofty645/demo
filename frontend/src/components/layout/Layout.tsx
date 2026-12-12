@@ -18,6 +18,8 @@ import {
 import { NewTableDialog } from '@/components/dialogs/NewTableDialog'
 import { ImportDialog } from '@/components/dialogs/ImportDialog'
 import { ActingAsPicker } from '@/components/layout/ActingAsPicker'
+import { SignedInUser } from '@/components/layout/SignedInUser'
+import { authMode } from '@/lib/auth'
 import { NotificationBell } from '@/components/layout/NotificationBell'
 import { cn } from '@/lib/utils'
 import { tableIcon } from '@/lib/tableIcons'
@@ -176,7 +178,7 @@ export function Layout({ children }: LayoutProps) {
           </Button>
           <div className="ml-auto flex items-center gap-3">
             <NotificationBell />
-            <ActingAsPicker />
+            {authMode() === 'entra' ? <SignedInUser /> : <ActingAsPicker />}
           </div>
         </header>
 

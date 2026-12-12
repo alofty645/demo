@@ -1,6 +1,7 @@
 pub mod actor;
 pub mod approvals;
 pub mod audit;
+pub mod auth;
 pub mod data_quality;
 pub mod error;
 pub mod graph_engine;
@@ -62,16 +63,29 @@ fn cors_layer() -> CorsLayer {
         ])
         .allow_headers([
             header::CONTENT_TYPE,
+            header::AUTHORIZATION,
             HeaderName::from_static(actor::ACTING_AS_HEADER),
         ])
 }
 
+/// The router with demo identity (`X-Acting-As`), as tests and the seeder use it.
 pub fn build_router(pool: PgPool) -> Router {
+    build_router_with_auth(pool, auth::AuthMode::Demo)
+}
+
+/// The router with the given sign-in mode (`main` reads it from `AUTH_MODE`).
+pub fn build_router_with_auth(pool: PgPool, mode: auth::AuthMode) -> Router {
+    let auth_layer = auth::AuthLayer {
+        pool: pool.clone(),
+        mode,
+    };
     Router::new()
-        // Health
+        // Health and sign-in settings (public in every mode)
         .route("/api/health", get(routes::health::health_check))
-        // Demo users
+        .route("/api/auth/config", get(routes::users::auth_config))
+        // Users and the current user
         .route("/api/users", get(routes::users::list_users))
+        .route("/api/me", get(routes::users::me))
         // Search
         .route("/api/search", get(routes::search::search))
         // Item types (tables) and their fields
@@ -209,6 +223,11 @@ pub fn build_router(pool: PgPool) -> Router {
                     IMPORT_TIMEOUT,
                 )),
         )
+        // Sign-in wraps every route, the import routes included.
+        .layer(middleware::from_fn_with_state(
+            auth_layer,
+            auth::require_sign_in,
+        ))
         .layer(CatchPanicLayer::custom(error::panic_response))
         // Outside the timeout and panic layers so their bare responses get our JSON shape too.
         .layer(middleware::map_response(error::envelope_bare_errors))

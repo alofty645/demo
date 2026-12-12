@@ -39,14 +39,31 @@ import type {
   NotificationList,
 } from './types'
 import { getActorId } from '@/lib/actor'
+import { accessToken, authMode, signIn } from '@/lib/auth'
 
 const API_BASE = '/api'
 
-/** fetch with the demo identity header, so every write is stamped with the acting user. */
-function apiFetch(path: string, init: RequestInit = {}): Promise<Response> {
+/**
+ * fetch with the caller's identity, so every write is stamped with who made it:
+ * the Entra access token when sign-in is on, else the demo "acting as" header.
+ */
+async function apiFetch(path: string, init: RequestInit = {}): Promise<Response> {
   const headers = new Headers(init.headers)
-  headers.set('X-Acting-As', getActorId())
-  return fetch(path, { ...init, headers })
+  if (authMode() === 'entra') {
+    const token = await accessToken()
+    if (!token) {
+      await signIn()
+      throw new ApiRequestError(401, 'UNAUTHORIZED', 'Signing you in again…')
+    }
+    headers.set('Authorization', `Bearer ${token}`)
+  } else {
+    headers.set('X-Acting-As', getActorId())
+  }
+  const response = await fetch(path, { ...init, headers })
+  if (response.status === 401 && authMode() === 'entra') {
+    await signIn()
+  }
+  return response
 }
 
 /** Error thrown for non-2xx API responses. Keeps the HTTP status and error code. */
@@ -93,9 +110,15 @@ async function handleResponse<T>(response: Response): Promise<T> {
   return response.json()
 }
 
-// Demo users
+// Users
 export async function listUsers(): Promise<User[]> {
   const response = await apiFetch(`${API_BASE}/users`)
+  return handleResponse(response)
+}
+
+/** The signed-in person, or the demo user being acted as. */
+export async function getMe(): Promise<User> {
+  const response = await apiFetch(`${API_BASE}/me`)
   return handleResponse(response)
 }
 

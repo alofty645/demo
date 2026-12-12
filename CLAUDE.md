@@ -14,6 +14,8 @@ A graph-native, low-code Product Lifecycle Management platform for engineers to 
 ├── ops/backup/               # backup service image + backup.sh (pg_dump, retention)
 ├── scripts/restore.sh        # Restore a dump (refuses non-empty DB without --force)
 ├── docs/restore-drill.md     # Backup/restore drill steps and last result
+├── docs/entra-id-setup.md    # IT guide: Entra app registration, roles, env vars
+├── scripts/mock-entra/       # Dev-only mock Entra ID (node, localhost) for trying sign-in
 ├── backend/
 │   ├── Cargo.toml
 │   ├── Cargo.lock
@@ -40,7 +42,8 @@ A graph-native, low-code Product Lifecycle Management platform for engineers to 
 │   │   ├── approvals.rs      # Approval flow steps, deciders, notifications
 │   │   ├── import/           # parse (xlsx/csv) and run (dry run/commit)
 │   │   ├── audit.rs          # audit_logs / outbox_events row helpers
-│   │   ├── actor.rs          # X-Acting-As demo identity extractor
+│   │   ├── actor.rs          # Actor extractor: signed-in user, or X-Acting-As in demo mode
+│   │   ├── auth.rs           # AUTH_MODE demo|entra, Entra token checks, sign-in middleware
 │   │   ├── routes/
 │   │   │   ├── mod.rs
 │   │   │   ├── health.rs
@@ -156,9 +159,12 @@ docker run --rm -v "$PWD/frontend:/app" -w /app node:22-alpine sh -c "npm ci && 
 
 ## API Contract Summary
 
-### Identity (demo, no sign-in)
-- Every request may send `X-Acting-As: <user id>`; missing = Sam Lee, unknown/malformed = 400 `BAD_REQUEST`
-- `GET /api/users` → `[{ id, name, title, role }]` (role `Engineer` | `Approver`)
+### Identity
+- `AUTH_MODE=demo` (default): every request may send `X-Acting-As: <user id>`; missing = Sam Lee, unknown/malformed = 400 `BAD_REQUEST`
+- `AUTH_MODE=entra` (+ `ENTRA_TENANT_ID`, `ENTRA_CLIENT_ID`; optional `ENTRA_API_SCOPE`, `ENTRA_AUTHORITY`, `ENTRA_ENGINEER_ROLE`, `ENTRA_APPROVER_ROLE`): every `/api` route except `/api/health` and `/api/auth/config` needs `Authorization: Bearer <Entra access token>` (401 `UNAUTHORIZED` + `WWW-Authenticate: Bearer`); no PLM app role = 403; Entra keys unreachable = 503 `SERVICE_UNAVAILABLE`; `X-Acting-As` ignored
+- `GET /api/auth/config` (public) → `{ mode: "demo" }` or `{ mode: "entra", authority, client_id, tenant_id, scopes }`
+- `GET /api/me` → the acting/signed-in user `{ id, name, title, role }`
+- `GET /api/users` → `[{ id, name, title, role }]` (role `Engineer` | `Approver`); in entra mode only people who have signed in
 
 ### Health & Search
 - `GET /api/health` → `{ status, db }`
@@ -247,7 +253,7 @@ scripts/restore.sh <dump-name> [--force]                   # restore (see docs/r
 }
 ```
 
-Status codes: 400 (malformed), 404 (not found), 408 (`TIMEOUT`, over 30 s), 409 (conflict), 413 (`PAYLOAD_TOO_LARGE`, body over 1 MB; import 10 MB via `IMPORT_BODY_LIMIT`), 422 (validation), 500 (`INTERNAL_ERROR`, message always "Internal server error")
+Status codes: 400 (malformed), 401 (`UNAUTHORIZED`, entra mode), 403 (`FORBIDDEN`), 404 (not found), 408 (`TIMEOUT`, over 30 s), 409 (conflict), 413 (`PAYLOAD_TOO_LARGE`, body over 1 MB; import 10 MB via `IMPORT_BODY_LIMIT`), 422 (validation), 500 (`INTERNAL_ERROR`, message always "Internal server error"), 503 (`SERVICE_UNAVAILABLE`, Entra keys unreachable)
 
 ## Decisions
 
@@ -288,3 +294,7 @@ Status codes: 400 (malformed), 404 (not found), 408 (`TIMEOUT`, over 30 s), 409 
 | 2026-12-12 | A step's deciders are its named users (any role) or every Approver; the submitter is always left out, and submit is refused if a step would have nobody | Keeps "nobody approves their own work" while letting teams name an engineer for one step |
 | 2026-12-12 | Notifications are rows written in the same transaction as the action; acting on an approval marks its waiting notifications read | No queue or email in the POC; the bell can't show work that's already done |
 | 2026-12-12 | Suspect-link notifications go to whoever created the revision holding the link | There is no owner field yet; the creator is the closest stand-in |
+| 2026-12-12 | Sign-in mode via `AUTH_MODE` (`demo` default, `entra`); bad Entra settings fail startup | IT registers the app later; the demo keeps working until then and a typo can't leave the app open |
+| 2026-12-12 | Entra: one SPA app registration exposing `access_as_user`, auth code + PKCE in the browser (oidc-client-ts), no client secret | Simplest registration for IT; nothing secret to store or rotate |
+| 2026-12-12 | API checks tokens itself (jsonwebtoken + JWKS via reqwest, aws-lc-rs backend), requires the `scp` scope so ID tokens are refused, accepts v1 and v2 issuers/audiences | No auth proxy to run; works whichever token version IT leaves set |
+| 2026-12-12 | Entra users matched by `oid`, created on first sign-in; role from app roles (`PLM.Engineer`/`PLM.Approver`) on every request | IT stays the source of truth for roles; no user admin screen needed |
