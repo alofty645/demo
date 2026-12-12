@@ -62,7 +62,8 @@ export function rowsIn(api: GridApi, b: { top: number; bottom: number }): IRowNo
   const out: IRowNode<HydratedItem>[] = []
   for (let r = b.top; r <= b.bottom; r++) {
     const node = api.getDisplayedRowAtIndex(r) as IRowNode<HydratedItem> | undefined
-    if (node?.data) out.push(node)
+    // Group header rows hold subtotals, not records
+    if (node?.data && !('__group' in node.data)) out.push(node)
   }
   return out
 }

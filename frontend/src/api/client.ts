@@ -53,6 +53,8 @@ import type {
   WindchillKind,
   WindchillResolved,
   WindchillStatus,
+  FormatRule,
+  FormatRules,
 } from './types'
 import { getActorId } from '@/lib/actor'
 import { accessToken, authMode, signIn } from '@/lib/auth'
@@ -699,6 +701,21 @@ export async function createWindchillColumn(
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(data),
+  })
+  return handleResponse(response)
+}
+
+// Conditional formatting: one shared, ordered rule list per table
+export async function getFormatRules(slug: string): Promise<FormatRules> {
+  const response = await apiFetch(`${API_BASE}/item-types/${slug}/format-rules`)
+  return handleResponse(response)
+}
+
+export async function putFormatRules(slug: string, rules: FormatRule[]): Promise<FormatRules> {
+  const response = await apiFetch(`${API_BASE}/item-types/${slug}/format-rules`, {
+    method: 'PUT',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ rules }),
   })
   return handleResponse(response)
 }

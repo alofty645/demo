@@ -37,7 +37,8 @@ A graph-native, low-code Product Lifecycle Management platform for engineers to 
 │   │   ├── 0013_windchill.sql
 │   │   ├── 0014_date_columns_and_charts.sql
 │   │   ├── 0015_calculated_columns.sql
-│   │   └── 0016_shared_dashboards.sql
+│   │   ├── 0016_shared_dashboards.sql
+│   │   └── 0017_format_rules.sql
 │   ├── src/
 │   │   ├── main.rs           # Thin entrypoint
 │   │   ├── lib.rs            # Router builder, app state
@@ -70,6 +71,7 @@ A graph-native, low-code Product Lifecycle Management platform for engineers to 
 │   │   │   ├── notifications.rs  # the acting user's notifications
 │   │   │   ├── users.rs
 │   │   │   ├── views.rs      # each person's saved grid views per table
+│   │   │   ├── format_rules.rs # conditional formatting rules per table (shared)
 │   │   │   ├── windchill.rs  # status, search, resolve, sync, Windchill reference columns
 │   │   │   └── search.rs
 │   │   └── seed.rs           # Demo data seeder
@@ -91,7 +93,7 @@ A graph-native, low-code Product Lifecycle Management platform for engineers to 
         ├── components/
         │   ├── ui/           # shadcn/ui components
         │   ├── layout/       # Sidebar, header
-        │   ├── grid/         # AG Grid config, Excel-style selection/fill/undo, views, status bar
+        │   ├── grid/         # AG Grid config, Excel-style selection/fill/undo, views, status bar, formatting, group by, find/replace, .xlsx export
         │   ├── dashboard/    # Table + shared dashboards, chart builder (live preview), ECharts, drill-down, export
         │   ├── approvals/    # Diff view, flow steps
         │   ├── windchill/    # WC mark, open-in-Windchill link, sync panel
@@ -226,8 +228,16 @@ docker run --rm -v "$PWD/frontend:/app" -w /app node:22-alpine sh -c "npm ci && 
 ### Saved grid views (per person, per table)
 - `GET /api/item-types/{slug}/views` → the acting user's views by name: `[{ id, name, state, created_at, updated_at }]`
 - `POST /api/item-types/{slug}/views` `{ name, state }`; `PATCH .../views/{id}` `{ name?, state? }`; `DELETE .../views/{id}`
-- `state` is opaque to the server (JSON object, max 64 KB): the browser stores `{ version: 1, columns: <AG Grid column state>, filter: <filter model> }`
+- `state` is opaque to the server (JSON object, max 64 KB): the browser stores `{ version: 1, columns: <AG Grid column state>, filter: <filter model>, groupBy?: <column key> }`
 - 422 empty/long name or non-object state, 409 a name the person already uses on that table (case-insensitive) or more than 50 views, 404 for another person's view
+
+### Conditional formatting (shared per table)
+- `GET /api/item-types/{slug}/format-rules` → `{ rules, updated_at }`; `PUT` `{ rules }` replaces the list (max 30, first matching rule wins per cell/row)
+- Rule `{ field_key, operator: lt|lte|gt|gte|eq|ne|contains|blank|not_blank, value?, compare_to?, color: red|amber|green|blue|purple|grey, apply_to: cell|row }`; `compare_to` names another column of the same kind instead of `value`; ordered operators need number/unit_number/formula/lookup or date columns, `contains` text; 422 details keyed by rule index
+- Saving writes a `FORMAT_RULES_CHANGED` outbox event (no audit row: it changes how data looks, not the data)
+
+### Rollup columns
+- A `lookup` field may set `config.aggregate`: `sum|avg|min|max|count` over the linked records' column instead of joining the values; non-count needs a number/unit_number/formula/lookup target; returns a number, or `{ value, unit }` when every value shares a unit; `count` counts non-blank values
 
 ### Table dashboards (each table opens on its Dashboard tab; the grid is the Table tab, `?view=table`)
 - `GET /api/item-types/{slug}/dashboard?tz=<IANA>&filters=<JSON>` → `{ summary: { records, draft, in_review, released, clean_pct }, charts: [{ id, title, kind, config, position, data }] }`; `filters` (dashboard filters) narrow the summary and every chart; the browser keeps them in the page URL (`?filters=`)
@@ -366,6 +376,10 @@ Status codes: 400 (malformed), 401 (`UNAUTHORIZED`, entra mode), 403 (`FORBIDDEN
 | 2026-12-12 | API checks tokens itself (jsonwebtoken + JWKS via reqwest, aws-lc-rs backend), requires the `scp` scope so ID tokens are refused, accepts v1 and v2 issuers/audiences | No auth proxy to run; works whichever token version IT leaves set |
 | 2026-12-12 | Excel-style grid (range selection, fill handle, undo/redo, Ctrl+arrows, status bar, copy) is built on AG Grid Community in `components/grid/`, not Enterprise | No licence needed for the POC; Enterprise's cell selection, fill handle, clipboard, undo and status bar would replace most of `useCellRange`/`useCellHistory` |
 | 2026-12-12 | Undo/redo replays the person's own grid edits through the normal PATCH/bulk endpoints, and refuses a step when a cell no longer holds the value it expects | Locks, column rules, edit conflicts and the audit trail apply to undo too; it never overwrites someone else's later change |
+| 2026-12-12 | Group by with subtotals, find and replace and .xlsx export are built on AG Grid Community in the browser: group rows are synthetic rows kept in place by `postSortRows`, find/replace writes through the same undoable bulk PATCH as paste | Enterprise row grouping and Excel export would need a licence; edits keep column rules, locks, conflicts, audit and undo |
+| 2026-12-12 | Excel export is a small hand-written XLSX writer (`lib/xlsx.ts`, stored zip) of what the grid shows, with rule colours, group rows, subtotals, units and frozen columns | No new dependency for CI's npm audit; the file matches what's on screen |
+| 2026-12-12 | Conditional formatting rules are one shared list per table (`format_rules`), not per person | The team agrees once what red means; saved views stay personal |
+| 2026-12-12 | Rollups are lookups with an `aggregate`, worked out on read like other lookups | One mechanism for "values from linked records"; can't go stale and reuses the cycle check |
 | 2026-12-12 | Saved views are personal settings (`saved_views`), with no audit or outbox rows; the last view used per table is remembered in the browser | They change how one person sees data, not the data; nothing for Windchill sync |
 | 2026-12-12 | Entra users matched by `oid`, created on first sign-in; role from app roles (`PLM.Engineer`/`PLM.Approver`) on every request | IT stays the source of truth for roles; no user admin screen needed |
 | 2026-12-12 | Multi-table baselines list their tables in `baseline_tables` and have no owning `item_type_id`; single-table baselines keep theirs | Existing per-table name uniqueness and API stay as they were; a product baseline reports records added to any of its tables |

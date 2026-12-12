@@ -587,7 +587,14 @@ pub fn compute_lookups<'a>(
                 values.push(lookup_value(pool, target, target_key, depth).await?);
             }
 
-            let value = if multi {
+            let aggregate = field
+                .config
+                .get("aggregate")
+                .and_then(|v| v.as_str())
+                .unwrap_or_default();
+            let value = if !aggregate.is_empty() {
+                rollup(aggregate, &values)
+            } else if multi {
                 let parts: Vec<String> = values.iter().filter_map(display_text).collect();
                 if parts.is_empty() {
                     serde_json::Value::Null
@@ -601,6 +608,61 @@ pub fn compute_lookups<'a>(
         }
         Ok(lookups)
     })
+}
+
+/// Summaries a rollup (a lookup with `aggregate`) can take over the linked records.
+pub const AGGREGATES: [&str; 5] = ["sum", "avg", "min", "max", "count"];
+
+/// A number (or `{ value, unit }`) read from a property, lookup or formula value.
+fn numeric(value: &serde_json::Value) -> Option<(f64, Option<String>)> {
+    match value {
+        serde_json::Value::Number(n) => n.as_f64().map(|f| (f, None)),
+        serde_json::Value::Object(o) => o.get("value").and_then(|v| v.as_f64()).map(|f| {
+            (
+                f,
+                o.get("unit").and_then(|u| u.as_str()).map(str::to_string),
+            )
+        }),
+        _ => None,
+    }
+}
+
+/// Roll the linked records' values up into one: `count` counts non-blank
+/// values; `sum`/`avg`/`min`/`max` use the numeric ones, keep their shared
+/// unit, and are blank when there are none.
+pub fn rollup(aggregate: &str, values: &[serde_json::Value]) -> serde_json::Value {
+    if aggregate == "count" {
+        let n = values
+            .iter()
+            .filter(|v| match v {
+                serde_json::Value::Null => false,
+                serde_json::Value::String(s) => !s.trim().is_empty(),
+                _ => true,
+            })
+            .count();
+        return serde_json::json!(n);
+    }
+    let nums: Vec<(f64, Option<String>)> = values.iter().filter_map(numeric).collect();
+    if nums.is_empty() {
+        return serde_json::Value::Null;
+    }
+    let xs = nums.iter().map(|(f, _)| *f);
+    let result = match aggregate {
+        "sum" => xs.sum::<f64>(),
+        "avg" => xs.sum::<f64>() / nums.len() as f64,
+        "min" => xs.fold(f64::INFINITY, f64::min),
+        "max" => xs.fold(f64::NEG_INFINITY, f64::max),
+        _ => return serde_json::Value::Null,
+    };
+    // Trim floating-point noise (0.1 + 0.2)
+    let result = (result * 1e9).round() / 1e9;
+    let unit = nums[0].1.clone();
+    match unit {
+        Some(u) if nums.iter().all(|(_, x)| x.as_deref() == Some(u.as_str())) => {
+            serde_json::json!({ "value": result, "unit": u })
+        }
+        _ => serde_json::json!(result),
+    }
 }
 
 /// The value of `target_key` on one linked record, following chained lookups.

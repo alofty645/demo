@@ -335,6 +335,32 @@ async fn validate_type_config(
                 _ => {}
             }
 
+            // A rollup summarises the linked records' values instead of listing them
+            let aggregate = match config.get("aggregate") {
+                None | Some(Value::Null) => None,
+                Some(Value::String(a)) if a.is_empty() => None,
+                Some(Value::String(a)) if crate::graph_engine::AGGREGATES.contains(&a.as_str()) => {
+                    Some(a.clone())
+                }
+                Some(_) => {
+                    return Err(config_error(
+                        "aggregate must be one of sum, avg, min, max, count".to_string(),
+                    ))
+                }
+            };
+            if let Some(a) = &aggregate {
+                let numeric = matches!(
+                    target_data_type.as_deref(),
+                    Some("number" | "unit_number" | "formula" | "lookup")
+                );
+                if a != "count" && !numeric {
+                    return Err(config_error(format!(
+                        "A {} rollup needs a number column on the linked table",
+                        a
+                    )));
+                }
+            }
+
             // Reject lookups that would make table-level lookup dependencies circular
             let existing_edges: Vec<(Uuid, String)> = sqlx::query_as(
                 "SELECT item_type_id, config->>'target_item_type_id' FROM field_definitions WHERE data_type = 'lookup'",
@@ -352,11 +378,15 @@ async fn validate_type_config(
                 ));
             }
 
-            Ok(serde_json::json!({
+            let mut out = serde_json::json!({
                 "link_field_key": link_field_key,
                 "target_field_key": target_field_key,
                 "target_item_type_id": target_type_id.to_string()
-            }))
+            });
+            if let Some(a) = aggregate {
+                out["aggregate"] = Value::String(a);
+            }
+            Ok(out)
         }
         _ => Err(AppError::field("data_type", "Invalid data type")),
     }

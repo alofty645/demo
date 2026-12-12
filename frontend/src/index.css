@@ -50,6 +50,42 @@ body {
   outline-offset: -2px;
 }
 
+/* Conditional formatting: tints behind the text, so values stay readable.
+   One class each (lower specificity than the selection, which shows on top). */
+.fmt-red,
+.fmt-row-red .ag-cell {
+  background-color: oklch(0.63 0.21 25 / 0.32);
+}
+.fmt-amber,
+.fmt-row-amber .ag-cell {
+  background-color: oklch(0.77 0.17 70 / 0.3);
+}
+.fmt-green,
+.fmt-row-green .ag-cell {
+  background-color: oklch(0.65 0.17 150 / 0.3);
+}
+.fmt-blue,
+.fmt-row-blue .ag-cell {
+  background-color: oklch(0.62 0.19 255 / 0.32);
+}
+.fmt-purple,
+.fmt-row-purple .ag-cell {
+  background-color: oklch(0.6 0.2 300 / 0.32);
+}
+.fmt-grey,
+.fmt-row-grey .ag-cell {
+  background-color: oklch(0.55 0 0 / 0.3);
+}
+
+/* Group header rows (group by with subtotals) */
+.ag-row.group-row {
+  background-color: oklch(0.21 0 0);
+  font-weight: 600;
+}
+.ag-row.group-row .ag-cell {
+  border-top: 1px solid oklch(0.32 0 0);
+}
+
 /* Excel-style cell selection (the grid's own range selection is Enterprise-only) */
 .ag-cell.cell-range {
   background-color: oklch(0.623 0.214 259.815 / 0.16);
