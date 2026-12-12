@@ -91,6 +91,14 @@ good that data is. This page can."
    anything that used the old one is flagged."
 2. Open **Assemblies**, **Table** tab, eye on **ASM-103**: it shows a **Suspect link**, because
    BRK-1003 was revised after the assembly linked it.
+   **The map.** Click **Map** at the top of the panel. The relationship map opens
+   centred on ASM-103: its parts, their suppliers, and the requirements and tests
+   that hang off it, each table in its own colour. The amber dashed line is the
+   suspect link to BRK-1003. Click **Whole product**, then the **1 suspect link**
+   card on the right: the whole HX-200 skid fades back and only the records
+   that need a look stay lit. Double-click any dot to open that record.
+   **Say:** "This is the whole product on one screen. In spreadsheets nobody can
+   draw this picture, so nobody knows what a change touches."
 3. **Two people editing at once.** In tab 1 and tab 2 open Parts, eye on the same
    Draft part (e.g. **BRK-1006**) on the **Table** tab. In tab 1 change the Weight and save. In tab 2
    change the Weight too: the save is refused with *Sam Lee changed this just now.

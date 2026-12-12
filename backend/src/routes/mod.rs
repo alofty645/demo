@@ -1,6 +1,7 @@
 pub mod activity;
 pub mod baselines;
 pub mod dashboards;
+pub mod graph;
 pub mod health;
 pub mod imports;
 pub mod item_types;
