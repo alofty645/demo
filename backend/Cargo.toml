@@ -23,7 +23,7 @@ regex = "1"
 base64 = "0.22"
 thiserror = "1"
 anyhow = "1"
-tower-http = { version = "0.6", features = ["cors", "trace"] }
+tower-http = { version = "0.6", features = ["catch-panic", "cors", "timeout", "trace"] }
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 

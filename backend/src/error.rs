@@ -1,5 +1,7 @@
+use std::any::Any;
+
 use axum::{
-    http::StatusCode,
+    http::{header, StatusCode},
     response::{IntoResponse, Response},
     Json,
 };
@@ -82,7 +84,7 @@ impl IntoResponse for AppError {
                 (
                     StatusCode::INTERNAL_SERVER_ERROR,
                     "INTERNAL_ERROR",
-                    "An internal error occurred".to_string(),
+                    INTERNAL_MESSAGE.to_string(),
                     None,
                 )
             }
@@ -91,7 +93,7 @@ impl IntoResponse for AppError {
                 (
                     StatusCode::INTERNAL_SERVER_ERROR,
                     "INTERNAL_ERROR",
-                    "An internal error occurred".to_string(),
+                    INTERNAL_MESSAGE.to_string(),
                     None,
                 )
             }
@@ -119,3 +121,56 @@ impl IntoResponse for AppError {
 }
 
 pub type AppResult<T> = Result<T, AppError>;
+
+/// The only message a client ever sees for a 500. Details go to the server log.
+pub const INTERNAL_MESSAGE: &str = "Internal server error";
+
+fn error_body(status: StatusCode, code: &str, message: &str) -> Response {
+    let body = json!({ "error": { "code": code, "message": message } });
+    (status, Json(body)).into_response()
+}
+
+/// Turns a handler panic into a plain 500 without the panic text.
+pub fn panic_response(panic: Box<dyn Any + Send + 'static>) -> Response {
+    let detail = panic
+        .downcast_ref::<String>()
+        .map(String::as_str)
+        .or_else(|| panic.downcast_ref::<&str>().copied())
+        .unwrap_or("unknown panic");
+    tracing::error!("Handler panicked: {detail}");
+    error_body(
+        StatusCode::INTERNAL_SERVER_ERROR,
+        "INTERNAL_ERROR",
+        INTERNAL_MESSAGE,
+    )
+}
+
+/// Gives framework-generated errors (body too large, timeout, panics, extractor
+/// rejections for 5xx) the same JSON error shape as `AppError`, and makes sure no
+/// plain-text 5xx body from a library reaches the client.
+pub async fn envelope_bare_errors(res: Response) -> Response {
+    let status = res.status();
+    if !(status.is_client_error() || status.is_server_error()) {
+        return res;
+    }
+    let is_json = res
+        .headers()
+        .get(header::CONTENT_TYPE)
+        .and_then(|v| v.to_str().ok())
+        .is_some_and(|v| v.starts_with("application/json"));
+    if is_json {
+        return res;
+    }
+    match status {
+        StatusCode::PAYLOAD_TOO_LARGE => {
+            error_body(status, "PAYLOAD_TOO_LARGE", "Request body is too large")
+        }
+        StatusCode::REQUEST_TIMEOUT => error_body(
+            status,
+            "TIMEOUT",
+            "The request took too long and was stopped",
+        ),
+        s if s.is_server_error() => error_body(status, "INTERNAL_ERROR", INTERNAL_MESSAGE),
+        _ => res,
+    }
+}
