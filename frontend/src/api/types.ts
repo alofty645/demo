@@ -505,3 +505,44 @@ export interface CreateBaseline {
   /** Omit for the whole table at its latest revisions */
   item_ids?: string[]
 }
+
+// Relationship map (GET /api/graph)
+
+export interface GraphTable {
+  slug: string
+  name: string
+  icon: string
+  record_count: number
+}
+
+export interface GraphNode {
+  id: string
+  item_code: string
+  revision: string
+  label: string
+  lifecycle_state: LifecycleState
+  type_slug: string
+  /** Hops from the focus record; null on the whole-product map */
+  distance: number | null
+  suspect_links: number
+}
+
+export interface GraphEdge {
+  id: string
+  source: string
+  target: string
+  field_key: string
+  field_name: string
+  is_suspect: boolean
+  pinned_target_revision: string | null
+}
+
+export interface RelationshipGraph {
+  focus: string | null
+  depth: number | null
+  tables: GraphTable[]
+  nodes: GraphNode[]
+  edges: GraphEdge[]
+  suspect_count: number
+  truncated: boolean
+}

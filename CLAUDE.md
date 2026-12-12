@@ -48,6 +48,7 @@ A graph-native, low-code Product Lifecycle Management platform for engineers to 
 │   │   │   ├── imports.rs    # preview and import
 │   │   │   ├── quality.rs    # data quality dashboard
 │   │   │   ├── dashboards.rs # per-table dashboard charts and their data
+│   │   │   ├── graph.rs      # relationship map (records + links across tables)
 │   │   │   ├── users.rs
 │   │   │   └── search.rs
 │   │   └── seed.rs           # Demo data seeder
@@ -211,6 +212,7 @@ docker run --rm -v "$PWD/frontend:/app" -w /app node:22-alpine sh -c "npm ci && 
 
 ### Links
 - `POST /api/links/{id}/clear-suspect` → clear suspect flag on link
+- `GET /api/graph?focus=<id>&depth=1..6` → relationship map `{ focus, depth, tables, nodes: [{ id, item_code, revision, label, lifecycle_state, type_slug, distance, suspect_links }], edges: [{ id, source, target, field_key, field_name, is_suspect, pinned_target_revision }], suspect_count, truncated }`; nodes are latest revisions, a link to an older revision lands on its record's latest; no `focus` = every record (max 600), with `focus` = records within `depth` links either way (default 2); 400 bad depth, 404 unknown focus
 
 ### Backups
 ```bash
@@ -265,4 +267,5 @@ Status codes: 400 (malformed), 404 (not found), 408 (`TIMEOUT`, over 30 s), 409 
 | 2026-12-12 | Charts are hand-written SVG with the dataviz palette (validated against the dark surface), not a chart library | No new dependency for CI's npm audit; marks, colours and hover follow one spec |
 | 2026-12-12 | Demo seeder drives the API in-process (`seed.rs`), then spreads history over the past days | Seeded data passes every rule and carries real audit rows from all four users |
 | 2026-12-12 | Baselines copy each record's values and links into `baseline_items`; revision compare reads the revision rows live | Drafts are edited in place, so a baseline must keep its own copy; released revisions never change |
+| 2026-12-12 | Relationship map is a hand-written force layout in SVG (`lib/graphLayout.ts`), not a graph library; suspect links are amber, so table colours skip the amber palette slot | No new dependency for npm audit; amber already means suspect everywhere else in the app |
 | 2026-12-12 | A baseline compares each record with its latest revision now; a new revision with identical values still counts as changed | "What moved since the review" includes re-revised parts even when nothing in them differs |

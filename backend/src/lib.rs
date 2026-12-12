@@ -117,6 +117,7 @@ pub fn build_router(pool: PgPool) -> Router {
             get(routes::items::get_item).patch(routes::items::update_item),
         )
         .route("/api/items/{id}/graph", get(routes::items::get_item_graph))
+        .route("/api/graph", get(routes::graph::get_graph))
         .route("/api/items/{id}/audit", get(routes::items::get_item_audit))
         .route(
             "/api/items/{id}/revisions",

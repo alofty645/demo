@@ -1,7 +1,7 @@
 import { ReactNode, useEffect, useState } from 'react'
 import { useQuery } from '@tanstack/react-query'
 import { useLocation, useNavigate, useParams } from 'react-router-dom'
-import { Camera, FileSpreadsheet, Gauge, History, Inbox, Search } from 'lucide-react'
+import { Camera, FileSpreadsheet, Gauge, History, Inbox, Network, Search } from 'lucide-react'
 import { listApprovals, listItemTypes, search } from '@/api/client'
 import type { ItemTypeWithFields, SearchResult } from '@/api/types'
 import { Button } from '@/components/ui/button'
@@ -122,6 +122,12 @@ export function Layout({ children }: LayoutProps) {
             label="Baselines"
             isActive={pathname.startsWith('/baselines')}
             onClick={() => navigate('/baselines')}
+          />
+          <NavLink
+            icon={<Network className="h-4 w-4" />}
+            label="Relationship map"
+            isActive={pathname === '/graph'}
+            onClick={() => navigate('/graph')}
           />
         </div>
 

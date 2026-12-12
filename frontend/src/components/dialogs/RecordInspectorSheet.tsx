@@ -14,6 +14,7 @@ import {
   X,
   Clock,
   MessageSquareWarning,
+  Network,
 } from 'lucide-react'
 import {
   getItem,
@@ -292,6 +293,16 @@ export function RecordInspectorSheet({ itemId, onClose }: RecordInspectorSheetPr
                     Superseded
                   </Badge>
                 )}
+                <Button
+                  variant="ghost"
+                  size="sm"
+                  className="ml-auto mr-6 h-7"
+                  onClick={() => navigate(`/graph?focus=${item.id}`)}
+                  title="See this record and everything linked to it on the relationship map"
+                >
+                  <Network className="h-3.5 w-3.5 mr-1" />
+                  Map
+                </Button>
               </div>
               <SheetDescription>{item.label}</SheetDescription>
             </SheetHeader>

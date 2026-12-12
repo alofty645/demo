@@ -32,6 +32,7 @@ import type {
   BaselineDetail,
   BaselineCompare,
   CreateBaseline,
+  RelationshipGraph,
 } from './types'
 import { getActorId } from '@/lib/actor'
 
@@ -457,4 +458,17 @@ export async function reorderCharts(slug: string, chartIds: string[]): Promise<v
     body: JSON.stringify({ chart_ids: chartIds }),
   })
   await handleResponse(response)
+}
+
+/** Records and links across every table; with `focus`, only those within `depth` hops. */
+export async function getRelationshipGraph(
+  focus?: string | null,
+  depth?: number
+): Promise<RelationshipGraph> {
+  const params = new URLSearchParams()
+  if (focus) params.set('focus', focus)
+  if (focus && depth) params.set('depth', String(depth))
+  const query = params.toString()
+  const response = await apiFetch(`${API_BASE}/graph${query ? `?${query}` : ''}`)
+  return handleResponse(response)
 }
