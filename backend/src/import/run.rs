@@ -279,7 +279,7 @@ pub async fn run_import(
             .iter()
             .position(|f| f.key == key)
             .ok_or_else(|| options_error("mapping", format!("No column called '{}'", key)))?;
-        if fields[field_index].data_type == "lookup" {
+        if fields[field_index].is_computed() {
             return Err(options_error(
                 "mapping",
                 format!(
@@ -478,8 +478,7 @@ pub async fn run_import(
 
         // Required values (records being updated may already hold them)
         for (fi, field) in fields.iter().enumerate() {
-            if !field.is_required || field.data_type == "lookup" || errors.contains_key(&field.key)
-            {
+            if !field.is_required || field.is_computed() || errors.contains_key(&field.key) {
                 continue;
             }
             let present = if field.data_type == "record_link" {

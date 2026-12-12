@@ -15,22 +15,34 @@ import {
   SelectValue,
 } from '@/components/ui/select'
 import { cn } from '@/lib/utils'
-import {
-  LIFECYCLE_KEY,
-  describeFilter,
-  groupableFields,
-  isDateColumn,
-  isNumberColumn,
-  numericFields,
-} from '@/lib/dashboard'
+import { SelectGroup, SelectLabel } from '@/components/ui/select'
+import { describeFilter } from '@/lib/dashboard'
+import { useChartColumns, type ChartColumn } from '@/lib/chartColumns'
 
-/** Columns a filter can use: anything chartable. */
-function filterColumns(itemType: ItemTypeWithFields) {
-  return [
-    { key: LIFECYCLE_KEY, name: 'Lifecycle state' },
-    ...groupableFields(itemType),
-    ...numericFields(itemType),
-  ]
+/** Column options grouped under "This table" / "Through <link>" headings. */
+export function ColumnOptions({ columns }: { columns: ChartColumn[] }) {
+  const groups: [string, ChartColumn[]][] = []
+  for (const c of columns) {
+    const last = groups[groups.length - 1]
+    if (last && last[0] === c.via) last[1].push(c)
+    else groups.push([c.via, [c]])
+  }
+  return (
+    <>
+      {groups.map(([via, cols]) => (
+        <SelectGroup key={via}>
+          {groups.length > 1 && (
+            <SelectLabel className="text-xs text-muted-foreground">{via}</SelectLabel>
+          )}
+          {cols.map((c) => (
+            <SelectItem key={c.key} value={c.key}>
+              {c.name}
+            </SelectItem>
+          ))}
+        </SelectGroup>
+      ))}
+    </>
+  )
 }
 
 /**
@@ -51,6 +63,7 @@ export function FilterChips({
   className?: string
 }) {
   const [editing, setEditing] = useState<number | 'new' | null>(null)
+  const { nameOf } = useChartColumns(itemType)
   return (
     <div className={cn('flex flex-wrap items-center gap-2', className)}>
       {filters.map((f, i) => (
@@ -72,7 +85,7 @@ export function FilterChips({
             </button>
             <button
               type="button"
-              aria-label={`Remove filter ${describeFilter(itemType, f)}`}
+              aria-label={`Remove filter ${describeFilter(nameOf, f)}`}
               className="pr-2 pl-1 py-1 text-muted-foreground hover:text-foreground"
               onClick={(e) => {
                 e.stopPropagation()
@@ -110,7 +123,8 @@ export function FilterChips({
 
 /** Chip text, with link/choice keys shown by their labels where the values list has them. */
 function ChipText({ itemType, filter }: { itemType: ItemTypeWithFields; filter: ChartFilter }) {
-  const isDate = isDateColumn(itemType, filter.column)
+  const { kindOf, nameOf } = useChartColumns(itemType)
+  const isDate = kindOf(filter.column) === 'date'
   const { data } = useQuery({
     queryKey: ['columnValues', itemType.slug, filter.column],
     queryFn: () => getColumnValues(itemType.slug, filter.column),
@@ -122,7 +136,7 @@ function ChipText({ itemType, filter }: { itemType: ItemTypeWithFields; filter: 
       Object.fromEntries((data ?? []).filter((v) => v.key !== null).map((v) => [v.key, v.label])),
     [data]
   )
-  return <>{describeFilter(itemType, filter, labels)}</>
+  return <>{describeFilter(nameOf, filter, labels)}</>
 }
 
 function FilterPopover({
@@ -168,14 +182,14 @@ function FilterForm({
   initial?: ChartFilter
   onApply: (f: ChartFilter) => void
 }) {
-  const columns = filterColumns(itemType)
+  const { columns, kindOf } = useChartColumns(itemType)
   const [column, setColumn] = useState(initial?.column ?? '')
   const [picked, setPicked] = useState<(string | null)[]>(initial?.values ?? [])
   const [min, setMin] = useState(initial?.min !== undefined ? String(initial.min) : '')
   const [max, setMax] = useState(initial?.max !== undefined ? String(initial.max) : '')
   const [search, setSearch] = useState('')
-  const isDate = isDateColumn(itemType, column)
-  const isNumber = isNumberColumn(itemType, column)
+  const isDate = kindOf(column) === 'date'
+  const isNumber = kindOf(column) === 'number'
   const ranged = isDate || isNumber
 
   useEffect(() => {
@@ -225,11 +239,7 @@ function FilterForm({
             <SelectValue placeholder="Pick a column" />
           </SelectTrigger>
           <SelectContent>
-            {columns.map((c) => (
-              <SelectItem key={c.key} value={c.key}>
-                {c.name}
-              </SelectItem>
-            ))}
+            <ColumnOptions columns={columns} />
           </SelectContent>
         </Select>
       </div>

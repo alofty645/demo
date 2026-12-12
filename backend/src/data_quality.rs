@@ -175,7 +175,7 @@ pub async fn find_violations(pool: &PgPool, item_type_id: Uuid) -> AppResult<Vec
     };
 
     for field in &fields {
-        if field.data_type == "lookup" {
+        if field.is_computed() {
             continue;
         }
         let pattern = field

@@ -176,7 +176,7 @@ pub fn diff(fields: &[FieldDefinition], before: &Snapshot, after: &Snapshot) -> 
 
     for field in fields {
         match field.data_type.as_str() {
-            "lookup" => {}
+            "lookup" | "formula" => {}
             "record_link" => {
                 let no_links = Vec::new();
                 let b = before.links.get(&field.key).unwrap_or(&no_links);

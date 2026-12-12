@@ -122,11 +122,11 @@ export function formatDate(iso: string) {
 
 /** A short description of a filter, e.g. "Result: Pass, Fail" or "Run on from 1 Mar 2027". */
 export function describeFilter(
-  itemType: ItemTypeWithFields,
+  nameOf: (key: string) => string,
   f: ChartFilter,
   labels?: Record<string, string>
 ): string {
-  const name = groupLabel(itemType, f.column)
+  const name = nameOf(f.column)
   const show = (v: number | string) =>
     typeof v === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(v) ? formatDate(v) : String(v)
   if (f.values) {

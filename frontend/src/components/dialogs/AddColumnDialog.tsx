@@ -77,6 +77,7 @@ const DATA_TYPES = [
   { value: 'enum', label: 'Enum (Options)' },
   { value: 'unit_number', label: 'Unit Number' },
   { value: 'record_link', label: 'Link to Table' },
+  { value: 'formula', label: 'Calculated (formula)' },
   { value: 'windchill', label: 'Windchill reference' },
 ]
 
@@ -95,6 +96,7 @@ export function AddColumnDialog({ open, onOpenChange, itemType, field }: AddColu
   const [pattern, setPattern] = useState('')
   const [patternHint, setPatternHint] = useState('')
   const [allowMultiple, setAllowMultiple] = useState(false)
+  const [expression, setExpression] = useState('')
   const [wcKind, setWcKind] = useState<WindchillKind>('part')
   const [wcShow, setWcShow] = useState<string[]>(['wc_revision', 'state'])
   const { data: windchillStatus } = useWindchillStatus()
@@ -120,6 +122,7 @@ export function AddColumnDialog({ open, onOpenChange, itemType, field }: AddColu
       setPattern(field?.config.pattern ?? '')
       setPatternHint(field?.config.pattern_hint ?? '')
       setAllowMultiple(!!field?.config.allow_multiple)
+      setExpression('')
       setWcKind('part')
       setWcShow(['wc_revision', 'state'])
     }
@@ -209,6 +212,10 @@ export function AddColumnDialog({ open, onOpenChange, itemType, field }: AddColu
         fieldConfig.target_item_type_id = config.target_item_type_id
         fieldConfig.display_field_key = config.display_field_key
         break
+      case 'formula':
+        fieldConfig.expression = expression.trim()
+        if (config.unit?.trim()) fieldConfig.unit = config.unit.trim()
+        break
     }
 
     // Rules: send every rule the type supports so turning one off clears it
@@ -262,10 +269,17 @@ export function AddColumnDialog({ open, onOpenChange, itemType, field }: AddColu
         return !!config.target_item_type_id && !!config.display_field_key
       case 'windchill':
         return true
+      case 'formula':
+        return !!expression.trim()
       default:
         return true
     }
   }
+
+  // Columns a formula can use
+  const formulaColumns = itemType.fields.filter((f) =>
+    ['number', 'unit_number', 'date'].includes(f.data_type)
+  )
 
   // Get target type fields for record_link display field selection
   const targetType = allItemTypes.find((t) => t.id === config.target_item_type_id)
@@ -399,6 +413,51 @@ export function AddColumnDialog({ open, onOpenChange, itemType, field }: AddColu
                     <Button variant="outline" onClick={handleAddOption}>
                       Add
                     </Button>
+                  </div>
+                </div>
+              )}
+
+              {dataType === 'formula' && (
+                <div className="space-y-2">
+                  <Label htmlFor="formula-expression">Formula</Label>
+                  <Input
+                    id="formula-expression"
+                    className="font-mono text-sm"
+                    placeholder="e.g., [Unit Cost] * [Quantity]"
+                    value={expression}
+                    onChange={(e) => setExpression(e.target.value)}
+                  />
+                  {formulaColumns.length > 0 && (
+                    <div className="flex flex-wrap gap-1" aria-label="Insert a column">
+                      {formulaColumns.map((f) => (
+                        <button
+                          key={f.id}
+                          type="button"
+                          className="text-xs rounded border px-1.5 py-0.5 hover:bg-accent"
+                          onClick={() =>
+                            setExpression(
+                              (e) => `${e}${e && !e.endsWith(' ') ? ' ' : ''}[${f.name}]`
+                            )
+                          }
+                        >
+                          {f.name}
+                        </button>
+                      ))}
+                    </div>
+                  )}
+                  <p className="text-xs text-muted-foreground">
+                    Use + − * / and brackets over number and date columns, and round(x, 1), abs,
+                    min, max, today(). Date minus date gives days. Worked out on every read, so it
+                    is never out of date and can't be edited by hand.
+                  </p>
+                  <div className="grid gap-2 pt-1">
+                    <Label htmlFor="formula-unit">Unit (optional)</Label>
+                    <Input
+                      id="formula-unit"
+                      placeholder="e.g., days, kg, £"
+                      value={config.unit ?? ''}
+                      onChange={(e) => setConfig({ ...config, unit: e.target.value })}
+                    />
                   </div>
                 </div>
               )}
@@ -573,7 +632,7 @@ export function AddColumnDialog({ open, onOpenChange, itemType, field }: AddColu
             </div>
           )}
 
-          {dataType !== 'record_link' && dataType !== 'windchill' && (
+          {!['record_link', 'windchill', 'formula'].includes(dataType) && (
             <div className="flex items-center justify-between">
               <Label htmlFor="required">Required</Label>
               <Switch id="required" checked={isRequired} onCheckedChange={setIsRequired} />

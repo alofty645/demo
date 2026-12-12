@@ -602,6 +602,8 @@ async fn seed(api: &Api, windchill: bool) -> AppResult<()> {
               "config": { "options": ["Not run", "Pass", "Fail"] } },
             { "name": "Planned Date", "data_type": "date" },
             { "name": "Hours", "data_type": "number", "config": { "min": 0 } },
+            { "name": "Days to Plan", "data_type": "formula",
+              "config": { "expression": "[Planned Date] - today()", "unit": "days" } },
             { "name": "Requirements", "data_type": "record_link",
               "config": { "target_item_type_id": requirements_table["id"], "allow_multiple": true } }
         ]
@@ -763,6 +765,11 @@ async fn seed(api: &Api, windchill: bool) -> AppResult<()> {
                     json!({ "group_by": "material" }),
                 ),
                 (
+                    "Parts by supplier country",
+                    "bar",
+                    json!({ "group_by": "approved_suppliers.country", "split_by": "material" }),
+                ),
+                (
                     "Parts by material and state",
                     "bar",
                     json!({ "group_by": "material", "split_by": "lifecycle_state" }),
@@ -839,6 +846,17 @@ async fn seed(api: &Api, windchill: bool) -> AppResult<()> {
                     "Hours against planned date",
                     "scatter",
                     json!({ "x_field": "planned_date", "y_field": "hours", "color_by": "result" }),
+                ),
+                (
+                    "Test results by assembly",
+                    "bar",
+                    json!({ "group_by": "requirements.assembly", "split_by": "result" }),
+                ),
+                (
+                    "Open tests: days to earliest plan",
+                    "kpi",
+                    json!({ "measure": "min", "value_field": "days_to_plan",
+                            "filters": [{ "column": "result", "values": ["Not run"] }] }),
                 ),
                 ("Tests released over time", "line", progress.clone()),
             ],

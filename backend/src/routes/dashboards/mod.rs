@@ -37,11 +37,10 @@ use crate::actor::Actor;
 use crate::audit::insert_outbox;
 use crate::data_quality::find_violations;
 use crate::error::{AppError, AppResult};
-use crate::models::FieldDefinition;
-use crate::routes::items::hydrate::{get_fields_for_type, get_item_type_by_slug};
+use crate::routes::items::hydrate::get_item_type_by_slug;
 use engine::{
     check_filters, describe, parse_filters, Columns, DateStep, Dimension, Filter, Kind, Measure,
-    Metric, Record, OTHER_KEY,
+    Metric, Record, Schema, OTHER_KEY,
 };
 
 pub use engine::LIFECYCLE_KEY;
@@ -109,14 +108,14 @@ pub struct FiltersQuery {
 }
 
 /// Dashboard filters from the query string, checked against the table.
-fn query_filters(raw: Option<&str>, fields: &[FieldDefinition]) -> AppResult<Vec<Filter>> {
+fn query_filters(raw: Option<&str>, schema: &Schema) -> AppResult<Vec<Filter>> {
     let Some(raw) = raw.filter(|r| !r.trim().is_empty()) else {
         return Ok(Vec::new());
     };
     let value: Value = serde_json::from_str(raw)
         .map_err(|_| AppError::field("filters", "Filters must be a JSON list"))?;
     let filters = parse_filters(&value).map_err(|m| AppError::field("filters", m))?;
-    check_filters(fields, &filters).map_err(|m| AppError::field("filters", m))
+    check_filters(schema, &filters).map_err(|m| AppError::field("filters", m))
 }
 
 // ---------------------------------------------------------------- Reads
@@ -128,12 +127,12 @@ pub async fn get_dashboard(
     Query(query): Query<FiltersQuery>,
 ) -> AppResult<Json<Dashboard>> {
     let item_type = get_item_type_by_slug(&pool, &slug).await?;
-    let fields = get_fields_for_type(&pool, item_type.id).await?;
+    let schema = Schema::load(&pool, item_type.id).await?;
     let tz = resolve_tz(&pool, query.tz.as_deref()).await?;
-    let filters = query_filters(query.filters.as_deref(), &fields)?;
+    let filters = query_filters(query.filters.as_deref(), &schema)?;
 
-    let records = engine::load_records(&pool, &item_type, &fields).await?;
-    let mut columns = Columns::new(&pool, &fields, &records);
+    let records = engine::load_records(&pool, &item_type, schema.fields()).await?;
+    let mut columns = Columns::new(&pool, &schema, &records);
     let shown = columns
         .filter(&filters)
         .await?
@@ -412,8 +411,8 @@ pub async fn bucket_records(
     Query(query): Query<BucketQuery>,
 ) -> AppResult<Json<Vec<Uuid>>> {
     let item_type = get_item_type_by_slug(&pool, &slug).await?;
-    let fields = get_fields_for_type(&pool, item_type.id).await?;
-    let filters = query_filters(query.filters.as_deref(), &fields)?;
+    let schema = Schema::load(&pool, item_type.id).await?;
+    let filters = query_filters(query.filters.as_deref(), &schema)?;
     let parse_step = |s: &Option<String>, field: &str| {
         s.as_deref()
             .map(|s| DateStep::parse(Some(s)).map_err(|m| AppError::field(field, m)))
@@ -422,8 +421,8 @@ pub async fn bucket_records(
     let group_step = parse_step(&query.step, "step")?;
     let split_step = parse_step(&query.split_step, "split_step")?;
 
-    let records = engine::load_records(&pool, &item_type, &fields).await?;
-    let mut columns = Columns::new(&pool, &fields, &records);
+    let records = engine::load_records(&pool, &item_type, schema.fields()).await?;
+    let mut columns = Columns::new(&pool, &schema, &records);
     let mut shown = columns
         .filter(&filters)
         .await?
@@ -448,6 +447,53 @@ pub async fn bucket_records(
 }
 
 #[derive(Debug, Deserialize)]
+pub struct PreviewInput {
+    pub kind: String,
+    #[serde(default)]
+    pub config: Value,
+}
+
+/// `POST /api/item-types/{slug}/dashboard/preview?tz=&filters=` `{ kind, config }`:
+/// the data an unsaved chart would show, checked like a saved one. Used for
+/// the chart builder's live preview and for drilling into a bar.
+pub async fn preview_chart(
+    State(pool): State<PgPool>,
+    Path(slug): Path<String>,
+    Query(query): Query<FiltersQuery>,
+    Json(input): Json<PreviewInput>,
+) -> AppResult<Json<Value>> {
+    let item_type = get_item_type_by_slug(&pool, &slug).await?;
+    let schema = Schema::load(&pool, item_type.id).await?;
+    let (_, config) = validate_chart(
+        &ChartInput {
+            title: "Preview".into(),
+            kind: input.kind.clone(),
+            config: input.config,
+        },
+        &schema,
+    )?;
+    let filters = query_filters(query.filters.as_deref(), &schema)?;
+    let records = engine::load_records(&pool, &item_type, schema.fields()).await?;
+    let mut columns = Columns::new(&pool, &schema, &records);
+    let shown = columns
+        .filter(&filters)
+        .await?
+        .map_err(|m| AppError::field("filters", m))?;
+    let data = if input.kind == "line" {
+        let tz = resolve_tz(&pool, query.tz.as_deref()).await?;
+        let codes: Option<Vec<String>> =
+            (!filters.is_empty()).then(|| shown.iter().map(|r| r.code.clone()).collect());
+        line_data(&pool, item_type.id, &config, codes.as_deref(), &tz).await?
+    } else {
+        match chart_data(&mut columns, &shown, &input.kind, &config).await? {
+            Ok(data) => data,
+            Err(message) => problem(&message),
+        }
+    };
+    Ok(Json(json!({ "config": config, "data": data })))
+}
+
+#[derive(Debug, Deserialize)]
 pub struct ValuesQuery {
     pub column: String,
     pub step: Option<String>,
@@ -462,14 +508,14 @@ pub async fn column_values(
     Query(query): Query<ValuesQuery>,
 ) -> AppResult<Json<Value>> {
     let item_type = get_item_type_by_slug(&pool, &slug).await?;
-    let fields = get_fields_for_type(&pool, item_type.id).await?;
+    let schema = Schema::load(&pool, item_type.id).await?;
     let step = query
         .step
         .as_deref()
         .map(|s| DateStep::parse(Some(s)).map_err(|m| AppError::field("step", m)))
         .transpose()?;
-    let records = engine::load_records(&pool, &item_type, &fields).await?;
-    let mut columns = Columns::new(&pool, &fields, &records);
+    let records = engine::load_records(&pool, &item_type, schema.fields()).await?;
+    let mut columns = Columns::new(&pool, &schema, &records);
     let dim = columns
         .dimension(&query.column, step)
         .await?
@@ -498,7 +544,7 @@ pub async fn column_values(
 
 /// Check one column reference in a chart's config.
 fn column_of(
-    fields: &[FieldDefinition],
+    fields: &Schema,
     config: &Value,
     key: &str,
     what: &str,
@@ -512,7 +558,7 @@ fn column_of(
 
 /// A grouping column: anything but numbers; dates also keep their step.
 fn dimension_of(
-    fields: &[FieldDefinition],
+    fields: &Schema,
     config: &Value,
     key: &str,
     step_key: &str,
@@ -539,7 +585,7 @@ fn dimension_of(
 }
 
 /// Check a chart against the table's columns; returns the normalized config.
-fn validate_chart(input: &ChartInput, fields: &[FieldDefinition]) -> AppResult<(String, Value)> {
+fn validate_chart(input: &ChartInput, fields: &Schema) -> AppResult<(String, Value)> {
     let title = input.title.trim().to_string();
     if title.is_empty() {
         return Err(AppError::field("title", "Give the chart a title"));
@@ -709,8 +755,8 @@ pub async fn create_chart(
     Json(input): Json<ChartInput>,
 ) -> AppResult<Json<DashboardChart>> {
     let item_type = get_item_type_by_slug(&pool, &slug).await?;
-    let fields = get_fields_for_type(&pool, item_type.id).await?;
-    let (title, config) = validate_chart(&input, &fields)?;
+    let schema = Schema::load(&pool, item_type.id).await?;
+    let (title, config) = validate_chart(&input, &schema)?;
 
     let mut tx = pool.begin().await?;
     // Lock the table's row so two adds don't take the same position
@@ -764,8 +810,8 @@ pub async fn update_chart(
     Json(input): Json<ChartInput>,
 ) -> AppResult<Json<DashboardChart>> {
     let item_type = get_item_type_by_slug(&pool, &slug).await?;
-    let fields = get_fields_for_type(&pool, item_type.id).await?;
-    let (title, config) = validate_chart(&input, &fields)?;
+    let schema = Schema::load(&pool, item_type.id).await?;
+    let (title, config) = validate_chart(&input, &schema)?;
 
     let mut tx = pool.begin().await?;
     fetch_chart(&mut tx, item_type.id, chart_id).await?;

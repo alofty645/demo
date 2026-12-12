@@ -24,8 +24,11 @@ import type {
   QualityReport,
   IssueKind,
   BulkUpdateRow,
+  ChartConfig,
+  ChartData,
   ChartFilter,
   ChartInput,
+  ChartKind,
   ChartSelection,
   Dashboard,
   DashboardChart,
@@ -559,6 +562,23 @@ export async function getBucketRecords(slug: string, sel: ChartSelection): Promi
   }
   if (sel.filters?.length) params.set('filters', JSON.stringify(sel.filters))
   const response = await apiFetch(`${API_BASE}/item-types/${slug}/dashboard/records?${params}`)
+  return handleResponse(response)
+}
+
+/** The data an unsaved chart would show (live preview, drill-down), with its tidied config. */
+export async function previewChart(
+  slug: string,
+  input: { kind: ChartKind; config: ChartConfig },
+  filters: ChartFilter[] = []
+): Promise<{ config: ChartConfig; data: ChartData }> {
+  const tz = Intl.DateTimeFormat().resolvedOptions().timeZone
+  const params = new URLSearchParams({ tz })
+  if (filters.length) params.set('filters', JSON.stringify(filters))
+  const response = await apiFetch(`${API_BASE}/item-types/${slug}/dashboard/preview?${params}`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(input),
+  })
   return handleResponse(response)
 }
 
