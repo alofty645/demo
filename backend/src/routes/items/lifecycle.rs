@@ -239,7 +239,9 @@ pub async fn list_approvals(State(pool): State<PgPool>) -> AppResult<Json<Vec<Pe
 
 fn require_approver(actor: &Actor) -> AppResult<()> {
     if actor.role != Role::Approver {
-        return Err(AppError::Forbidden("Only approvers can approve.".to_string()));
+        return Err(AppError::Forbidden(
+            "Only approvers can approve.".to_string(),
+        ));
     }
     Ok(())
 }

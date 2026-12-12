@@ -1075,7 +1075,14 @@ async fn test_lifecycle_transitions(pool: PgPool) {
         .iter()
         .filter_map(|e| e["action"].as_str())
         .collect();
-    for expected in ["CREATE", "UPDATE_FIELD", "SUBMIT", "RELEASE", "REVISE", "OBSOLETE"] {
+    for expected in [
+        "CREATE",
+        "UPDATE_FIELD",
+        "SUBMIT",
+        "RELEASE",
+        "REVISE",
+        "OBSOLETE",
+    ] {
         assert!(
             actions.contains(&expected),
             "missing {} in {:?}",

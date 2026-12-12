@@ -59,12 +59,8 @@ import { formatDate, cn, stringToColor } from '@/lib/utils'
 import { notifySaveRefused, relativeTime } from '@/lib/editConflict'
 import { lifecycleLabel } from '@/lib/lifecycle'
 import { useCurrentUser } from '@/lib/actor'
-import {
-  TextConfirmDialog,
-  useApprove,
-  useReject,
-  useSubmitForApproval,
-} from '@/components/dialogs/ApprovalDialogs'
+import { TextConfirmDialog } from '@/components/dialogs/ApprovalDialogs'
+import { useApprove, useReject, useSubmitForApproval } from '@/lib/approvalActions'
 
 interface RecordInspectorSheetProps {
   itemId: string | null

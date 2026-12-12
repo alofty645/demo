@@ -153,7 +153,14 @@ async fn test_patch_after_release_with_stale_form_is_rejected(pool: PgPool) {
     let item = create_item(&app).await;
     let id = item["id"].as_str().unwrap();
 
-    let (status, _) = send(&app, Method::POST, &format!("/api/items/{}/submit", id), None, None).await;
+    let (status, _) = send(
+        &app,
+        Method::POST,
+        &format!("/api/items/{}/submit", id),
+        None,
+        None,
+    )
+    .await;
     assert_eq!(status, StatusCode::OK);
     let (status, _) = send(
         &app,
@@ -232,7 +239,14 @@ async fn test_conflict_names_the_editor_not_a_later_suspect_flag(pool: PgPool) {
 
     // Jordan revises the part, which flags the assembly's link suspect (audit row on the assembly)
     let part_id = part["id"].as_str().unwrap();
-    let (status, _) = send(&app, Method::POST, &format!("/api/items/{}/submit", part_id), Some(JORDAN), None).await;
+    let (status, _) = send(
+        &app,
+        Method::POST,
+        &format!("/api/items/{}/submit", part_id),
+        Some(JORDAN),
+        None,
+    )
+    .await;
     assert_eq!(status, StatusCode::OK);
     let (status, _) = send(
         &app,

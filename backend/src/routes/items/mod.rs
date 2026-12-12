@@ -9,6 +9,7 @@ mod links;
 pub use audit::get_item_audit;
 pub use crud::{create_item, get_item, list_items, update_item};
 pub use lifecycle::{
-    approve_item, clear_suspect, list_approvals, reject_item, release_item, revise_item, submit_item,
+    approve_item, clear_suspect, list_approvals, reject_item, release_item, revise_item,
+    submit_item,
 };
 pub use links::get_item_graph;
