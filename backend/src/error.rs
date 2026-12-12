@@ -1,7 +1,7 @@
 use std::any::Any;
 
 use axum::{
-    http::{header, StatusCode},
+    http::{header, HeaderValue, StatusCode},
     response::{IntoResponse, Response},
     Json,
 };
@@ -24,6 +24,16 @@ pub enum AppError {
 
     #[error("Forbidden: {0}")]
     Forbidden(String),
+
+    /// No valid sign-in (missing, expired or rejected token). Sent with
+    /// `WWW-Authenticate: Bearer` so clients know to sign in again.
+    #[error("Unauthorized: {0}")]
+    Unauthorized(String),
+
+    /// A service the request depends on (the identity provider's keys) is
+    /// unreachable right now.
+    #[error("Service unavailable: {0}")]
+    Unavailable(String),
 
     /// The record changed since the client loaded it.
     #[error("Edit conflict")]
@@ -60,6 +70,15 @@ impl IntoResponse for AppError {
             AppError::Conflict(msg) => (StatusCode::CONFLICT, "CONFLICT", msg.clone(), None),
             AppError::Locked(msg) => (StatusCode::CONFLICT, "RECORD_LOCKED", msg.clone(), None),
             AppError::Forbidden(msg) => (StatusCode::FORBIDDEN, "FORBIDDEN", msg.clone(), None),
+            AppError::Unauthorized(msg) => {
+                (StatusCode::UNAUTHORIZED, "UNAUTHORIZED", msg.clone(), None)
+            }
+            AppError::Unavailable(msg) => (
+                StatusCode::SERVICE_UNAVAILABLE,
+                "SERVICE_UNAVAILABLE",
+                msg.clone(),
+                None,
+            ),
             AppError::Validation(errors) => (
                 StatusCode::UNPROCESSABLE_ENTITY,
                 "VALIDATION_FAILED",
@@ -123,7 +142,13 @@ impl IntoResponse for AppError {
             })
         };
 
-        (status, Json(body)).into_response()
+        let mut response = (status, Json(body)).into_response();
+        if status == StatusCode::UNAUTHORIZED {
+            response
+                .headers_mut()
+                .insert(header::WWW_AUTHENTICATE, HeaderValue::from_static("Bearer"));
+        }
+        response
     }
 }
 

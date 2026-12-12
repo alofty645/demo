@@ -20,6 +20,7 @@ import { Input } from '@/components/ui/input'
 import { ScrollArea } from '@/components/ui/scroll-area'
 import { approversText } from '@/lib/approvals'
 import { useCurrentUser } from '@/lib/actor'
+import { authMode } from '@/lib/auth'
 import { relativeTime } from '@/lib/editConflict'
 import { tableIcon } from '@/lib/tableIcons'
 import { cn } from '@/lib/utils'
@@ -53,8 +54,9 @@ export function ApprovalFlowsView() {
         </span>
         {currentUser && !canEdit && (
           <span className="ml-auto text-sm text-muted-foreground">
-            Acting as {currentUser.name} ({currentUser.role}). Switch to an approver to change
-            flows.
+            {authMode() === 'entra'
+              ? `Signed in as ${currentUser.name} (${currentUser.role}). Only approvers can change flows.`
+              : `Acting as ${currentUser.name} (${currentUser.role}). Switch to an approver to change flows.`}
           </span>
         )}
       </div>

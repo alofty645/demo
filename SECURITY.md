@@ -1,9 +1,21 @@
 # Security
 
-This is a proof of concept with no sign-in yet. This page states what is protected
-today and what arrives with real login. Report a problem to the repository owner.
+This is a proof of concept. It runs without sign-in (demo mode) until IT registers it
+in Microsoft Entra ID; then `AUTH_MODE=entra` turns on single sign-on
+(`docs/entra-id-setup.md`). This page states what is protected in each mode. Report a problem to the repository owner.
 
 ## In place
+
+**Sign-in (`AUTH_MODE=entra`)**
+- Microsoft Entra ID single sign-on: authorization code flow with PKCE, no client secret.
+- The API checks every request's access token (signature against Entra's signing keys,
+  issuer, audience, expiry, tenant, `access_as_user` scope; RS256 only). Only
+  `/api/health` and `/api/auth/config` are public. Missing or bad token: 401.
+- Roles (Engineer, Approver) come from Entra app roles on every request; no PLM role: 403.
+  The API enforces them (for example only approvers decide approvals or edit flows).
+- The demo `X-Acting-As` header is ignored. Bad or missing Entra settings stop the API at
+  startup instead of falling back to demo mode.
+- Tokens live in the tab's session storage; sign-out also ends the Microsoft session.
 
 **Secrets and network**
 - Database credentials come from `.env` (git-ignored; template in `.env.example`).
@@ -20,7 +32,7 @@ today and what arrives with real login. Report a problem to the repository owner
 - CI builds the images and checks headers, published ports and non-root users on every change.
 
 **Web server (nginx)**
-- `Content-Security-Policy: default-src 'self'; img-src 'self' data:; style-src 'self' 'unsafe-inline'; frame-ancestors 'none'`
+- `Content-Security-Policy: default-src 'self'; connect-src 'self' https://login.microsoftonline.com; img-src 'self' data:; style-src 'self' 'unsafe-inline'; frame-ancestors 'none'`
 - `X-Content-Type-Options: nosniff`, `Referrer-Policy: strict-origin-when-cross-origin`,
   `X-Frame-Options: DENY`; server version hidden; request bodies capped at 10 MB.
 
@@ -46,11 +58,11 @@ today and what arrives with real login. Report a problem to the repository owner
   database that has data unless told to, and runs in one transaction so a bad dump
   changes nothing. See `docs/restore-drill.md`.
 
-## Comes with real sign-in
+## Still to do
 
-- Single sign-on (company identity provider) replacing the demo "acting as" picker,
-  which today is not authentication: anyone who can reach the app can act as any user.
-- Enforced roles (who may edit, approve, release) checked by the API, not only the UI.
+- Register the app in Entra and set `AUTH_MODE=entra` (IT, see `docs/entra-id-setup.md`).
+  Until then the demo "acting as" picker is not authentication: anyone who can reach the
+  app can act as any user.
 - TLS termination at the company reverse proxy, with HSTS.
 - Backups copied off the host (the `backups` volume lives on the same machine as the data).
 - Rate limiting and per-user audit of reads, if required.

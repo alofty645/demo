@@ -1,8 +1,11 @@
-/** Demo identity ("acting as"). There is no sign-in in the POC. */
+/**
+ * Who the app acts as. With Entra sign-in that is the signed-in person; in demo mode
+ * it is the user chosen in the "acting as" picker (stored in localStorage).
+ */
 
 import { useSyncExternalStore } from 'react'
 import { useQuery } from '@tanstack/react-query'
-import { listUsers } from '@/api/client'
+import { getMe } from '@/api/client'
 import type { User } from '@/api/types'
 
 const STORAGE_KEY = 'plm.actingAs'
@@ -41,9 +44,9 @@ export function useActorId(): string {
   return useSyncExternalStore(subscribe, () => memoryActorId ?? getActorId())
 }
 
-/** The acting user (undefined until the user list loads). */
+/** The signed-in or acting user (undefined until it loads). */
 export function useCurrentUser(): User | undefined {
   const actorId = useActorId()
-  const { data: users = [] } = useQuery({ queryKey: ['users'], queryFn: listUsers })
-  return users.find((u) => u.id === actorId)
+  const { data } = useQuery({ queryKey: ['me', actorId], queryFn: getMe })
+  return data
 }

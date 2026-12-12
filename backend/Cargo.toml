@@ -33,5 +33,7 @@ encoding_rs = "0.8.44"
 # The demo seeder drives the API in-process, so seeded data passes the same rules
 tower = { version = "0.5", features = ["util"] }
 http-body-util = "0.1"
+jsonwebtoken = { version = "12", features = ["aws_lc_rs"] }
+reqwest = { version = "0.13", default-features = false, features = ["rustls", "json", "system-proxy"] }
 
 [dev-dependencies]

@@ -29,6 +29,13 @@ services:
       BIND_ADDR: 0.0.0.0:8080
       ALLOWED_ORIGIN: ${ALLOWED_ORIGIN:-http://localhost:3000}
       RUST_LOG: plm_api=info,tower_http=info
+      # Sign-in (docs/entra-id-setup.md); empty values mean "not set"
+      AUTH_MODE: ${AUTH_MODE:-demo}
+      ENTRA_TENANT_ID: ${ENTRA_TENANT_ID:-}
+      ENTRA_CLIENT_ID: ${ENTRA_CLIENT_ID:-}
+      ENTRA_API_SCOPE: ${ENTRA_API_SCOPE:-}
+      ENTRA_ENGINEER_ROLE: ${ENTRA_ENGINEER_ROLE:-}
+      ENTRA_APPROVER_ROLE: ${ENTRA_APPROVER_ROLE:-}
     depends_on:
       db:
         condition: service_healthy

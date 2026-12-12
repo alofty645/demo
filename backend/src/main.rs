@@ -1,4 +1,4 @@
-use plm_api::{build_router, seed};
+use plm_api::{auth::AuthMode, build_router_with_auth, seed};
 use sqlx::postgres::PgPoolOptions;
 use std::env;
 use tracing::info;
@@ -18,6 +18,9 @@ async fn main() -> anyhow::Result<()> {
     // Read configuration
     let database_url = env::var("DATABASE_URL").expect("DATABASE_URL must be set");
     let bind_addr = env::var("BIND_ADDR").unwrap_or_else(|_| "0.0.0.0:8080".to_string());
+    // Bad sign-in settings stop startup rather than falling back to demo mode.
+    let auth_mode = AuthMode::from_env()?;
+    info!("Sign-in mode: {}", auth_mode.name());
 
     info!("Connecting to database...");
 
@@ -38,7 +41,7 @@ async fn main() -> anyhow::Result<()> {
     seed::run_seeder(&pool).await?;
 
     // Build router
-    let app = build_router(pool);
+    let app = build_router_with_auth(pool, auth_mode);
 
     // Start server
     let listener = tokio::net::TcpListener::bind(&bind_addr).await?;
