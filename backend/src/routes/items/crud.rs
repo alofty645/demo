@@ -213,6 +213,13 @@ pub async fn update_item(
     actor: Actor,
     Json(input): Json<UpdateItem>,
 ) -> AppResult<Json<HydratedItem>> {
+    let expected_updated_at = input.expected_updated_at.ok_or_else(|| {
+        AppError::Validation(std::collections::HashMap::from([(
+            "expected_updated_at".to_string(),
+            "Required: send back the updated_at you loaded".to_string(),
+        )]))
+    })?;
+
     let mut tx = pool.begin().await?;
     let item = load_item_for_update(&mut tx, id).await?;
 
@@ -221,6 +228,25 @@ pub async fn update_item(
             "{} {} is {} and cannot be edited; create a new revision instead",
             item.item_code, item.revision, item.lifecycle_state
         )));
+    }
+
+    // Optimistic concurrency: refuse the edit if anyone changed the row since
+    // the client loaded it. Postgres keeps microseconds, so compare at that precision.
+    if item.updated_at.timestamp_micros() != expected_updated_at.timestamp_micros() {
+        let changed_by: String = sqlx::query_scalar(
+            "SELECT changed_by FROM audit_logs WHERE item_id = $1 ORDER BY changed_at DESC, id DESC LIMIT 1",
+        )
+        .bind(id)
+        .fetch_optional(&mut *tx)
+        .await?
+        .unwrap_or_else(|| item.created_by.clone());
+        let changed_at = item.updated_at;
+        tx.rollback().await?;
+        return Err(AppError::EditConflict {
+            current: Box::new(fetch_hydrated(&pool, id).await?),
+            changed_by,
+            changed_at,
+        });
     }
 
     let fields = get_fields_for_type(&pool, item.item_type_id).await?;

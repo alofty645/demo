@@ -6,6 +6,8 @@ use axum::{
 use serde_json::json;
 use std::collections::HashMap;
 
+use crate::models::HydratedItem;
+
 #[derive(Debug, thiserror::Error)]
 pub enum AppError {
     #[error("Not found: {0}")]
@@ -13,6 +15,14 @@ pub enum AppError {
 
     #[error("Conflict: {0}")]
     Conflict(String),
+
+    /// The record changed since the client loaded it.
+    #[error("Edit conflict")]
+    EditConflict {
+        current: Box<HydratedItem>,
+        changed_by: String,
+        changed_at: chrono::DateTime<chrono::Utc>,
+    },
 
     #[error("Validation failed")]
     Validation(HashMap<String, String>),
@@ -36,7 +46,20 @@ impl IntoResponse for AppError {
                 StatusCode::UNPROCESSABLE_ENTITY,
                 "VALIDATION_FAILED",
                 "Validation failed".to_string(),
-                Some(errors.clone()),
+                Some(json!(errors)),
+            ),
+            AppError::EditConflict { current, changed_by, changed_at } => (
+                StatusCode::CONFLICT,
+                "EDIT_CONFLICT",
+                format!(
+                    "{} {} was changed by {} since you loaded it",
+                    current.item_code, current.revision, changed_by
+                ),
+                Some(json!({
+                    "current": current,
+                    "changed_by": changed_by,
+                    "changed_at": changed_at,
+                })),
             ),
             AppError::BadRequest(msg) => (StatusCode::BAD_REQUEST, "BAD_REQUEST", msg.clone(), None),
             AppError::Internal(e) => {

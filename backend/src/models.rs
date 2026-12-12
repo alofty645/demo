@@ -152,6 +152,11 @@ pub struct UpdateItem {
     /// Omitted = unchanged, null = cleared, string = set
     #[serde(default, deserialize_with = "deserialize_some")]
     pub classification: Option<Option<String>>,
+    /// The `updated_at` the client last saw. Required: a mismatch is a 409
+    /// EDIT_CONFLICT so concurrent edits never silently overwrite each other.
+    /// Optional here only so a missing value is reported as a 422 in our format.
+    #[serde(default)]
+    pub expected_updated_at: Option<chrono::DateTime<chrono::Utc>>,
 }
 
 fn deserialize_some<'de, D, T>(deserializer: D) -> Result<Option<T>, D::Error>
