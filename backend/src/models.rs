@@ -234,7 +234,10 @@ pub struct AuditLog {
     pub old_value: Option<serde_json::Value>,
     pub new_value: Option<serde_json::Value>,
     pub changed_by: String,
+    pub changed_by_id: Option<Uuid>,
     pub changed_at: DateTime<Utc>,
+    /// Submit note or reject reason
+    pub comment: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

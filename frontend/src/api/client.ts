@@ -13,6 +13,9 @@ import type {
   ApiError,
   User,
   EditConflictDetails,
+  ActivityFilters,
+  ActivityPage,
+  PendingApproval,
 } from './types'
 import { getActorId } from '@/lib/actor'
 
@@ -159,7 +162,7 @@ export async function updateItem(id: string, data: UpdateItem): Promise<Hydrated
   return handleResponse(response)
 }
 
-/** Release a Draft item. Rejects with status 409 if it has suspect links. */
+/** Release an In Review item directly (tests/scripts; the UI uses approveItem). */
 export async function releaseItem(id: string): Promise<HydratedItem> {
   const response = await apiFetch(`${API_BASE}/items/${id}/release`, { method: 'POST' })
   return handleResponse(response)
@@ -189,4 +192,79 @@ export async function clearSuspect(linkId: string): Promise<void> {
   if (!response.ok) {
     throw await toApiError(response)
   }
+}
+
+// Approvals
+
+/** Submit a Draft for approval. 409 while it has suspect links. */
+export async function submitItem(id: string, note?: string): Promise<HydratedItem> {
+  const response = await apiFetch(`${API_BASE}/items/${id}/submit`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ note: note || null }),
+  })
+  return handleResponse(response)
+}
+
+/** Approve (and release) an In Review item. 403 for engineers or the submitter. */
+export async function approveItem(id: string): Promise<HydratedItem> {
+  const response = await apiFetch(`${API_BASE}/items/${id}/approve`, { method: 'POST' })
+  return handleResponse(response)
+}
+
+/** Reject an In Review item back to Draft; the comment is required. */
+export async function rejectItem(id: string, comment: string): Promise<HydratedItem> {
+  const response = await apiFetch(`${API_BASE}/items/${id}/reject`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ comment }),
+  })
+  return handleResponse(response)
+}
+
+export async function listApprovals(): Promise<PendingApproval[]> {
+  const response = await apiFetch(`${API_BASE}/approvals`)
+  return handleResponse(response)
+}
+
+// Activity
+
+export function activityParams(filters: ActivityFilters, cursor?: string | null): URLSearchParams {
+  const params = new URLSearchParams()
+  if (filters.type) params.set('type', filters.type)
+  if (filters.item_code) params.set('item_code', filters.item_code)
+  if (filters.user_id) params.set('user_id', filters.user_id)
+  if (filters.action && filters.action.length > 0) params.set('action', filters.action.join(','))
+  if (filters.from) params.set('from', filters.from)
+  if (filters.to) params.set('to', filters.to)
+  if (filters.q) params.set('q', filters.q)
+  if (cursor) params.set('cursor', cursor)
+  return params
+}
+
+export async function listActivity(
+  filters: ActivityFilters,
+  cursor?: string | null
+): Promise<ActivityPage> {
+  const response = await apiFetch(`${API_BASE}/activity?${activityParams(filters, cursor)}`)
+  return handleResponse(response)
+}
+
+/** Download every matching row as CSV (same filters, no paging). */
+export async function downloadActivityCsv(filters: ActivityFilters): Promise<void> {
+  const params = activityParams(filters)
+  params.set('format', 'csv')
+  const response = await apiFetch(`${API_BASE}/activity?${params}`)
+  if (!response.ok) {
+    throw await toApiError(response)
+  }
+  const blob = await response.blob()
+  const url = URL.createObjectURL(blob)
+  const a = document.createElement('a')
+  a.href = url
+  a.download = `activity-${new Date().toISOString().slice(0, 10)}.csv`
+  document.body.appendChild(a)
+  a.click()
+  a.remove()
+  URL.revokeObjectURL(url)
 }

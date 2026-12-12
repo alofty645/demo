@@ -1,8 +1,7 @@
 import { useQuery, useQueryClient } from '@tanstack/react-query'
-import { useState } from 'react'
 import { UserRound } from 'lucide-react'
 import { listUsers } from '@/api/client'
-import { getActorId, setActorId } from '@/lib/actor'
+import { setActorId, useActorId } from '@/lib/actor'
 import {
   Select,
   SelectContent,
@@ -14,14 +13,13 @@ import {
 /** Header dropdown for the demo identity that every write is stamped with. */
 export function ActingAsPicker() {
   const queryClient = useQueryClient()
-  const [actorId, setActor] = useState(getActorId)
+  const actorId = useActorId()
   const { data: users = [] } = useQuery({ queryKey: ['users'], queryFn: listUsers })
 
   const current = users.find((u) => u.id === actorId)
 
   const handleChange = (id: string) => {
     setActorId(id)
-    setActor(id)
     queryClient.invalidateQueries()
   }
 

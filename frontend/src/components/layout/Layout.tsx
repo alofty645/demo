@@ -1,9 +1,9 @@
 import { ReactNode, useEffect, useState } from 'react'
 import { useQuery } from '@tanstack/react-query'
-import { useNavigate, useParams } from 'react-router-dom'
-import { Search } from 'lucide-react'
+import { useLocation, useNavigate, useParams } from 'react-router-dom'
+import { History, Inbox, Search } from 'lucide-react'
 import * as LucideIcons from 'lucide-react'
-import { listItemTypes, search } from '@/api/client'
+import { listApprovals, listItemTypes, search } from '@/api/client'
 import type { ItemTypeWithFields, SearchResult } from '@/api/types'
 import { Button } from '@/components/ui/button'
 import { Badge } from '@/components/ui/badge'
@@ -35,6 +35,12 @@ export function Layout({ children }: LayoutProps) {
   const { data: itemTypes = [] } = useQuery({
     queryKey: ['itemTypes'],
     queryFn: listItemTypes,
+  })
+  const { pathname } = useLocation()
+  const { data: pending = [] } = useQuery({
+    queryKey: ['approvals'],
+    queryFn: listApprovals,
+    refetchInterval: 30_000,
   })
 
   // Global keyboard shortcut for search
@@ -87,6 +93,22 @@ export function Layout({ children }: LayoutProps) {
         <div className="p-4 border-b">
           <h1 className="text-lg font-semibold">PLM Platform</h1>
           <p className="text-xs text-muted-foreground">Phase 1 MVP</p>
+        </div>
+
+        <div className="p-2 border-b space-y-0.5">
+          <NavLink
+            icon={<Inbox className="h-4 w-4" />}
+            label="Approvals"
+            isActive={pathname === '/approvals'}
+            onClick={() => navigate('/approvals')}
+            badge={pending.length > 0 ? pending.length : undefined}
+          />
+          <NavLink
+            icon={<History className="h-4 w-4" />}
+            label="Activity"
+            isActive={pathname === '/activity'}
+            onClick={() => navigate('/activity')}
+          />
         </div>
 
         <ScrollArea className="flex-1">
@@ -163,6 +185,38 @@ export function Layout({ children }: LayoutProps) {
       {/* New table dialog */}
       <NewTableDialog open={newTableOpen} onOpenChange={setNewTableOpen} />
     </div>
+  )
+}
+
+function NavLink({
+  icon,
+  label,
+  isActive,
+  onClick,
+  badge,
+}: {
+  icon: ReactNode
+  label: string
+  isActive: boolean
+  onClick: () => void
+  badge?: number
+}) {
+  return (
+    <button
+      className={cn(
+        'w-full flex items-center gap-2 px-2 py-1.5 rounded-md text-sm transition-colors',
+        isActive ? 'bg-accent text-accent-foreground' : 'hover:bg-accent/50'
+      )}
+      onClick={onClick}
+    >
+      {icon}
+      <span className="flex-1 text-left">{label}</span>
+      {badge !== undefined && (
+        <Badge variant="warning" className="text-xs" aria-label={`${badge} waiting`}>
+          {badge}
+        </Badge>
+      )}
+    </button>
   )
 }
 

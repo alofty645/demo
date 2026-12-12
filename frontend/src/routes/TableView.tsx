@@ -14,7 +14,7 @@ import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip
 import { AddColumnDialog } from '@/components/dialogs/AddColumnDialog'
 import { RecordInspectorSheet } from '@/components/dialogs/RecordInspectorSheet'
 import { cn, stringToColor } from '@/lib/utils'
-import { isLocked, lockReason } from '@/lib/lifecycle'
+import { isLocked, lifecycleLabel, lockReason } from '@/lib/lifecycle'
 import { notifySaveRefused } from '@/lib/editConflict'
 
 // Dark theme for AG Grid matching shadcn
@@ -303,7 +303,7 @@ export function TableView() {
             sortable: true,
             filter: true,
             resizable: true,
-            // Released and Obsolete items are immutable; edit them via a new revision.
+            // Only Drafts are editable; In Review, Released and Obsolete are locked.
             editable: (params) => !isLocked((params.data as HydratedItem | undefined)?.lifecycle_state),
             flex: 1,
             minWidth: 100,
@@ -406,7 +406,7 @@ function InspectCellRenderer(props: { data: HydratedItem; onInspect: (id: string
   )
 }
 
-/** Lock icon for Released/Obsolete rows; click opens the record, where Revise lives. */
+/** Lock icon for In Review/Released/Obsolete rows; click opens the record, where Revise lives. */
 function LockCellRenderer(props: { data?: HydratedItem; onInspect: (id: string) => void }) {
   const state = props.data?.lifecycle_state
   if (!props.data || !isLocked(state)) return null
@@ -442,12 +442,15 @@ function RevisionCellRenderer(props: { value: string; data?: HydratedItem }) {
     return (
       <Tooltip>
         <TooltipTrigger asChild>
-          <Badge variant={state === 'Released' ? 'success' : 'secondary'} className="gap-1">
+          <Badge
+            variant={state === 'Released' ? 'success' : state === 'InReview' ? 'warning' : 'secondary'}
+            className="gap-1"
+          >
             <Lock className="h-3 w-3" />
             {props.value}
           </Badge>
         </TooltipTrigger>
-        <TooltipContent>{state}</TooltipContent>
+        <TooltipContent>{lifecycleLabel(state)}</TooltipContent>
       </Tooltip>
     )
   }

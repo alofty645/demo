@@ -70,6 +70,11 @@ async fn test_reject_returns_to_draft_with_comment(pool: PgPool) {
     .await;
     assert_eq!(status, StatusCode::OK);
 
+    let audit = get(&app, &format!("/api/items/{}/audit", bolt["id"].as_str().unwrap())).await;
+    let reject = audit.as_array().unwrap().iter().find(|e| e["action"] == "REJECT").unwrap();
+    assert_eq!(reject["comment"], "Torque spec missing");
+    assert_eq!(reject["changed_by_id"], PRIYA);
+
     let activity = get(&app, "/api/activity?action=REJECT").await;
     let entry = &activity["entries"][0];
     assert_eq!(entry["comment"], "Torque spec missing");

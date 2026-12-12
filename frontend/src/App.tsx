@@ -3,6 +3,8 @@ import { TooltipProvider } from '@/components/ui/tooltip'
 import { Toaster } from '@/components/ui/sonner'
 import { Layout } from '@/components/layout/Layout'
 import { TableView } from '@/routes/TableView'
+import { ActivityView } from '@/routes/ActivityView'
+import { ApprovalsView } from '@/routes/ApprovalsView'
 
 function App() {
   return (
@@ -11,6 +13,8 @@ function App() {
         <Routes>
           <Route path="/" element={<Navigate to="/t/design-zones" replace />} />
           <Route path="/t/:slug" element={<TableView />} />
+          <Route path="/activity" element={<ActivityView />} />
+          <Route path="/approvals" element={<ApprovalsView />} />
         </Routes>
       </Layout>
       <Toaster />

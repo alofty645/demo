@@ -60,7 +60,7 @@ export interface HydratedLink {
   pinned_target_revision: string | null
 }
 
-export type LifecycleState = 'Draft' | 'Released' | 'Obsolete'
+export type LifecycleState = 'Draft' | 'InReview' | 'Released' | 'Obsolete'
 
 export interface HydratedItem {
   id: string
@@ -126,8 +126,11 @@ export interface AuditLog {
   old_value: unknown
   new_value: unknown
   changed_by: string
+  changed_by_id?: string | null
   changed_at: string
   revision: string
+  /** Submit note or reject reason */
+  comment?: string | null
 }
 
 export interface SearchResult {
@@ -188,4 +191,50 @@ export interface EditConflictDetails {
   current: HydratedItem
   changed_by: string
   changed_at: string
+}
+
+// Activity log and approvals
+
+export interface ActivityEntry {
+  id: string
+  changed_at: string
+  user_name: string
+  user_id: string | null
+  action: string
+  item_id: string
+  item_code: string
+  revision: string
+  type_slug: string
+  type_name: string
+  field_key: string | null
+  old_value: unknown
+  new_value: unknown
+  comment: string | null
+}
+
+export interface ActivityPage {
+  entries: ActivityEntry[]
+  next_cursor: string | null
+}
+
+export interface ActivityFilters {
+  type?: string
+  item_code?: string
+  user_id?: string
+  /** Action codes, sent comma-separated */
+  action?: string[]
+  /** ISO timestamps; `to` is exclusive */
+  from?: string
+  to?: string
+  q?: string
+}
+
+export interface PendingApproval {
+  item: HydratedItem
+  type_slug: string
+  type_name: string
+  submitted_by: string
+  submitted_by_id: string | null
+  submitted_at: string
+  note: string | null
 }

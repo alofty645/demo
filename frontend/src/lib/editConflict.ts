@@ -19,7 +19,7 @@ export function relativeTime(iso: string, now: Date = new Date()): string {
 
 /**
  * Show the right message when a save is refused because the record changed
- * (409 EDIT_CONFLICT) or became locked in the meantime (409 CONFLICT).
+ * (409 EDIT_CONFLICT) or became locked in the meantime (409 RECORD_LOCKED).
  * Returns false for any other error so the caller can show its own message.
  */
 export function notifySaveRefused(error: unknown, onReload: () => void): boolean {
@@ -31,7 +31,7 @@ export function notifySaveRefused(error: unknown, onReload: () => void): boolean
     )
     return true
   }
-  if (error instanceof ApiRequestError && error.status === 409) {
+  if (error instanceof ApiRequestError && error.code === 'RECORD_LOCKED') {
     toast.error('This record is locked', {
       description: error.message,
       action: { label: 'Reload', onClick: onReload },
