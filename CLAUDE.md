@@ -12,7 +12,8 @@ A graph-native, low-code Product Lifecycle Management platform for engineers to 
 │   ├── Cargo.lock
 │   ├── Dockerfile
 │   ├── migrations/
-│   │   └── 0001_initial_schema.sql
+│   │   ├── 0001_initial_schema.sql
+│   │   └── 0002_lifecycle_and_lookups.sql
 │   ├── src/
 │   │   ├── main.rs           # Thin entrypoint
 │   │   ├── lib.rs            # Router builder, app state
@@ -20,6 +21,7 @@ A graph-native, low-code Product Lifecycle Management platform for engineers to 
 │   │   ├── models.rs         # Domain models with FromRow
 │   │   ├── schema_validator.rs # Property validation
 │   │   ├── graph_engine.rs   # Links, lookups, suspect propagation
+│   │   ├── audit.rs          # audit_logs / outbox_events row helpers
 │   │   ├── routes/
 │   │   │   ├── mod.rs
 │   │   │   ├── health.rs
@@ -170,3 +172,4 @@ Status codes: 400 (malformed), 404 (not found), 409 (conflict), 422 (validation)
 | 2026-12-12 | Revisions are plain letters (A, B, …, Z, AA) | Matches integrity tests and common PLM convention |
 | 2026-12-12 | Release pins every outbound link to the target's current revision and obsoletes the previous Released revision; revise moves unpinned inbound links to the new Draft and marks them suspect | Pinned links keep released configurations stable while drafts track latest |
 | 2026-12-12 | Lookup fields reject table-level dependency cycles (petgraph) | Guarantees lookup resolution terminates |
+| 2026-12-12 | Link, pinning, suspect and lookup logic lives in `graph_engine.rs`; route handlers own validation, lifecycle checks and the transaction | Keeps graph rules in one place; engine functions take the caller's transaction so invariant 3 holds |

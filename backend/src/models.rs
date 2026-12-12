@@ -88,6 +88,11 @@ pub struct Item {
     pub classification: Option<String>,
 }
 
+/// Column list matching `Item`'s `FromRow` field set.
+pub const ITEM_COLUMNS: &str = "id, item_type_id, item_code, revision, is_latest, \
+     external_id, external_url, properties, search_text, \
+     created_by, created_at, updated_at, lifecycle_state, classification";
+
 pub const LIFECYCLE_DRAFT: &str = "Draft";
 pub const LIFECYCLE_RELEASED: &str = "Released";
 pub const LIFECYCLE_OBSOLETE: &str = "Obsolete";
