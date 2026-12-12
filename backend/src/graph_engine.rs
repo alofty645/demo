@@ -9,6 +9,7 @@ use chrono::{DateTime, Utc};
 use sqlx::{PgConnection, PgPool};
 use uuid::Uuid;
 
+use crate::actor::Actor;
 use crate::audit::{insert_audit, insert_outbox};
 use crate::error::{AppError, AppResult};
 use crate::models::{FieldDefinition, Item, ItemLink, ITEM_COLUMNS};
@@ -101,8 +102,10 @@ pub async fn create_link(
 /// Point `source_id`'s `field_key` link at `new_target` (or remove it when
 /// `None`), writing ADD_LINK / UPDATE_FIELD / REMOVE_LINK audit rows.
 /// Returns whether anything changed.
+#[allow(clippy::too_many_arguments)]
 pub async fn set_link(
     conn: &mut PgConnection,
+    actor: &Actor,
     pool: &PgPool,
     source_id: Uuid,
     field_key: &str,
@@ -134,6 +137,7 @@ pub async fn set_link(
         (Some(old), None) => {
             insert_audit(
                 conn,
+                actor,
                 source_id,
                 "REMOVE_LINK",
                 Some(field_key),
@@ -152,6 +156,7 @@ pub async fn set_link(
             };
             insert_audit(
                 conn,
+                actor,
                 source_id,
                 action,
                 Some(field_key),
@@ -232,6 +237,7 @@ pub async fn pin_outbound_links(
 /// `new_id`) so the engineer reviews it before release.
 pub async fn copy_links_to_revision(
     conn: &mut PgConnection,
+    actor: &Actor,
     old_id: Uuid,
     new_id: Uuid,
     now: DateTime<Utc>,
@@ -273,6 +279,7 @@ pub async fn copy_links_to_revision(
         if is_suspect && !link.is_suspect {
             insert_audit(
                 &mut *conn,
+                actor,
                 new_id,
                 "MARK_SUSPECT",
                 Some(&link.source_field_key),
@@ -293,6 +300,7 @@ pub async fn copy_links_to_revision(
 /// outbox event per link. Returns how many links were flagged.
 pub async fn propagate_suspects(
     conn: &mut PgConnection,
+    actor: &Actor,
     old_target_id: Uuid,
     new_target_id: Uuid,
     now: DateTime<Utc>,
@@ -310,6 +318,7 @@ pub async fn propagate_suspects(
     for (link_id, source_id, field_key) in &moved {
         insert_audit(
             &mut *conn,
+            actor,
             *source_id,
             "MARK_SUSPECT",
             Some(field_key),
@@ -335,6 +344,7 @@ pub async fn propagate_suspects(
 /// source item. 404 if the link does not exist.
 pub async fn clear_suspect(
     conn: &mut PgConnection,
+    actor: &Actor,
     link_id: Uuid,
     now: DateTime<Utc>,
 ) -> AppResult<()> {
@@ -354,6 +364,7 @@ pub async fn clear_suspect(
 
     insert_audit(
         conn,
+        actor,
         link.source_item_id,
         "CLEAR_SUSPECT",
         Some(&link.source_field_key),

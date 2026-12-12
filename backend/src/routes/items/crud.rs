@@ -5,6 +5,7 @@ use axum::{
 use sqlx::PgPool;
 use uuid::Uuid;
 
+use crate::actor::Actor;
 use crate::audit::{insert_audit, insert_outbox};
 use crate::error::{AppError, AppResult};
 use crate::graph_engine;
@@ -96,6 +97,7 @@ pub async fn get_item(
 pub async fn create_item(
     State(pool): State<PgPool>,
     Path(slug): Path<String>,
+    actor: Actor,
     Json(input): Json<CreateItem>,
 ) -> AppResult<Json<HydratedItem>> {
     let item_type = get_item_type_by_slug(&pool, &slug).await?;
@@ -124,29 +126,31 @@ pub async fn create_item(
 
     sqlx::query(
         r#"INSERT INTO items (id, item_type_id, item_code, revision, is_latest,
-                              properties, search_text, created_by, created_at, updated_at)
-           VALUES ($1, $2, $3, 'A', true, $4, $5, 'engineer', $6, $6)"#,
+                              properties, search_text, created_by, created_by_id,
+                              created_at, updated_at)
+           VALUES ($1, $2, $3, 'A', true, $4, $5, $6, $7, $8, $8)"#,
     )
     .bind(id)
     .bind(item_type.id)
     .bind(&item_code)
     .bind(&properties)
     .bind(&search_text)
+    .bind(&actor.name)
+    .bind(actor.id)
     .bind(now)
     .execute(&mut *tx)
     .await?;
 
-    // Create audit log for creation
-    let audit_id = Uuid::now_v7();
-    sqlx::query(
-        r#"INSERT INTO audit_logs (id, item_id, action, new_value, changed_by, changed_at)
-           VALUES ($1, $2, 'CREATE', $3, 'engineer', $4)"#,
+    insert_audit(
+        &mut tx,
+        &actor,
+        id,
+        "CREATE",
+        None,
+        None,
+        Some(properties.clone()),
+        now,
     )
-    .bind(audit_id)
-    .bind(id)
-    .bind(&properties)
-    .bind(now)
-    .execute(&mut *tx)
     .await?;
 
     // Process links
@@ -158,18 +162,16 @@ pub async fn create_item(
                 graph_engine::create_link(&mut tx, &pool, id, field_key, target_id, &fields)
                     .await?;
 
-                // Audit log for link
-                let audit_id = Uuid::now_v7();
-                sqlx::query(
-                    r#"INSERT INTO audit_logs (id, item_id, action, field_key, new_value, changed_by, changed_at)
-                       VALUES ($1, $2, 'ADD_LINK', $3, $4, 'engineer', $5)"#,
+                insert_audit(
+                    &mut tx,
+                    &actor,
+                    id,
+                    "ADD_LINK",
+                    Some(field_key),
+                    None,
+                    Some(serde_json::json!(target_id_str)),
+                    now,
                 )
-                .bind(audit_id)
-                .bind(id)
-                .bind(field_key)
-                .bind(serde_json::json!(target_id_str))
-                .bind(now)
-                .execute(&mut *tx)
                 .await?;
             }
         }
@@ -208,6 +210,7 @@ pub async fn create_item(
 pub async fn update_item(
     State(pool): State<PgPool>,
     Path(id): Path<Uuid>,
+    actor: Actor,
     Json(input): Json<UpdateItem>,
 ) -> AppResult<Json<HydratedItem>> {
     let mut tx = pool.begin().await?;
@@ -249,6 +252,7 @@ pub async fn update_item(
             }
             insert_audit(
                 &mut tx,
+                &actor,
                 id,
                 "UPDATE_FIELD",
                 Some(key),
@@ -268,6 +272,7 @@ pub async fn update_item(
             changed = true;
             insert_audit(
                 &mut tx,
+                &actor,
                 id,
                 "UPDATE_FIELD",
                 Some("classification"),
@@ -284,8 +289,10 @@ pub async fn update_item(
     if let Some(links_map) = input.links.as_ref().and_then(|l| l.as_object()) {
         for (field_key, target_val) in links_map {
             let new_target = graph_engine::parse_link_value(field_key, target_val)?;
-            if graph_engine::set_link(&mut tx, &pool, id, field_key, new_target, &fields, now)
-                .await?
+            if graph_engine::set_link(
+                &mut tx, &actor, &pool, id, field_key, new_target, &fields, now,
+            )
+            .await?
             {
                 changed = true;
             }

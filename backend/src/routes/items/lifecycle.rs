@@ -6,6 +6,7 @@ use axum::{
 use sqlx::PgPool;
 use uuid::Uuid;
 
+use crate::actor::Actor;
 use crate::audit::{insert_audit, insert_outbox};
 use crate::error::{AppError, AppResult};
 use crate::graph_engine;
@@ -18,6 +19,7 @@ use super::hydrate::{build_search_text, fetch_hydrated, load_item_for_update};
 pub async fn release_item(
     State(pool): State<PgPool>,
     Path(id): Path<Uuid>,
+    actor: Actor,
 ) -> AppResult<Json<HydratedItem>> {
     let mut tx = pool.begin().await?;
     let item = load_item_for_update(&mut tx, id).await?;
@@ -63,6 +65,7 @@ pub async fn release_item(
     for (old_id, old_rev) in &superseded {
         insert_audit(
             &mut tx,
+            &actor,
             *old_id,
             "OBSOLETE",
             Some("lifecycle_state"),
@@ -89,6 +92,7 @@ pub async fn release_item(
 
     insert_audit(
         &mut tx,
+        &actor,
         id,
         "RELEASE",
         Some("lifecycle_state"),
@@ -117,6 +121,7 @@ pub async fn release_item(
 pub async fn revise_item(
     State(pool): State<PgPool>,
     Path(id): Path<Uuid>,
+    actor: Actor,
 ) -> AppResult<Json<HydratedItem>> {
     let mut tx = pool.begin().await?;
     let item = load_item_for_update(&mut tx, id).await?;
@@ -148,8 +153,9 @@ pub async fn revise_item(
     sqlx::query(
         r#"INSERT INTO items (id, item_type_id, item_code, revision, is_latest, lifecycle_state,
                               classification, external_id, external_url,
-                              properties, search_text, created_by, created_at, updated_at)
-           VALUES ($1, $2, $3, $4, true, 'Draft', $5, $6, $7, $8, $9, 'engineer', $10, $10)"#,
+                              properties, search_text, created_by, created_by_id,
+                              created_at, updated_at)
+           VALUES ($1, $2, $3, $4, true, 'Draft', $5, $6, $7, $8, $9, $10, $11, $12, $12)"#,
     )
     .bind(new_id)
     .bind(item.item_type_id)
@@ -160,12 +166,15 @@ pub async fn revise_item(
     .bind(&item.external_url)
     .bind(&item.properties)
     .bind(&search_text)
+    .bind(&actor.name)
+    .bind(actor.id)
     .bind(now)
     .execute(&mut *tx)
     .await?;
 
     insert_audit(
         &mut tx,
+        &actor,
         new_id,
         "REVISE",
         Some("revision"),
@@ -177,10 +186,11 @@ pub async fn revise_item(
 
     // Copy outbound links onto the new Draft, unpinned and pointing at each
     // target's latest revision (suspect if the target moved past the pin).
-    graph_engine::copy_links_to_revision(&mut tx, id, new_id, now).await?;
+    graph_engine::copy_links_to_revision(&mut tx, &actor, id, new_id, now).await?;
 
     // Unpinned inbound links follow the new revision and become suspect
-    let suspect_link_count = graph_engine::propagate_suspects(&mut tx, id, new_id, now).await?;
+    let suspect_link_count =
+        graph_engine::propagate_suspects(&mut tx, &actor, id, new_id, now).await?;
 
     insert_outbox(
         &mut tx,
@@ -204,9 +214,10 @@ pub async fn revise_item(
 pub async fn clear_suspect(
     State(pool): State<PgPool>,
     Path(link_id): Path<Uuid>,
+    actor: Actor,
 ) -> AppResult<StatusCode> {
     let mut tx = pool.begin().await?;
-    graph_engine::clear_suspect(&mut tx, link_id, chrono::Utc::now()).await?;
+    graph_engine::clear_suspect(&mut tx, &actor, link_id, chrono::Utc::now()).await?;
     tx.commit().await?;
 
     Ok(StatusCode::NO_CONTENT)

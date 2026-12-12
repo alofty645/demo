@@ -5,6 +5,7 @@ use axum::{
 use sqlx::PgPool;
 use uuid::Uuid;
 
+use crate::actor::Actor;
 use crate::error::{AppError, AppResult};
 use crate::models::*;
 use crate::schema_validator;
@@ -83,6 +84,7 @@ pub async fn get_item_type(
 
 pub async fn create_item_type(
     State(pool): State<PgPool>,
+    _actor: Actor,
     Json(input): Json<CreateItemType>,
 ) -> AppResult<Json<ItemTypeWithFields>> {
     // Validate code_prefix format
@@ -213,6 +215,7 @@ pub async fn create_item_type(
 pub async fn create_field(
     State(pool): State<PgPool>,
     Path(slug): Path<String>,
+    _actor: Actor,
     Json(input): Json<CreateFieldDefinition>,
 ) -> AppResult<Json<FieldDefinition>> {
     let item_type = sqlx::query_as::<_, ItemType>(
@@ -357,6 +360,7 @@ async fn create_field_internal(
 pub async fn delete_field(
     State(pool): State<PgPool>,
     Path((slug, field_id)): Path<(String, Uuid)>,
+    _actor: Actor,
 ) -> AppResult<axum::http::StatusCode> {
     let item_type = sqlx::query_as::<_, ItemType>(
         r#"SELECT id, name, slug, code_prefix, description, icon, label_field_key,

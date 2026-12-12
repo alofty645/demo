@@ -5,10 +5,13 @@ use chrono::{DateTime, Utc};
 use sqlx::PgConnection;
 use uuid::Uuid;
 
+use crate::actor::Actor;
 use crate::error::AppResult;
 
+#[allow(clippy::too_many_arguments)]
 pub async fn insert_audit(
     conn: &mut PgConnection,
+    actor: &Actor,
     item_id: Uuid,
     action: &str,
     field_key: Option<&str>,
@@ -17,8 +20,9 @@ pub async fn insert_audit(
     now: DateTime<Utc>,
 ) -> AppResult<()> {
     sqlx::query(
-        r#"INSERT INTO audit_logs (id, item_id, action, field_key, old_value, new_value, changed_by, changed_at)
-           VALUES ($1, $2, $3, $4, $5, $6, 'engineer', $7)"#,
+        r#"INSERT INTO audit_logs (id, item_id, action, field_key, old_value, new_value,
+                                   changed_by, changed_by_id, changed_at)
+           VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)"#,
     )
     .bind(Uuid::now_v7())
     .bind(item_id)
@@ -26,6 +30,8 @@ pub async fn insert_audit(
     .bind(field_key)
     .bind(old_value)
     .bind(new_value)
+    .bind(&actor.name)
+    .bind(actor.id)
     .bind(now)
     .execute(conn)
     .await?;
