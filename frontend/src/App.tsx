@@ -13,6 +13,7 @@ import { BaselineView } from '@/routes/BaselineView'
 import { GraphView } from '@/routes/GraphView'
 import { SharedDashboardsView } from '@/routes/SharedDashboardsView'
 import { SharedDashboardView } from '@/routes/SharedDashboardView'
+import { SharedReportView } from '@/routes/SharedReportView'
 
 function App() {
   return (
@@ -31,6 +32,7 @@ function App() {
           <Route path="/graph" element={<GraphView />} />
           <Route path="/dashboards" element={<SharedDashboardsView />} />
           <Route path="/dashboards/:id" element={<SharedDashboardView />} />
+          <Route path="/dashboards/:id/reports/:snapshotId" element={<SharedReportView />} />
         </Routes>
       </Layout>
       <Toaster />

@@ -38,7 +38,8 @@ A graph-native, low-code Product Lifecycle Management platform for engineers to 
 │   │   ├── 0014_date_columns_and_charts.sql
 │   │   ├── 0015_calculated_columns.sql
 │   │   ├── 0016_shared_dashboards.sql
-│   │   └── 0017_format_rules.sql
+│   │   ├── 0017_format_rules.sql
+│   │   └── 0018_scheduled_reports.sql
 │   ├── src/
 │   │   ├── main.rs           # Thin entrypoint
 │   │   ├── lib.rs            # Router builder, app state
@@ -65,7 +66,7 @@ A graph-native, low-code Product Lifecycle Management platform for engineers to 
 │   │   │   ├── baselines.rs  # save, view, compare with today
 │   │   │   ├── imports.rs    # preview and import
 │   │   │   ├── quality.rs    # data quality dashboard
-│   │   │   ├── dashboards/   # per-table charts (mod.rs), shared dashboards (shared.rs), chart engine (engine.rs)
+│   │   │   ├── dashboards/   # per-table charts (mod.rs), shared dashboards (shared.rs), scheduled reports (reports.rs), chart engine (engine.rs)
 │   │   │   ├── graph.rs      # relationship map (records + links across tables)
 │   │   │   ├── approval_flows.rs # per-table approval flow builder
 │   │   │   ├── notifications.rs  # the acting user's notifications
@@ -257,10 +258,19 @@ docker run --rm -v "$PWD/frontend:/app" -w /app node:22-alpine sh -c "npm ci && 
 ### Shared dashboards (charts from several tables; `/dashboards` in the app)
 - `GET /api/dashboards` → `[{ id, name, description, chart_count, tables: [{ slug, name, icon }], created_by, created_at, updated_at }]` by name
 - `POST /api/dashboards` `{ name, description? }`; `PATCH /api/dashboards/{id}` `{ name?, description? (null clears) }`; `DELETE /api/dashboards/{id}` (its charts go too); 422 empty/long name, 409 a name another dashboard uses (case-insensitive)
-- `GET /api/dashboards/{id}?tz=` → summary + `charts: [{ ...chart, type_slug, type_name, type_icon, data }]`; each chart is worked out exactly as on its table's tab (no dashboard-wide filters)
+- `GET /api/dashboards/{id}?tz=&filters=` → summary + `filters` + `charts: [{ ...chart, type_slug, type_name, type_icon, filters, skipped_filters, data }]`; each chart is worked out exactly as on its table's tab
+- Dashboard filters (same shape as table filters, kept in the page URL) apply to each chart whose table has the column (own column, `lifecycle_state`, or a link path); other charts list the column in `skipped_filters`; 422 if no chart's table can apply a filter
+- `GET /api/dashboards/{id}/values?column=` → values merged by key across the dashboard's tables that have the column
 - `POST /api/dashboards/{id}/charts` `{ table: <slug>, title, kind, config }` (422 unknown table or column); `PATCH|DELETE .../charts/{chart_id}` (the table stays); `PUT /api/dashboards/{id}/order` `{ chart_ids }`; max 24 charts
 - Shared charts are `dashboard_charts` rows with `dashboard_id` set; a table's own tab shows only rows with `dashboard_id` NULL. Drill-down, values and record lookups use the chart's table endpoints
 - Export is in the browser: per chart PNG (the ECharts SVG drawn to a 2x canvas) and CSV (`lib/chartExport.ts`, UTF-8 BOM, formula-looking text prefixed with `'`); "Save as PDF" prints the shared dashboard (print styles in `index.css`, A4 landscape)
+
+### Scheduled reports (shared dashboards)
+- `GET|POST /api/dashboards/{id}/schedules` `{ name, frequency: daily|weekdays|weekly|monthly, time_of_day: "HH:MM", weekday? (1 = Mon, weekly), day_of_month? (1..28, monthly), timezone (IANA), filters?, recipients? (emails, max 20), enabled? }`; `PATCH|DELETE .../schedules/{sid}`; `POST .../schedules/{sid}/run` takes it now; 409 a name the dashboard already uses or more than 20; 422 details keyed by field
+- `next_run_at` is worked out in Postgres from the local time and zone (daylight saving safe); the scheduler (`reports::spawn_scheduler`, every minute) claims due schedules with `FOR UPDATE SKIP LOCKED`, missed runs collapse into one, a failure is kept in `last_error` and the schedule moves on
+- Each run keeps a snapshot (`report_snapshots.content` = the dashboard response with every chart's data); `GET|POST /api/dashboards/{id}/snapshots` (POST `{ filters?, timezone? }` keeps one by hand), `GET|DELETE /api/snapshots/{id}`; newest 60 per dashboard are kept; deleting a schedule keeps its snapshots, deleting the dashboard removes them
+- Delivery is `off`: no mail setup yet, so recipients are stored and the schedule's owner gets a `report_ready` notification (`snapshot_id`, `dashboard_id`); the app opens it at `/dashboards/{id}/reports/{snapshot_id}`
+- Outbox events `REPORT_SCHEDULE_CREATED|CHANGED|DELETED`, `REPORT_SNAPSHOT_TAKEN` (with recipients, for a future mailer), `REPORT_SNAPSHOT_DELETED`; no audit rows (they change no records)
 
 ### Date columns
 - `data_type: "date"`; stored as `"YYYY-MM-DD"`; the API and import accept ISO (time dropped), day-first `D/M/YYYY` / `D.M.YYYY`, `D Mon YYYY`, `D-Mon-YYYY`; import guesses `date` when every cell parses
@@ -387,4 +397,6 @@ Status codes: 400 (malformed), 401 (`UNAUTHORIZED`, entra mode), 403 (`FORBIDDEN
 | 2026-12-12 | Windchill sync is read-only (GET via WRS OData, basic auth service account), scheduled plus on demand, one run at a time via `windchill_sync_lease` | Windchill stays the master; no write access to request from IT |
 | 2026-12-12 | A Windchill revision or state change marks inbound links suspect through `graph_engine::mark_suspect_for_external_change`; other field changes only update the copy | Reuses the existing review/clear flow; name or owner edits don't need engineering review |
 | 2026-12-12 | Sync writes are attributed to a "Windchill sync" system actor (`changed_by_id` NULL) | Every change still has an audit row without inventing a user |
+| 2026-12-12 | Shared dashboard filters apply per chart by column key: a chart whose table has the column (or link path) is narrowed, others say "Not narrowed by …" | Like Tableau's related-field filters without cross-table joins; `lifecycle_state` and same-named columns narrow every table at once |
+| 2026-12-12 | Scheduled reports keep a JSON snapshot of the dashboard response in the app; email is a pluggable step left off until IT gives SMTP or Graph details | Reports up the chain without slide packs; a kept report never changes, so this week can be compared with last; no mail credentials to hold yet |
 | 2026-12-12 | Windchill is off unless `WINDCHILL_URL` is set; bad settings fail startup; the stand-in mock is a separate binary in the API image under a compose profile | Same pattern as `AUTH_MODE`; demos and CI exercise the real client code path |

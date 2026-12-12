@@ -20,6 +20,7 @@
 //!   `submitted`, `released`; one point per day from the first event to today.
 
 pub mod engine;
+pub mod reports;
 pub mod shared;
 
 use std::collections::{HashMap, HashSet};
@@ -508,15 +509,24 @@ pub async fn column_values(
     Path(slug): Path<String>,
     Query(query): Query<ValuesQuery>,
 ) -> AppResult<Json<Value>> {
-    let item_type = get_item_type_by_slug(&pool, &slug).await?;
-    let schema = Schema::load(&pool, item_type.id).await?;
+    Ok(Json(Value::Array(values_of(&pool, &slug, &query).await?)))
+}
+
+/// The values one table's column holds (see [`column_values`]).
+pub(crate) async fn values_of(
+    pool: &PgPool,
+    slug: &str,
+    query: &ValuesQuery,
+) -> AppResult<Vec<Value>> {
+    let item_type = get_item_type_by_slug(pool, slug).await?;
+    let schema = Schema::load(pool, item_type.id).await?;
     let step = query
         .step
         .as_deref()
         .map(|s| DateStep::parse(Some(s)).map_err(|m| AppError::field("step", m)))
         .transpose()?;
-    let records = engine::load_records(&pool, &item_type, schema.fields()).await?;
-    let mut columns = Columns::new(&pool, &schema, &records);
+    let records = engine::load_records(pool, &item_type, schema.fields()).await?;
+    let mut columns = Columns::new(pool, &schema, &records);
     let dim = columns
         .dimension(&query.column, step)
         .await?
@@ -531,14 +541,13 @@ pub async fn column_values(
     };
     let data =
         engine::grouped(&all, &dim, None, &metric).map_err(|m| AppError::field("step", m))?;
-    let values: Vec<Value> = data["buckets"]
+    Ok(data["buckets"]
         .as_array()
         .into_iter()
         .flatten()
         .filter(|b| b["count"].as_u64().unwrap_or(0) > 0)
         .map(|b| json!({ "key": b["key"], "label": b["label"], "count": b["count"] }))
-        .collect();
-    Ok(Json(Value::Array(values)))
+        .collect())
 }
 
 // ---------------------------------------------------------------- Writes

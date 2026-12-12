@@ -391,7 +391,7 @@ export interface ItemApproval {
 // Notifications
 
 export type NotificationKind =
-  'approval_waiting' | 'approval_progress' | 'approved' | 'rejected' | 'suspect'
+  'approval_waiting' | 'approval_progress' | 'approved' | 'rejected' | 'suspect' | 'report_ready'
 
 export interface AppNotification {
   id: string
@@ -401,6 +401,9 @@ export interface AppNotification {
   actor_name: string | null
   item_id: string | null
   type_slug: string | null
+  /** A kept report (`report_ready`) and its dashboard */
+  snapshot_id: string | null
+  dashboard_id: string | null
   created_at: string
   read_at: string | null
 }
@@ -947,8 +950,72 @@ export interface SharedChartWithData extends DashboardChartWithData {
   type_slug: string
   type_name: string
   type_icon: string
+  /** The dashboard filters this chart's table applies */
+  filters: ChartFilter[]
+  /** Columns of dashboard filters this chart's table doesn't have */
+  skipped_filters: string[]
 }
 
 export interface SharedDashboard extends SharedDashboardInfo {
+  /** The dashboard filters asked for */
+  filters: ChartFilter[]
   charts: SharedChartWithData[]
+}
+
+// Scheduled reports
+
+export type ReportFrequency = 'daily' | 'weekdays' | 'weekly' | 'monthly'
+
+export interface ReportSchedule {
+  id: string
+  dashboard_id: string
+  name: string
+  frequency: ReportFrequency
+  /** "HH:MM", local to `timezone` */
+  time_of_day: string
+  /** ISO weekday, 1 = Monday (weekly) */
+  weekday: number | null
+  /** 1..28 (monthly) */
+  day_of_month: number | null
+  timezone: string
+  filters: ChartFilter[]
+  recipients: string[]
+  enabled: boolean
+  next_run_at: string | null
+  last_run_at: string | null
+  last_error: string | null
+  created_by: string | null
+  created_at: string
+  updated_at: string
+}
+
+export interface ReportScheduleInput {
+  name?: string
+  frequency?: ReportFrequency
+  time_of_day?: string
+  weekday?: number | null
+  day_of_month?: number | null
+  timezone?: string
+  filters?: ChartFilter[]
+  recipients?: string[]
+  enabled?: boolean
+}
+
+export interface ReportSnapshotInfo {
+  id: string
+  dashboard_id: string
+  schedule_id: string | null
+  schedule_name: string | null
+  title: string
+  filters: ChartFilter[]
+  timezone: string
+  delivery: 'off' | 'sent' | 'failed'
+  delivery_note: string | null
+  /** Who kept it; null when the scheduler took it */
+  created_by: string | null
+  created_at: string
+}
+
+export interface ReportSnapshot extends ReportSnapshotInfo {
+  content: SharedDashboard
 }

@@ -1,5 +1,5 @@
-import { useMemo, useRef, useState } from 'react'
-import { Link, useNavigate, useSearchParams } from 'react-router-dom'
+import { useRef, useState } from 'react'
+import { Link, useNavigate } from 'react-router-dom'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { toast } from 'sonner'
 import {
@@ -40,6 +40,7 @@ import { type BucketClick } from './charts'
 import { ChartDialog } from './ChartDialog'
 import { CopyToDashboardDialog } from './SharedDashboardDialogs'
 import { FilterChips } from './Filters'
+import { useDashboardFilters } from '@/lib/dashboardFilters'
 import { ChartBody } from './ChartBody'
 import { useChartColumns } from '@/lib/chartColumns'
 import {
@@ -59,31 +60,6 @@ interface DrillStep {
   label: string
   kind: ChartKind
   config: GroupedChartConfig
-}
-
-/** Dashboard filters live in the URL (`?filters=`), so a filtered view can be shared as a link. */
-function useDashboardFilters() {
-  const [searchParams, setSearchParams] = useSearchParams()
-  const raw = searchParams.get('filters')
-  const filters = useMemo<ChartFilter[]>(() => {
-    try {
-      const parsed = raw ? JSON.parse(raw) : []
-      return Array.isArray(parsed) ? parsed : []
-    } catch {
-      return []
-    }
-  }, [raw])
-  const setFilters = (next: ChartFilter[]) =>
-    setSearchParams(
-      (prev) => {
-        const p = new URLSearchParams(prev)
-        if (next.length) p.set('filters', JSON.stringify(next))
-        else p.delete('filters')
-        return p
-      },
-      { replace: true }
-    )
-  return [filters, setFilters] as const
 }
 
 /** Starter charts for a table with none: progress, lifecycle, its first choice column, a date trend, a total. */
@@ -383,6 +359,8 @@ export function ChartCard({
   onFilter,
   tableName,
   onCopy,
+  note,
+  readOnly = false,
 }: {
   chart: DashboardChartWithData
   itemType: ItemTypeWithFields
@@ -398,6 +376,10 @@ export function ChartCard({
   tableName?: string
   /** Copy this chart to a shared dashboard */
   onCopy?: () => void
+  /** A small line under the title, e.g. which dashboard filters it skips */
+  note?: string
+  /** A kept report: no editing, moving or clicking through, only viewing and download */
+  readOnly?: boolean
 }) {
   const [asTable, setAsTable] = useState(false)
   const boxRef = useRef<HTMLDivElement>(null)
@@ -555,8 +537,8 @@ export function ChartCard({
       config={config}
       data={chartData}
       asTable={asTable}
-      onSelect={onSelect}
-      onPoint={(id) => navigate(`/t/${itemType.slug}?view=table&item=${id}`)}
+      onSelect={readOnly ? undefined : onSelect}
+      onPoint={readOnly ? undefined : (id) => navigate(`/t/${itemType.slug}?view=table&item=${id}`)}
     />
   )
 
@@ -583,6 +565,11 @@ export function ChartCard({
           {subtitle && (
             <div className="text-xs text-muted-foreground truncate" title={subtitle}>
               {subtitle}
+            </div>
+          )}
+          {note && (
+            <div className="text-[11px] text-muted-foreground/80 italic truncate" title={note}>
+              {note}
             </div>
           )}
         </div>
@@ -636,18 +623,22 @@ export function ChartCard({
               <LayoutDashboard className="h-3.5 w-3.5" />
             </IconButton>
           )}
-          <IconButton label="Move earlier" onClick={() => onMove(-1)} disabled={isFirst}>
-            <ArrowLeft className="h-3.5 w-3.5" />
-          </IconButton>
-          <IconButton label="Move later" onClick={() => onMove(1)} disabled={isLast}>
-            <ArrowRight className="h-3.5 w-3.5" />
-          </IconButton>
-          <IconButton label="Edit chart" onClick={onEdit}>
-            <Pencil className="h-3.5 w-3.5" />
-          </IconButton>
-          <IconButton label="Remove chart" onClick={onDelete}>
-            <Trash2 className="h-3.5 w-3.5" />
-          </IconButton>
+          {!readOnly && (
+            <>
+              <IconButton label="Move earlier" onClick={() => onMove(-1)} disabled={isFirst}>
+                <ArrowLeft className="h-3.5 w-3.5" />
+              </IconButton>
+              <IconButton label="Move later" onClick={() => onMove(1)} disabled={isLast}>
+                <ArrowRight className="h-3.5 w-3.5" />
+              </IconButton>
+              <IconButton label="Edit chart" onClick={onEdit}>
+                <Pencil className="h-3.5 w-3.5" />
+              </IconButton>
+              <IconButton label="Remove chart" onClick={onDelete}>
+                <Trash2 className="h-3.5 w-3.5" />
+              </IconButton>
+            </>
+          )}
         </div>
       </div>
 
