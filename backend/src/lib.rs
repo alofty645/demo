@@ -206,6 +206,11 @@ pub fn build_router_with(
         )
         .route("/api/items/{id}/graph", get(routes::items::get_item_graph))
         .route("/api/graph", get(routes::graph::get_graph))
+        .route("/api/impact", get(routes::impact::get_impact))
+        .route(
+            "/api/impact/change-notices",
+            get(routes::impact::list_change_notices),
+        )
         .route("/api/items/{id}/audit", get(routes::items::get_item_audit))
         .route(
             "/api/items/{id}/revisions",

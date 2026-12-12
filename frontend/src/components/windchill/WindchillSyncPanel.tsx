@@ -1,6 +1,7 @@
 import { useEffect, useRef } from 'react'
 import { useMutation, useQueryClient } from '@tanstack/react-query'
-import { AlertTriangle, RefreshCw } from 'lucide-react'
+import { useNavigate } from 'react-router-dom'
+import { AlertTriangle, Radar, RefreshCw } from 'lucide-react'
 import { toast } from 'sonner'
 import { ApiRequestError, startWindchillSync } from '@/api/client'
 import type { WindchillSyncRun } from '@/api/types'
@@ -119,6 +120,7 @@ export function WindchillSyncPanel() {
 }
 
 function RunDetails({ run }: { run: WindchillSyncRun }) {
+  const navigate = useNavigate()
   const changed = run.details.changed ?? []
   const missing = run.details.missing ?? []
   return (
@@ -163,7 +165,15 @@ function RunDetails({ run }: { run: WindchillSyncRun }) {
                       `${FIELD_LABEL[f.key] ?? f.key} ${String(f.from ?? '–')} → ${String(f.to ?? '–')}`
                   )
                   .join('; ')}
-              </span>
+              </span>{' '}
+              <button
+                className="inline-flex items-center gap-0.5 text-primary hover:underline"
+                onClick={() => navigate(`/impact?focus=${c.item_id}`)}
+                title="See every record that depends on this change"
+              >
+                <Radar className="h-3 w-3" />
+                Impact
+              </button>
             </li>
           ))}
         </ul>

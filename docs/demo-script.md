@@ -195,6 +195,15 @@ for the whole product."
   a PDF or photo onto **Files**; the upload shows in **Activity** as *Attached file*. Try renaming a text file to `.pdf`: it's
   refused, because the app checks what's inside. Released revisions keep their files fixed;
   **New revision** carries them over. Files are in the nightly backup with everything else.
+- **What does this change touch?** Sidebar **Impact**, pick change notice
+  **CN-24009** (VLV-4005 Check valve DN80): 8 records, one column per link away,
+  the valve's part, its assembly, 2 requirements and 4 tests, 3 of them Released.
+  Click a test to see why it's affected (the chain of links back to the valve);
+  **CSV** downloads the list. After Act 2, **Impact** next to BRK-1002 in the sync
+  details does the same for the part Windchill just revised, and every record's
+  panel has an **Impact** button beside **Map**.
+  **Say:** "Before anyone signs a change notice, they see every test and
+  requirement it reaches, not just the parts on it."
 - **Build a chart live:** **Add chart** on any Dashboard tab; the preview updates
   as you pick.
 
