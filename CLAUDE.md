@@ -36,7 +36,9 @@ A graph-native, low-code Product Lifecycle Management platform for engineers to 
 │   │   ├── 0012_multi_table_baselines.sql
 │   │   ├── 0013_windchill.sql
 │   │   ├── 0014_date_columns_and_charts.sql
-│   │   └── 0015_calculated_columns.sql
+│   │   ├── 0015_calculated_columns.sql
+│   │   ├── 0016_shared_dashboards.sql
+│   │   └── 0017_format_rules.sql
 │   ├── src/
 │   │   ├── main.rs           # Thin entrypoint
 │   │   ├── lib.rs            # Router builder, app state
@@ -63,12 +65,13 @@ A graph-native, low-code Product Lifecycle Management platform for engineers to 
 │   │   │   ├── baselines.rs  # save, view, compare with today
 │   │   │   ├── imports.rs    # preview and import
 │   │   │   ├── quality.rs    # data quality dashboard
-│   │   │   ├── dashboards/   # per-table dashboard charts (mod.rs) and the chart engine (engine.rs)
+│   │   │   ├── dashboards/   # per-table charts (mod.rs), shared dashboards (shared.rs), chart engine (engine.rs)
 │   │   │   ├── graph.rs      # relationship map (records + links across tables)
 │   │   │   ├── approval_flows.rs # per-table approval flow builder
 │   │   │   ├── notifications.rs  # the acting user's notifications
 │   │   │   ├── users.rs
 │   │   │   ├── views.rs      # each person's saved grid views per table
+│   │   │   ├── format_rules.rs # conditional formatting rules per table (shared)
 │   │   │   ├── windchill.rs  # status, search, resolve, sync, Windchill reference columns
 │   │   │   └── search.rs
 │   │   └── seed.rs           # Demo data seeder
@@ -90,8 +93,8 @@ A graph-native, low-code Product Lifecycle Management platform for engineers to 
         ├── components/
         │   ├── ui/           # shadcn/ui components
         │   ├── layout/       # Sidebar, header
-        │   ├── grid/         # AG Grid config, Excel-style selection/fill/undo, views, status bar
-        │   ├── dashboard/    # Table dashboard, chart builder (live preview), ECharts, drill-down
+        │   ├── grid/         # AG Grid config, Excel-style selection/fill/undo, views, status bar, formatting, group by, find/replace, .xlsx export
+        │   ├── dashboard/    # Table + shared dashboards, chart builder (live preview), ECharts, drill-down, export
         │   ├── approvals/    # Diff view, flow steps
         │   ├── windchill/    # WC mark, open-in-Windchill link, sync panel
         │   └── dialogs/      # AddColumn, NewTable, etc.
@@ -225,8 +228,16 @@ docker run --rm -v "$PWD/frontend:/app" -w /app node:22-alpine sh -c "npm ci && 
 ### Saved grid views (per person, per table)
 - `GET /api/item-types/{slug}/views` → the acting user's views by name: `[{ id, name, state, created_at, updated_at }]`
 - `POST /api/item-types/{slug}/views` `{ name, state }`; `PATCH .../views/{id}` `{ name?, state? }`; `DELETE .../views/{id}`
-- `state` is opaque to the server (JSON object, max 64 KB): the browser stores `{ version: 1, columns: <AG Grid column state>, filter: <filter model> }`
+- `state` is opaque to the server (JSON object, max 64 KB): the browser stores `{ version: 1, columns: <AG Grid column state>, filter: <filter model>, groupBy?: <column key> }`
 - 422 empty/long name or non-object state, 409 a name the person already uses on that table (case-insensitive) or more than 50 views, 404 for another person's view
+
+### Conditional formatting (shared per table)
+- `GET /api/item-types/{slug}/format-rules` → `{ rules, updated_at }`; `PUT` `{ rules }` replaces the list (max 30, first matching rule wins per cell/row)
+- Rule `{ field_key, operator: lt|lte|gt|gte|eq|ne|contains|blank|not_blank, value?, compare_to?, color: red|amber|green|blue|purple|grey, apply_to: cell|row }`; `compare_to` names another column of the same kind instead of `value`; ordered operators need number/unit_number/formula/lookup or date columns, `contains` text; 422 details keyed by rule index
+- Saving writes a `FORMAT_RULES_CHANGED` outbox event (no audit row: it changes how data looks, not the data)
+
+### Rollup columns
+- A `lookup` field may set `config.aggregate`: `sum|avg|min|max|count` over the linked records' column instead of joining the values; non-count needs a number/unit_number/formula/lookup target; returns a number, or `{ value, unit }` when every value shares a unit; `count` counts non-blank values
 
 ### Table dashboards (each table opens on its Dashboard tab; the grid is the Table tab, `?view=table`)
 - `GET /api/item-types/{slug}/dashboard?tz=<IANA>&filters=<JSON>` → `{ summary: { records, draft, in_review, released, clean_pct }, charts: [{ id, title, kind, config, position, data }] }`; `filters` (dashboard filters) narrow the summary and every chart; the browser keeps them in the page URL (`?filters=`)
@@ -242,6 +253,14 @@ docker run --rm -v "$PWD/frontend:/app" -w /app node:22-alpine sh -c "npm ci && 
 - A chart whose column was removed returns `data: { problem }` instead of failing
 - Chart columns may be link paths: `<link key>.<column key>` (up to 3 links, e.g. `approved_suppliers.country`) anywhere a column is named (group_by, split_by, value_field, x/y/color, filters); a record linked to several targets counts once per distinct value; lookups are read as their path
 - `POST /api/item-types/{slug}/dashboard/preview?tz=&filters=` `{ kind, config }` → `{ config, data }` for an unsaved chart (builder preview and drill-down); same validation as saving
+
+### Shared dashboards (charts from several tables; `/dashboards` in the app)
+- `GET /api/dashboards` → `[{ id, name, description, chart_count, tables: [{ slug, name, icon }], created_by, created_at, updated_at }]` by name
+- `POST /api/dashboards` `{ name, description? }`; `PATCH /api/dashboards/{id}` `{ name?, description? (null clears) }`; `DELETE /api/dashboards/{id}` (its charts go too); 422 empty/long name, 409 a name another dashboard uses (case-insensitive)
+- `GET /api/dashboards/{id}?tz=` → summary + `charts: [{ ...chart, type_slug, type_name, type_icon, data }]`; each chart is worked out exactly as on its table's tab (no dashboard-wide filters)
+- `POST /api/dashboards/{id}/charts` `{ table: <slug>, title, kind, config }` (422 unknown table or column); `PATCH|DELETE .../charts/{chart_id}` (the table stays); `PUT /api/dashboards/{id}/order` `{ chart_ids }`; max 24 charts
+- Shared charts are `dashboard_charts` rows with `dashboard_id` set; a table's own tab shows only rows with `dashboard_id` NULL. Drill-down, values and record lookups use the chart's table endpoints
+- Export is in the browser: per chart PNG (the ECharts SVG drawn to a 2x canvas) and CSV (`lib/chartExport.ts`, UTF-8 BOM, formula-looking text prefixed with `'`); "Save as PDF" prints the shared dashboard (print styles in `index.css`, A4 landscape)
 
 ### Date columns
 - `data_type: "date"`; stored as `"YYYY-MM-DD"`; the API and import accept ISO (time dropped), day-first `D/M/YYYY` / `D.M.YYYY`, `D Mon YYYY`, `D-Mon-YYYY`; import guesses `date` when every cell parses
@@ -340,6 +359,8 @@ Status codes: 400 (malformed), 401 (`UNAUTHORIZED`, entra mode), 403 (`FORBIDDEN
 | 2026-12-12 | Chart numbers come from `routes/dashboards/engine.rs` over current records in memory (columns loaded once per request), not SQL per chart or a separate analytics store | Same rules for every chart kind and filter; fine at POC scale (thousands of records); materialized views or DuckDB only if real data is slow |
 | 2026-12-12 | Charts follow links by column path (`link.col`, max 3 hops) and calculated columns are `formula` fields evaluated on read | Covers Tableau-style joins and calculated fields without a second data store or stored values that can go stale |
 | 2026-12-12 | Drill-down is client state over the preview endpoint (narrow to a bar, regroup by another column), not saved | Exploring shouldn't change the shared dashboard; saving a drilled view is a later step |
+| 2026-12-12 | Shared dashboards reuse `dashboard_charts` (new nullable `dashboard_id`); each chart keeps its own table | One chart engine and builder for both; a programme view mixes tables without cross-table joins in the engine |
+| 2026-12-12 | Export happens in the browser: PNG from the chart's SVG, CSV from the chart data, PDF via the print dialog | No server-side renderer or PDF library to run or audit; what you export is exactly what you see |
 | 2026-12-12 | Date columns are a field type storing ISO text in `properties`; input is read day-first for slash dates | Charts need real dates; day-first is a guess at the team's habit, ISO always works |
 | 2026-12-12 | Dashboard filters live in the page URL, not on the server | A filtered view can be shared as a link; nothing to store or audit |
 | 2026-12-12 | Demo seeder drives the API in-process (`seed.rs`), then spreads history over the past days | Seeded data passes every rule and carries real audit rows from all four users |
@@ -355,6 +376,10 @@ Status codes: 400 (malformed), 401 (`UNAUTHORIZED`, entra mode), 403 (`FORBIDDEN
 | 2026-12-12 | API checks tokens itself (jsonwebtoken + JWKS via reqwest, aws-lc-rs backend), requires the `scp` scope so ID tokens are refused, accepts v1 and v2 issuers/audiences | No auth proxy to run; works whichever token version IT leaves set |
 | 2026-12-12 | Excel-style grid (range selection, fill handle, undo/redo, Ctrl+arrows, status bar, copy) is built on AG Grid Community in `components/grid/`, not Enterprise | No licence needed for the POC; Enterprise's cell selection, fill handle, clipboard, undo and status bar would replace most of `useCellRange`/`useCellHistory` |
 | 2026-12-12 | Undo/redo replays the person's own grid edits through the normal PATCH/bulk endpoints, and refuses a step when a cell no longer holds the value it expects | Locks, column rules, edit conflicts and the audit trail apply to undo too; it never overwrites someone else's later change |
+| 2026-12-12 | Group by with subtotals, find and replace and .xlsx export are built on AG Grid Community in the browser: group rows are synthetic rows kept in place by `postSortRows`, find/replace writes through the same undoable bulk PATCH as paste | Enterprise row grouping and Excel export would need a licence; edits keep column rules, locks, conflicts, audit and undo |
+| 2026-12-12 | Excel export is a small hand-written XLSX writer (`lib/xlsx.ts`, stored zip) of what the grid shows, with rule colours, group rows, subtotals, units and frozen columns | No new dependency for CI's npm audit; the file matches what's on screen |
+| 2026-12-12 | Conditional formatting rules are one shared list per table (`format_rules`), not per person | The team agrees once what red means; saved views stay personal |
+| 2026-12-12 | Rollups are lookups with an `aggregate`, worked out on read like other lookups | One mechanism for "values from linked records"; can't go stale and reuses the cycle check |
 | 2026-12-12 | Saved views are personal settings (`saved_views`), with no audit or outbox rows; the last view used per table is remembered in the browser | They change how one person sees data, not the data; nothing for Windchill sync |
 | 2026-12-12 | Entra users matched by `oid`, created on first sign-in; role from app roles (`PLM.Engineer`/`PLM.Approver`) on every request | IT stays the source of truth for roles; no user admin screen needed |
 | 2026-12-12 | Multi-table baselines list their tables in `baseline_tables` and have no owning `item_type_id`; single-table baselines keep theirs | Existing per-table name uniqueness and API stay as they were; a product baseline reports records added to any of its tables |

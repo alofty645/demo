@@ -32,6 +32,8 @@ import type {
   ChartSelection,
   Dashboard,
   DashboardChart,
+  SharedDashboard,
+  SharedDashboardInfo,
   RevisionHistoryEntry,
   RevisionCompare,
   BaselineSummary,
@@ -716,4 +718,90 @@ export async function putFormatRules(slug: string, rules: FormatRule[]): Promise
     body: JSON.stringify({ rules }),
   })
   return handleResponse(response)
+}
+
+// Shared dashboards
+
+export async function listSharedDashboards(): Promise<SharedDashboardInfo[]> {
+  return handleResponse(await apiFetch(`${API_BASE}/dashboards`))
+}
+
+export async function createSharedDashboard(input: {
+  name: string
+  description?: string | null
+}): Promise<SharedDashboardInfo> {
+  return handleResponse(
+    await apiFetch(`${API_BASE}/dashboards`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(input),
+    })
+  )
+}
+
+export async function getSharedDashboard(id: string): Promise<SharedDashboard> {
+  const tz = Intl.DateTimeFormat().resolvedOptions().timeZone
+  return handleResponse(
+    await apiFetch(`${API_BASE}/dashboards/${id}?${new URLSearchParams({ tz })}`)
+  )
+}
+
+export async function updateSharedDashboard(
+  id: string,
+  input: { name?: string; description?: string | null }
+): Promise<SharedDashboardInfo> {
+  return handleResponse(
+    await apiFetch(`${API_BASE}/dashboards/${id}`, {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(input),
+    })
+  )
+}
+
+export async function deleteSharedDashboard(id: string): Promise<void> {
+  await handleResponse(await apiFetch(`${API_BASE}/dashboards/${id}`, { method: 'DELETE' }))
+}
+
+export async function addSharedChart(
+  id: string,
+  input: ChartInput & { table: string }
+): Promise<DashboardChart> {
+  return handleResponse(
+    await apiFetch(`${API_BASE}/dashboards/${id}/charts`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(input),
+    })
+  )
+}
+
+export async function updateSharedChart(
+  id: string,
+  chartId: string,
+  input: ChartInput
+): Promise<DashboardChart> {
+  return handleResponse(
+    await apiFetch(`${API_BASE}/dashboards/${id}/charts/${chartId}`, {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(input),
+    })
+  )
+}
+
+export async function deleteSharedChart(id: string, chartId: string): Promise<void> {
+  await handleResponse(
+    await apiFetch(`${API_BASE}/dashboards/${id}/charts/${chartId}`, { method: 'DELETE' })
+  )
+}
+
+export async function reorderSharedCharts(id: string, chartIds: string[]): Promise<void> {
+  await handleResponse(
+    await apiFetch(`${API_BASE}/dashboards/${id}/order`, {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ chart_ids: chartIds }),
+    })
+  )
 }

@@ -892,6 +892,60 @@ async fn seed(api: &Api, windchill: bool) -> AppResult<()> {
             .await?;
         }
     }
+
+    // One shared dashboard across the tables: the programme view a manager opens
+    let shared = api
+        .post(
+            "/api/dashboards",
+            SAM,
+            json!({ "name": "HX-200 programme overview",
+                    "description": "Parts, tests and requirements for the pump skid on one page" }),
+        )
+        .await?;
+    let shared_charts: [(&str, &str, &str, Value); 6] = [
+        ("parts", "Parts", "kpi", json!({ "measure": "count" })),
+        (
+            "tests",
+            "Test hours booked",
+            "kpi",
+            json!({ "measure": "sum", "value_field": "hours" }),
+        ),
+        (
+            "parts",
+            "Parts by lifecycle state",
+            "pie",
+            json!({ "group_by": "lifecycle_state" }),
+        ),
+        (
+            "tests",
+            "Test results",
+            "pie",
+            json!({ "group_by": "result" }),
+        ),
+        (
+            "tests",
+            "Test results by assembly",
+            "bar",
+            json!({ "group_by": "requirements.assembly", "split_by": "result" }),
+        ),
+        (
+            "requirements",
+            "Requirements released over time",
+            "line",
+            progress.clone(),
+        ),
+    ];
+    for (table, title, kind, config) in shared_charts {
+        api.post(
+            &format!(
+                "/api/dashboards/{}/charts",
+                shared["id"].as_str().unwrap_or_default()
+            ),
+            SAM,
+            json!({ "table": table, "title": title, "kind": kind, "config": config }),
+        )
+        .await?;
+    }
     Ok(())
 }
 

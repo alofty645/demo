@@ -72,6 +72,27 @@ good that data is. This page can."
      table opens on the default layout. Switch back to Sam: *Heavy parts* is
      still his. **Say:** "Everyone keeps their own views of the same data,
      instead of their own copy of the spreadsheet."
+4c. **Excel's power tools, on linked data (2 min).** Still on the **Parts** table.
+   - **Formatting → Add rule**: *Weight kg* · *is more than* · `20` · red · cell.
+     Add a second rule: *Material* · *is* · *Aluminium 6082* · blue · whole row.
+     **Save rules**. Heavy parts turn red and aluminium rows blue, for everyone
+     who opens Parts. **Say:** "Conditional formatting, but agreed once for the
+     whole team."
+   - **Group by → Material**. Each material gets a header row with its count and
+     the total weight. Click a header to collapse it; sorting stays inside groups.
+   - **Find** (Ctrl/Cmd+F): find `bracket`, replace with `brkt`. The summary says
+     how many matches sit in locked (Released) records; **Replace all** changes
+     only the Drafts, through the same column rules as typing. Press Ctrl/Cmd+Z
+     to put them all back.
+   - **Export → Excel (.xlsx)** and open the file: the colours, group rows and
+     subtotals, frozen ID column and filters come across. **Say:** "When someone
+     still needs a spreadsheet, they get a good one, made from the live data."
+   - Open **Assemblies → Add Column → From linked records**: link *Parts*,
+     summary *Sum*, column *Weight kg*. Each assembly now shows its total weight
+     from its linked parts, and it updates when a part changes.
+   - Afterwards set **Group by** back to *None* and delete the two rules
+     (**Formatting**, bin icon, **Save rules**) so the rest of the demo looks as
+     planned.
 5. **Import the old spreadsheet.** Open **Parts** (it opens on its **Dashboard**),
    click the **Table** tab, then **Import**, and choose
    `messy-parts-list.xlsx`.

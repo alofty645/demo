@@ -20,6 +20,7 @@
 //!   `submitted`, `released`; one point per day from the first event to today.
 
 pub mod engine;
+pub mod shared;
 
 use std::collections::{HashMap, HashSet};
 
@@ -143,7 +144,7 @@ pub async fn get_dashboard(
         (!filters.is_empty()).then(|| shown.iter().map(|r| r.code.clone()).collect());
 
     let charts = sqlx::query_as::<_, DashboardChart>(&format!(
-        "SELECT {} FROM dashboard_charts WHERE item_type_id = $1 ORDER BY position, created_at",
+        "SELECT {} FROM dashboard_charts WHERE item_type_id = $1 AND dashboard_id IS NULL ORDER BY position, created_at",
         CHART_COLUMNS
     ))
     .bind(item_type.id)
@@ -737,7 +738,7 @@ async fn fetch_chart(
     chart_id: Uuid,
 ) -> AppResult<DashboardChart> {
     sqlx::query_as::<_, DashboardChart>(&format!(
-        "SELECT {} FROM dashboard_charts WHERE id = $1 AND item_type_id = $2 FOR UPDATE",
+        "SELECT {} FROM dashboard_charts WHERE id = $1 AND item_type_id = $2 AND dashboard_id IS NULL FOR UPDATE",
         CHART_COLUMNS
     ))
     .bind(chart_id)
@@ -765,7 +766,7 @@ pub async fn create_chart(
         .execute(&mut *tx)
         .await?;
     let (count, next): (i64, i32) = sqlx::query_as(
-        "SELECT count(*), COALESCE(max(position) + 1, 0) FROM dashboard_charts WHERE item_type_id = $1",
+        "SELECT count(*), COALESCE(max(position) + 1, 0) FROM dashboard_charts WHERE item_type_id = $1 AND dashboard_id IS NULL",
     )
     .bind(item_type.id)
     .fetch_one(&mut *tx)
@@ -879,7 +880,7 @@ pub async fn reorder_charts(
     let item_type = get_item_type_by_slug(&pool, &slug).await?;
     let mut tx = pool.begin().await?;
     let existing: Vec<Uuid> =
-        sqlx::query_scalar("SELECT id FROM dashboard_charts WHERE item_type_id = $1 FOR UPDATE")
+        sqlx::query_scalar("SELECT id FROM dashboard_charts WHERE item_type_id = $1 AND dashboard_id IS NULL FOR UPDATE")
             .bind(item_type.id)
             .fetch_all(&mut *tx)
             .await?;
