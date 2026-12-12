@@ -3,12 +3,14 @@ pub mod audit;
 pub mod data_quality;
 pub mod error;
 pub mod graph_engine;
+pub mod import;
 pub mod models;
 pub mod routes;
 pub mod schema_validator;
 pub mod seed;
 
 use axum::{
+    extract::DefaultBodyLimit,
     routing::{delete, get, patch, post},
     Router,
 };
@@ -17,6 +19,9 @@ use tower_http::{
     cors::{Any, CorsLayer},
     trace::TraceLayer,
 };
+
+/// Largest spreadsheet upload accepted by the import routes.
+pub const IMPORT_FILE_LIMIT: usize = 10 * 1024 * 1024;
 
 pub fn build_router(pool: PgPool) -> Router {
     let cors = CorsLayer::new()
@@ -75,6 +80,11 @@ pub fn build_router(pool: PgPool) -> Router {
         .route("/api/activity", get(routes::activity::list_activity))
         .route("/api/items/{id}/graph", get(routes::items::get_item_graph))
         .route("/api/items/{id}/audit", get(routes::items::get_item_audit))
+        // Spreadsheet import
+        .route(
+            "/api/imports/preview",
+            post(routes::imports::preview).layer(DefaultBodyLimit::max(IMPORT_FILE_LIMIT)),
+        )
         // Links
         .route(
             "/api/links/{id}/clear-suspect",

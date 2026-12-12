@@ -11,7 +11,7 @@ name = "plm-api"
 path = "src/main.rs"
 
 [dependencies]
-axum = "0.8"
+axum = { version = "0.8", features = ["multipart"] }
 tokio = { version = "1", features = ["full"] }
 sqlx = { version = "0.8", features = ["postgres", "runtime-tokio", "uuid", "chrono", "json", "macros", "migrate"] }
 serde = { version = "1", features = ["derive"] }
@@ -26,6 +26,9 @@ anyhow = "1"
 tower-http = { version = "0.6", features = ["cors", "trace"] }
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+calamine = { version = "0.40.0", features = ["dates"] }
+csv = "1.4.0"
+encoding_rs = "0.8.44"
 
 [dev-dependencies]
 tower = { version = "0.5", features = ["util"] }

@@ -29,3 +29,4 @@ debug/
 
 # Claude Code
 .claude/
+.superpowers/
