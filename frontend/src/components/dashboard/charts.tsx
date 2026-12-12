@@ -1,198 +1,246 @@
-import { useLayoutEffect, useRef, useState, type ReactNode } from 'react'
-import type { ChartBucket, GroupedChartData, ProgressChartData } from '@/api/types'
+import { useMemo } from 'react'
+import type {
+  ChartBucket,
+  GroupedChartData,
+  KpiChartData,
+  ProgressChartData,
+  ScatterChartData,
+  ScatterPoint,
+} from '@/api/types'
 import { cn } from '@/lib/utils'
 import {
-  GRID,
-  MUTED_FILL,
+  HEX,
+  OTHER_KEY,
   PROGRESS_COLORS,
   SERIES_COLORS,
-  SURFACE,
-  TEXT_MUTED,
+  formatDate,
+  formatNumber,
+  measureName,
+  seriesColor,
 } from '@/lib/dashboard'
+import { AXIS } from '@/lib/chartTheme'
+import { EChart, type ChartClick } from './EChart'
 
-const BAR_ROWS = 12
+/** Horizontal bars show at most this many rows; the rest fold into "Other". */
+const BAR_ROWS = 15
 const PIE_SLICES = 6
 
-function formatNumber(n: number) {
-  return n.toLocaleString(undefined, { maximumFractionDigits: n < 10 ? 2 : 1 })
+/** A click on one bar, slice, stacked part or point. `part` is the series index when split. */
+export interface BucketClick {
+  bucket: ChartBucket
+  part: number | null
+  x: number
+  y: number
 }
 
 function compact(n: number) {
-  return n >= 10_000
+  return Math.abs(n) >= 10_000
     ? n.toLocaleString(undefined, { notation: 'compact', maximumFractionDigits: 1 })
-    : n.toLocaleString()
+    : formatNumber(n)
 }
 
-/** Width of the element, kept up to date. */
-function useWidth<T extends HTMLElement>() {
-  const ref = useRef<T>(null)
-  const [width, setWidth] = useState(0)
-  useLayoutEffect(() => {
-    if (!ref.current) return
-    const observer = new ResizeObserver(([entry]) => setWidth(entry.contentRect.width))
-    observer.observe(ref.current)
-    return () => observer.disconnect()
-  }, [])
-  return [ref, width] as const
+function withUnit(data: { unit: string | null; measure: string }, v: number | null) {
+  if (v === null) return '–'
+  return formatNumber(v) + (data.unit && data.measure !== 'count' ? ` ${data.unit}` : '')
 }
 
-/** Round axis ticks from 0 up to at least `max`. */
-function niceTicks(max: number, count = 4): number[] {
-  if (max <= 0) return [0, 1]
-  const raw = max / count
-  const mag = 10 ** Math.floor(Math.log10(raw))
-  // Counts are whole numbers: never a step below 1
-  const step = Math.max(1, [1, 2, 5, 10].map((m) => m * mag).find((s) => s >= raw) ?? raw)
-  const ticks = []
-  for (let v = 0; v < max + step * 0.999; v += step) ticks.push(Math.round(v * 1000) / 1000)
-  return ticks
+function recordsText(n: number) {
+  return `${n.toLocaleString()} ${n === 1 ? 'record' : 'records'}`
 }
 
-/** Fold everything past `keep` buckets into one "Other" bucket. Blanks stay last. */
-function fold(buckets: ChartBucket[], keep: number, additive: boolean): ChartBucket[] {
-  if (buckets.length <= keep || !additive) return buckets.slice(0, additive ? keep : BAR_ROWS)
+/** Totals add up, so buckets past `keep` can fold into one "Other". */
+function additive(data: GroupedChartData) {
+  return data.measure === 'count' || data.measure === 'sum'
+}
+
+/**
+ * Keep the first `keep` buckets. Counts and totals fold the rest into
+ * "Other (n)"; other measures just show the first ones. Blanks stay last.
+ */
+function fold(data: GroupedChartData, keep: number): { rows: ChartBucket[]; hidden: number } {
+  const buckets = data.buckets
+  if (buckets.length <= keep) return { rows: buckets, hidden: 0 }
   const blank = buckets.find((b) => b.key === null)
   const named = buckets.filter((b) => b.key !== null)
   const room = keep - 1 - (blank ? 1 : 0)
-  const shown = named.slice(0, room)
-  const rest = named.slice(room)
-  const other: ChartBucket = {
-    key: '__other__',
-    label: `Other (${rest.length})`,
-    count: rest.reduce((n, b) => n + b.count, 0),
-    value: rest.reduce((n, b) => n + b.value, 0),
+  if (!additive(data)) {
+    return {
+      rows: [...named.slice(0, room + 1), ...(blank ? [blank] : [])],
+      hidden: named.length - room - 1,
+    }
   }
-  return [...shown, other, ...(blank ? [blank] : [])]
+  const rest = named.slice(room)
+  const sum = (f: (b: ChartBucket) => number | null) => rest.reduce((n, b) => n + (f(b) ?? 0), 0)
+  const other: ChartBucket = {
+    key: OTHER_KEY,
+    label: `Other (${rest.length})`,
+    count: sum((b) => b.count),
+    value: sum((b) => b.value),
+    parts: rest[0]?.parts?.map((_, i) => ({
+      count: sum((b) => b.parts?.[i]?.count ?? 0),
+      value: sum((b) => b.parts?.[i]?.value ?? 0),
+    })),
+  }
+  return { rows: [...named.slice(0, room), other, ...(blank ? [blank] : [])], hidden: 0 }
 }
 
-/** "Other" folds several values together, so it has no single set of records to open. */
-function selectable(b: ChartBucket) {
-  return b.key !== '__other__'
+function tooltipRow(color: string | null, name: string, value: string) {
+  const swatch = color
+    ? `<span style="display:inline-block;width:8px;height:8px;border-radius:2px;background:${color};margin-right:6px"></span>`
+    : ''
+  return `<div style="display:flex;justify-content:space-between;gap:16px"><span>${swatch}${escape(name)}</span><b style="font-variant-numeric:tabular-nums">${escape(value)}</b></div>`
 }
 
-function isMuted(b: ChartBucket) {
-  return b.key === null || b.key === '__other__'
+function escape(s: string) {
+  return s.replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`)
 }
 
-function Tooltip({ x, y, children }: { x: number; y: number; children: ReactNode }) {
+function bucketTooltip(data: GroupedChartData, b: ChartBucket, part: number | null) {
+  const head = `<div style="margin-bottom:4px;color:${HEX.muted}">${escape(b.label)}</div>`
+  const name = measureName(data.measure, data.value_field)
+  if (part !== null && data.series && b.parts) {
+    const s = data.series[part]
+    const p = b.parts[part]
+    return (
+      head +
+      tooltipRow(seriesColor(part, s.key), s.label, withUnit(data, p.value)) +
+      (data.measure !== 'count' ? tooltipRow(null, 'Records', p.count.toLocaleString()) : '') +
+      tooltipRow(
+        null,
+        `All ${data.split?.name.toLowerCase() ?? ''}`.trim(),
+        withUnit(data, b.value)
+      )
+    )
+  }
   return (
-    <div
-      className="pointer-events-none absolute z-10 rounded-md border bg-popover px-2.5 py-1.5 text-xs shadow-lg whitespace-nowrap"
-      style={{ left: x, top: y, transform: 'translate(-50%, calc(-100% - 8px))' }}
-    >
-      {children}
-    </div>
+    head +
+    tooltipRow(null, name, withUnit(data, b.value)) +
+    (data.measure !== 'count' ? tooltipRow(null, 'Records', b.count.toLocaleString()) : '')
   )
 }
 
-function measureText(data: GroupedChartData, b: ChartBucket) {
-  const value =
-    formatNumber(b.value) + (data.unit && data.measure !== 'count' ? ` ${data.unit}` : '')
-  if (data.measure === 'count') return `${value} ${b.value === 1 ? 'record' : 'records'}`
-  const what = data.measure === 'sum' ? 'Total' : 'Average'
-  return `${what} ${data.value_field ?? ''}: ${value} (${b.count} ${b.count === 1 ? 'record' : 'records'})`
+function selectable(b: ChartBucket, part: number | null, data: GroupedChartData) {
+  if (b.key === OTHER_KEY) return false
+  return part === null || data.series?.[part]?.key !== OTHER_KEY
 }
 
 // ---------------------------------------------------------------- Bar
 
-/** Horizontal bars, one per value, labels on the left and the number at the tip. */
+/**
+ * Bars per bucket: horizontal rows for categories, upright columns along
+ * time for dates. A split stacks one segment per series.
+ */
 export function BarChart({
   data,
   onSelect,
 }: {
   data: GroupedChartData
-  /** Open the records behind a bar */
-  onSelect?: (bucket: ChartBucket) => void
+  onSelect?: (click: BucketClick) => void
 }) {
-  const [ref, width] = useWidth<HTMLDivElement>()
-  const [hover, setHover] = useState<number | null>(null)
-  const [mouse, setMouse] = useState({ x: 0, y: 0 })
-  const rows = fold(data.buckets, BAR_ROWS, data.measure !== 'avg')
-  const ROW = 28
-  const BAR = 16
-  const labelW = Math.min(170, Math.max(90, width * 0.32))
-  const valueW = 56
-  const plotW = Math.max(40, width - labelW - valueW)
-  const max = Math.max(...rows.map((r) => r.value), 0)
-  const scale = (v: number) => (max > 0 ? (v / max) * plotW : 0)
-  const height = rows.length * ROW
+  const byDate = data.group.kind === 'date'
+  const { rows, hidden } = useMemo(
+    () => (byDate ? { rows: data.buckets, hidden: 0 } : fold(data, BAR_ROWS)),
+    [data, byDate]
+  )
+  const split = !!data.series
+  const stack = split && additive(data)
+  const height = byDate ? 260 : Math.max(120, rows.length * 28 + (split ? 36 : 12))
+
+  const option = useMemo(() => {
+    const category = {
+      type: 'category' as const,
+      data: rows.map((r) => r.label),
+      ...AXIS,
+      axisLabel: {
+        ...AXIS.axisLabel,
+        color: HEX.muted,
+        width: byDate ? undefined : 130,
+        overflow: 'truncate' as const,
+      },
+      inverse: !byDate,
+    }
+    const valueAxis = {
+      type: 'value' as const,
+      ...AXIS,
+      axisLabel: { ...AXIS.axisLabel, formatter: (v: number) => compact(v) },
+    }
+    const radius = byDate ? [4, 4, 0, 0] : [0, 4, 4, 0]
+    const series = split
+      ? data.series!.map((s, i) => ({
+          type: 'bar' as const,
+          name: s.label,
+          stack: stack ? 'total' : undefined,
+          barMaxWidth: byDate ? 32 : 16,
+          itemStyle: {
+            color: seriesColor(i, s.key),
+            borderColor: HEX.surface,
+            borderWidth: stack ? 1 : 0,
+            borderRadius: stack ? 0 : radius,
+          },
+          emphasis: { focus: 'series' as const },
+          data: rows.map((r) => r.parts?.[i]?.value ?? 0),
+        }))
+      : [
+          {
+            type: 'bar' as const,
+            name: measureName(data.measure, data.value_field),
+            barMaxWidth: byDate ? 32 : 16,
+            itemStyle: { borderRadius: radius },
+            label: {
+              show: !byDate,
+              position: 'right' as const,
+              color: HEX.muted,
+              fontSize: 11,
+              formatter: (p: { value: number }) => compact(p.value),
+            },
+            data: rows.map((r) => ({
+              value: r.value ?? 0,
+              itemStyle: {
+                color:
+                  r.key === null || r.key === OTHER_KEY ? seriesColor(0, null) : SERIES_COLORS[0],
+              },
+            })),
+          },
+        ]
+    return {
+      grid: {
+        left: 8,
+        right: byDate ? 8 : 48,
+        top: split ? 32 : 8,
+        bottom: 4,
+        containLabel: true,
+      },
+      legend: split ? { show: true } : { show: false },
+      tooltip: {
+        trigger: 'item' as const,
+        formatter: (p: { dataIndex: number; seriesIndex: number }) =>
+          bucketTooltip(data, rows[p.dataIndex], split ? p.seriesIndex : null),
+      },
+      xAxis: byDate ? category : valueAxis,
+      yAxis: byDate ? valueAxis : category,
+      dataZoom: byDate && rows.length > 40 ? [{ type: 'inside' as const }] : undefined,
+      series,
+    }
+  }, [data, rows, split, stack, byDate])
 
   return (
-    <div
-      ref={ref}
-      className="relative"
-      onMouseLeave={() => setHover(null)}
-      onMouseMove={(e) => {
-        const box = e.currentTarget.getBoundingClientRect()
-        setMouse({ x: e.clientX - box.left, y: e.clientY - box.top })
-      }}
-    >
-      {width > 0 && (
-        <svg width={width} height={height} role="img" aria-label="Bar chart">
-          {rows.map((r, i) => {
-            const y = i * ROW
-            const w = Math.max(scale(r.value), r.value > 0 ? 2 : 0)
-            const radius = Math.min(4, w)
-            const by = y + (ROW - BAR) / 2
-            return (
-              <g
-                key={r.key ?? '__blank__'}
-                onMouseEnter={() => setHover(i)}
-                onClick={() => selectable(r) && onSelect?.(r)}
-                style={{ cursor: onSelect && selectable(r) ? 'pointer' : undefined }}
-              >
-                {/* hit target: the whole row */}
-                <rect
-                  x={0}
-                  y={y}
-                  width={width}
-                  height={ROW}
-                  fill={hover === i ? 'oklch(0.2 0 0)' : 'transparent'}
-                  rx={4}
-                />
-                <text
-                  x={labelW - 8}
-                  y={y + ROW / 2}
-                  dy="0.35em"
-                  textAnchor="end"
-                  fontSize={12}
-                  fill={isMuted(r) ? TEXT_MUTED : 'currentColor'}
-                >
-                  {r.label.length > 22 ? `${r.label.slice(0, 21)}…` : r.label}
-                </text>
-                {w > 0 && (
-                  <path
-                    d={`M${labelW},${by} h${w - radius} a${radius},${radius} 0 0 1 ${radius},${radius} v${BAR - 2 * radius} a${radius},${radius} 0 0 1 -${radius},${radius} h-${w - radius} z`}
-                    fill={isMuted(r) ? MUTED_FILL : SERIES_COLORS[0]}
-                  />
-                )}
-                <text
-                  x={labelW + w + 6}
-                  y={y + ROW / 2}
-                  dy="0.35em"
-                  fontSize={12}
-                  fill={TEXT_MUTED}
-                  className="tabular-nums"
-                >
-                  {formatNumber(r.value)}
-                </text>
-              </g>
-            )
-          })}
-        </svg>
-      )}
-      {hover !== null && rows[hover] && (
-        <Tooltip x={mouse.x} y={mouse.y - 4}>
-          <div className="font-medium">{rows[hover].label}</div>
-          <div className="text-muted-foreground">{measureText(data, rows[hover])}</div>
-          {onSelect && selectable(rows[hover]) && (
-            <div className="text-muted-foreground mt-0.5">Click to see these records</div>
-          )}
-        </Tooltip>
-      )}
-      {data.buckets.length > rows.length && data.measure === 'avg' && (
+    <div>
+      <EChart
+        option={option}
+        height={height}
+        label={`Bar chart of ${measureName(data.measure, data.value_field).toLowerCase()} by ${data.group.name.toLowerCase()}`}
+        onClick={
+          onSelect &&
+          ((c: ChartClick) => {
+            const part = split ? c.seriesIndex : null
+            const bucket = rows[c.dataIndex]
+            if (bucket && selectable(bucket, part, data)) onSelect({ bucket, part, x: c.x, y: c.y })
+          })
+        }
+      />
+      {hidden > 0 && (
         <p className="text-xs text-muted-foreground mt-1">
-          Showing the top {rows.length} of {data.buckets.length}.
+          Showing the top {rows.length} of {data.buckets.length}. The table view lists them all.
         </p>
       )}
     </div>
@@ -201,318 +249,486 @@ export function BarChart({
 
 // ---------------------------------------------------------------- Pie
 
-function arc(cx: number, cy: number, r: number, inner: number, a0: number, a1: number) {
-  const p = (rad: number, a: number) => [cx + rad * Math.sin(a), cy - rad * Math.cos(a)]
-  const large = a1 - a0 > Math.PI ? 1 : 0
-  const [x0, y0] = p(r, a0)
-  const [x1, y1] = p(r, a1)
-  const [x2, y2] = p(inner, a1)
-  const [x3, y3] = p(inner, a0)
-  return `M${x0},${y0} A${r},${r} 0 ${large} 1 ${x1},${y1} L${x2},${y2} A${inner},${inner} 0 ${large} 0 ${x3},${y3} Z`
-}
-
-/** Donut with the total in the middle and a legend carrying each value and share. */
+/** A donut of the biggest slices; the rest fold into "Other". */
 export function PieChart({
   data,
   onSelect,
 }: {
   data: GroupedChartData
-  /** Open the records behind a slice */
-  onSelect?: (bucket: ChartBucket) => void
+  onSelect?: (click: BucketClick) => void
 }) {
-  const pick = (b: ChartBucket) => selectable(b) && onSelect?.(b)
-  const pointer = (b: ChartBucket) => (onSelect && selectable(b) ? 'pointer' : undefined)
-  const [hover, setHover] = useState<number | null>(null)
-  const slices = fold(data.buckets, PIE_SLICES + 1, true).filter((s) => s.value > 0)
-  const total = slices.reduce((n, s) => n + s.value, 0)
-  const SIZE = 168
-  const R = SIZE / 2
-  const INNER = R * 0.62
-  let colorSlot = 0
-  const colors = slices.map((s) => (isMuted(s) ? MUTED_FILL : SERIES_COLORS[colorSlot++]))
-  let angle = 0
-  const arcs = slices.map((s) => {
-    const a0 = angle
-    angle += total > 0 ? (s.value / total) * Math.PI * 2 : 0
-    return [a0, angle] as const
-  })
-  const pct = (v: number) => (total > 0 ? Math.round((v / total) * 100) : 0)
-
+  const { rows } = useMemo(() => fold(data, PIE_SLICES), [data])
+  const total = rows.reduce((n, r) => n + (r.value ?? 0), 0)
+  const option = useMemo(
+    () => ({
+      legend: {
+        show: true,
+        orient: 'vertical' as const,
+        left: '62%',
+        top: 'middle' as const,
+        formatter: (name: string) => {
+          const r = rows.find((b) => b.label === name)
+          const pct = r && total > 0 ? Math.round(((r.value ?? 0) / total) * 100) : 0
+          return `${name}  ${pct}%`
+        },
+      },
+      tooltip: {
+        trigger: 'item' as const,
+        formatter: (p: { dataIndex: number; percent: number }) =>
+          bucketTooltip(data, rows[p.dataIndex], null) +
+          tooltipRow(null, 'Share', `${Math.round(p.percent)}%`),
+      },
+      series: [
+        {
+          type: 'pie' as const,
+          radius: ['52%', '80%'],
+          center: ['32%', '50%'],
+          padAngle: 1,
+          itemStyle: { borderColor: HEX.surface, borderWidth: 2, borderRadius: 4 },
+          label: { show: false },
+          emphasis: { scale: true, scaleSize: 4 },
+          data: rows.map((r, i) => ({
+            name: r.label,
+            value: r.value ?? 0,
+            itemStyle: { color: seriesColor(i, r.key) },
+          })),
+        },
+      ],
+    }),
+    [data, rows, total]
+  )
   return (
-    <div className="flex items-center gap-6 flex-wrap" onMouseLeave={() => setHover(null)}>
-      <div className="relative shrink-0" style={{ width: SIZE, height: SIZE }}>
-        <svg width={SIZE} height={SIZE} role="img" aria-label="Pie chart">
-          {slices.length === 1 ? (
-            <circle
-              cx={R}
-              cy={R}
-              r={(R + INNER) / 2}
-              fill="none"
-              stroke={colors[0]}
-              strokeWidth={R - INNER}
-              onMouseEnter={() => setHover(0)}
-              onClick={() => pick(slices[0])}
-              style={{ cursor: pointer(slices[0]) }}
-            />
-          ) : (
-            slices.map((s, i) => (
-              <path
-                key={s.key ?? '__blank__'}
-                d={arc(R, R, hover === i ? R : R - 3, INNER, arcs[i][0], arcs[i][1])}
-                fill={colors[i]}
-                stroke={SURFACE}
-                strokeWidth={2}
-                strokeLinejoin="round"
-                onMouseEnter={() => setHover(i)}
-                onClick={() => pick(s)}
-                style={{ cursor: pointer(s) }}
-              />
-            ))
-          )}
-        </svg>
-        <div className="pointer-events-none absolute inset-0 flex flex-col items-center justify-center">
-          {hover !== null && slices[hover] ? (
-            <>
-              <span className="text-xl font-semibold tabular-nums">
-                {pct(slices[hover].value)}%
-              </span>
-              <span className="text-xs text-muted-foreground max-w-[90px] truncate">
-                {slices[hover].label}
-              </span>
-            </>
-          ) : (
-            <>
-              <span className="text-2xl font-semibold tabular-nums">{compact(total)}</span>
-              <span className="text-xs text-muted-foreground">
-                {data.measure === 'sum' ? `total${data.unit ? ` ${data.unit}` : ''}` : 'records'}
-              </span>
-            </>
-          )}
-        </div>
-      </div>
-      <ul className="text-sm space-y-1 min-w-0 flex-1">
-        {slices.map((s, i) => (
-          <li
-            key={s.key ?? '__blank__'}
-            className={cn(
-              'flex items-center gap-2 rounded px-1.5 -mx-1.5 py-0.5',
-              hover === i && 'bg-accent'
-            )}
-            onMouseEnter={() => setHover(i)}
-            onClick={() => pick(s)}
-            style={{ cursor: pointer(s) }}
-          >
-            <span className="h-2.5 w-2.5 rounded-sm shrink-0" style={{ background: colors[i] }} />
-            <span className={cn('truncate', isMuted(s) && 'text-muted-foreground')}>{s.label}</span>
-            <span className="ml-auto tabular-nums text-muted-foreground shrink-0">
-              {formatNumber(s.value)}
-              <span className="inline-block w-11 text-right">{pct(s.value)}%</span>
-            </span>
-          </li>
-        ))}
-      </ul>
-    </div>
+    <EChart
+      option={option}
+      height={220}
+      label={`Pie chart of ${measureName(data.measure, data.value_field).toLowerCase()} by ${data.group.name.toLowerCase()}`}
+      onClick={
+        onSelect &&
+        ((c: ChartClick) => {
+          const bucket = rows[c.dataIndex]
+          if (bucket && selectable(bucket, null, data))
+            onSelect({ bucket, part: null, x: c.x, y: c.y })
+        })
+      }
+    />
   )
 }
 
-// ---------------------------------------------------------------- Line
+// ---------------------------------------------------------------- Trend
 
-const dayFormat = new Intl.DateTimeFormat(undefined, { day: 'numeric', month: 'short' })
-function formatDay(iso: string) {
-  // Plain calendar day: build it in local time so it isn't shifted a day
-  const [y, m, d] = iso.split('-').map(Number)
-  return dayFormat.format(new Date(y, m - 1, d))
-}
-
-/** One line per series over days, with a crosshair tooltip and the latest value at each end. */
-export function LineChart({ data }: { data: ProgressChartData }) {
-  const [ref, width] = useWidth<HTMLDivElement>()
-  const [hover, setHover] = useState<number | null>(null)
-  const HEIGHT = 220
-  const pad = { top: 12, right: 44, bottom: 24, left: 40 }
-  const plotW = Math.max(40, width - pad.left - pad.right)
-  const plotH = HEIGHT - pad.top - pad.bottom
-  const n = data.dates.length
-  const max = Math.max(1, ...data.series.flatMap((s) => s.values))
-  const ticks = niceTicks(max)
-  const top = ticks[ticks.length - 1]
-  const x = (i: number) => pad.left + (n <= 1 ? plotW / 2 : (i / (n - 1)) * plotW)
-  const y = (v: number) => pad.top + plotH - (v / top) * plotH
-  const xTickEvery = Math.max(1, Math.ceil(n / Math.max(2, Math.floor(plotW / 70))))
-
-  const onMove = (e: React.MouseEvent<SVGRectElement>) => {
-    const box = e.currentTarget.getBoundingClientRect()
-    const rel = (e.clientX - box.left) / box.width
-    setHover(n <= 1 ? 0 : Math.min(n - 1, Math.max(0, Math.round(rel * (n - 1)))))
-  }
-
-  if (data.series.every((s) => s.values.every((v) => v === 0))) {
-    return (
-      <p className="text-sm text-muted-foreground py-6">
-        Nothing yet: the lines start when the first record is created.
-      </p>
-    )
-  }
-
+/** Lines along a date column, one per series; optionally a running total. */
+export function TrendChart({
+  data,
+  cumulative,
+  onSelect,
+}: {
+  data: GroupedChartData
+  cumulative: boolean
+  onSelect?: (click: BucketClick) => void
+}) {
+  const rows = useMemo(() => data.buckets.filter((b) => b.key !== null), [data])
+  const undated = data.buckets.find((b) => b.key === null)?.count ?? 0
+  const split = !!data.series
+  const option = useMemo(() => {
+    const running = (values: (number | null)[]) => {
+      if (!cumulative) return values
+      let n = 0
+      return values.map((v) => (n += v ?? 0))
+    }
+    const lines = split
+      ? data.series!.map((s, i) => ({
+          name: s.label,
+          color: seriesColor(i, s.key),
+          values: running(rows.map((r) => r.parts?.[i]?.value ?? (additive(data) ? 0 : null))),
+        }))
+      : [
+          {
+            name: measureName(data.measure, data.value_field),
+            color: SERIES_COLORS[0],
+            values: running(rows.map((r) => r.value ?? (additive(data) ? 0 : null))),
+          },
+        ]
+    return {
+      grid: { left: 8, right: 16, top: split ? 32 : 12, bottom: 4, containLabel: true },
+      legend: split ? { show: true } : { show: false },
+      tooltip: {
+        trigger: 'axis' as const,
+        axisPointer: {
+          type: 'line' as const,
+          lineStyle: { color: HEX.muted, type: 'dashed' as const },
+        },
+        formatter: (ps: { dataIndex: number; seriesIndex: number }[]) => {
+          const i = ps[0]?.dataIndex ?? 0
+          return (
+            `<div style="margin-bottom:4px;color:${HEX.muted}">${escape(rows[i]?.label ?? '')}${cumulative ? ' (so far)' : ''}</div>` +
+            ps
+              .map((p) =>
+                tooltipRow(
+                  lines[p.seriesIndex].color,
+                  lines[p.seriesIndex].name,
+                  withUnit(data, lines[p.seriesIndex].values[i])
+                )
+              )
+              .join('')
+          )
+        },
+      },
+      xAxis: {
+        type: 'category' as const,
+        data: rows.map((r) => r.label),
+        boundaryGap: false,
+        ...AXIS,
+      },
+      yAxis: {
+        type: 'value' as const,
+        ...AXIS,
+        axisLabel: { ...AXIS.axisLabel, formatter: (v: number) => compact(v) },
+      },
+      series: lines.map((l) => ({
+        type: 'line' as const,
+        name: l.name,
+        data: l.values,
+        color: l.color,
+        lineStyle: { width: 2 },
+        symbol: 'circle',
+        symbolSize: 8,
+        showSymbol: rows.length <= 24,
+        connectNulls: false,
+        areaStyle: lines.length === 1 ? { opacity: 0.12 } : undefined,
+        emphasis: { focus: 'series' as const },
+      })),
+    }
+  }, [data, rows, split, cumulative])
   return (
     <div>
-      {data.series.length > 1 && (
-        <div className="flex flex-wrap gap-x-4 gap-y-1 text-xs text-muted-foreground mb-2">
-          {data.series.map((s) => (
-            <span key={s.key} className="flex items-center gap-1.5">
-              <span className="h-0.5 w-3 rounded" style={{ background: PROGRESS_COLORS[s.key] }} />
-              {s.label}
-            </span>
-          ))}
-        </div>
+      <EChart
+        option={option}
+        height={260}
+        label={`Trend of ${measureName(data.measure, data.value_field).toLowerCase()} by ${data.group.name.toLowerCase()}`}
+        onClick={
+          onSelect &&
+          ((c: ChartClick) => {
+            const part = split ? c.seriesIndex : null
+            const bucket = rows[c.dataIndex]
+            if (bucket && selectable(bucket, part, data)) onSelect({ bucket, part, x: c.x, y: c.y })
+          })
+        }
+      />
+      {undated > 0 && (
+        <p className="text-xs text-muted-foreground mt-1">
+          {recordsText(undated)} with no {data.group.name.toLowerCase()} left out.
+        </p>
       )}
-      <div ref={ref} className="relative">
-        {width > 0 && (
-          <svg width={width} height={HEIGHT} role="img" aria-label="Line chart">
-            {ticks.map((t) => (
-              <g key={t}>
-                <line x1={pad.left} x2={pad.left + plotW} y1={y(t)} y2={y(t)} stroke={GRID} />
-                <text
-                  x={pad.left - 8}
-                  y={y(t)}
-                  dy="0.35em"
-                  textAnchor="end"
-                  fontSize={11}
-                  fill={TEXT_MUTED}
-                >
-                  {compact(t)}
-                </text>
-              </g>
-            ))}
-            {data.dates.map((d, i) =>
-              i % xTickEvery === 0 || i === n - 1
-                ? (i === n - 1 || n - 1 - i >= xTickEvery / 2) && (
-                    <text
-                      key={d}
-                      x={x(i)}
-                      y={HEIGHT - 6}
-                      textAnchor="middle"
-                      fontSize={11}
-                      fill={TEXT_MUTED}
-                    >
-                      {formatDay(d)}
-                    </text>
-                  )
-                : null
-            )}
-            {hover !== null && (
-              <line
-                x1={x(hover)}
-                x2={x(hover)}
-                y1={pad.top}
-                y2={pad.top + plotH}
-                stroke={TEXT_MUTED}
-                strokeWidth={1}
-              />
-            )}
-            {data.series.map((s) => {
-              const color = PROGRESS_COLORS[s.key]
-              const last = s.values.length - 1
-              const points = s.values.map((v, i) => `${x(i)},${y(v)}`).join(' ')
-              return (
-                <g key={s.key}>
-                  {n > 1 && (
-                    <polyline
-                      points={points}
-                      fill="none"
-                      stroke={color}
-                      strokeWidth={2}
-                      strokeLinejoin="round"
-                      strokeLinecap="round"
-                    />
-                  )}
-                  <circle
-                    cx={x(hover ?? last)}
-                    cy={y(s.values[hover ?? last] ?? 0)}
-                    r={4}
-                    fill={color}
-                    stroke={SURFACE}
-                    strokeWidth={2}
-                  />
-                  {hover === null && (
-                    <text
-                      x={x(last) + 8}
-                      y={y(s.values[last] ?? 0)}
-                      dy="0.35em"
-                      fontSize={11}
-                      fill={TEXT_MUTED}
-                      className="tabular-nums"
-                    >
-                      {compact(s.values[last] ?? 0)}
-                    </text>
-                  )}
-                </g>
-              )
-            })}
-            {/* hit target over the whole plot */}
-            <rect
-              x={pad.left - 8}
-              y={0}
-              width={plotW + 16}
-              height={HEIGHT}
-              fill="transparent"
-              onMouseMove={onMove}
-              onMouseLeave={() => setHover(null)}
-            />
-          </svg>
+    </div>
+  )
+}
+
+// ---------------------------------------------------------------- Progress (audit log)
+
+export function LineChart({ data }: { data: ProgressChartData }) {
+  const option = useMemo(
+    () => ({
+      grid: { left: 8, right: 16, top: 32, bottom: 4, containLabel: true },
+      legend: { show: data.series.length > 1 },
+      tooltip: {
+        trigger: 'axis' as const,
+        axisPointer: {
+          type: 'line' as const,
+          lineStyle: { color: HEX.muted, type: 'dashed' as const },
+        },
+        formatter: (ps: { dataIndex: number; seriesIndex: number }[]) => {
+          const i = ps[0]?.dataIndex ?? 0
+          return (
+            `<div style="margin-bottom:4px;color:${HEX.muted}">${formatDate(data.dates[i])}</div>` +
+            ps
+              .map((p) => {
+                const s = data.series[p.seriesIndex]
+                return tooltipRow(PROGRESS_COLORS[s.key], s.label, s.values[i].toLocaleString())
+              })
+              .join('')
+          )
+        },
+      },
+      xAxis: {
+        type: 'category' as const,
+        data: data.dates.map(formatDate),
+        boundaryGap: false,
+        ...AXIS,
+      },
+      yAxis: {
+        type: 'value' as const,
+        minInterval: 1,
+        ...AXIS,
+        axisLabel: { ...AXIS.axisLabel, formatter: (v: number) => compact(v) },
+      },
+      series: data.series.map((s) => ({
+        type: 'line' as const,
+        name: s.label,
+        data: s.values,
+        color: PROGRESS_COLORS[s.key],
+        lineStyle: { width: 2 },
+        symbol: 'circle',
+        symbolSize: 8,
+        showSymbol: data.dates.length <= 14,
+        step: data.cumulative ? ('end' as const) : undefined,
+        emphasis: { focus: 'series' as const },
+      })),
+    }),
+    [data]
+  )
+  return (
+    <EChart
+      option={option}
+      height={240}
+      label="Records created, submitted and released over time"
+    />
+  )
+}
+
+// ---------------------------------------------------------------- Scatter
+
+export function ScatterChart({
+  data,
+  onSelect,
+}: {
+  data: ScatterChartData
+  onSelect?: (point: ScatterPoint) => void
+}) {
+  const groups = useMemo(() => data.series ?? [{ key: null, label: 'Records' }], [data])
+  const option = useMemo(() => {
+    const axis = (a: ScatterChartData['x']) => ({
+      type: a.kind === 'date' ? ('time' as const) : ('value' as const),
+      name: a.unit ? `${a.name} (${a.unit})` : a.name,
+      nameLocation: 'middle' as const,
+      nameGap: 28,
+      nameTextStyle: { color: HEX.muted },
+      scale: true,
+      ...AXIS,
+      axisLabel: {
+        ...AXIS.axisLabel,
+        formatter:
+          a.kind === 'date'
+            ? (v: number) =>
+                new Date(v).toLocaleDateString(undefined, { day: 'numeric', month: 'short' })
+            : (v: number) => compact(v),
+      },
+    })
+    const fmt = (a: ScatterChartData['x'], v: number | string) =>
+      typeof v === 'string' ? formatDate(v) : formatNumber(v) + (a.unit ? ` ${a.unit}` : '')
+    return {
+      grid: { left: 16, right: 16, top: data.series ? 32 : 12, bottom: 28, containLabel: true },
+      legend: data.series ? { show: true } : { show: false },
+      tooltip: {
+        trigger: 'item' as const,
+        formatter: (p: { data: { point: ScatterPoint } }) => {
+          const pt = p.data.point
+          return (
+            `<div style="margin-bottom:4px"><b>${escape(pt.code)}</b> <span style="color:${HEX.muted}">${escape(pt.label === pt.code ? '' : pt.label)}</span></div>` +
+            tooltipRow(null, data.x.name, fmt(data.x, pt.x)) +
+            tooltipRow(null, data.y.name, fmt(data.y, pt.y))
+          )
+        },
+      },
+      xAxis: axis(data.x),
+      yAxis: { ...axis(data.y), nameLocation: 'end' as const, nameGap: 8 },
+      series: groups.map((g, i) => ({
+        type: 'scatter' as const,
+        name: g.label,
+        symbolSize: 9,
+        itemStyle: {
+          color: data.series ? seriesColor(i, g.key) : SERIES_COLORS[0],
+          borderColor: HEX.surface,
+          borderWidth: 1.5,
+          opacity: 0.9,
+        },
+        data: data.points
+          .filter((p) => !data.series || p.group === g.key)
+          .map((p) => ({ value: [p.x, p.y], point: p })),
+      })),
+    }
+  }, [data, groups])
+
+  const seriesPoints = useMemo(
+    () => groups.map((g) => data.points.filter((p) => !data.series || p.group === g.key)),
+    [groups, data]
+  )
+  return (
+    <div>
+      <EChart
+        option={option}
+        height={280}
+        label={`Scatter of ${data.y.name} against ${data.x.name}`}
+        onClick={
+          onSelect &&
+          ((c: ChartClick) => {
+            const p = seriesPoints[c.seriesIndex]?.[c.dataIndex]
+            if (p) onSelect(p)
+          })
+        }
+      />
+      <p className="text-xs text-muted-foreground mt-1">
+        {data.plotted.toLocaleString()} of {recordsText(data.records)} have both values
+        {data.truncated ? `; the first ${data.points.length.toLocaleString()} are drawn` : ''}.
+      </p>
+    </div>
+  )
+}
+
+// ---------------------------------------------------------------- KPI
+
+export function KpiTile({ data }: { data: KpiChartData }) {
+  const value = data.value
+  return (
+    <div className="pt-1">
+      <div className="text-4xl font-semibold tabular-nums tracking-tight">
+        {value === null ? '–' : compact(value)}
+        {value !== null && data.unit && data.measure !== 'count' && (
+          <span className="text-lg text-muted-foreground font-normal ml-1.5">{data.unit}</span>
         )}
-        {hover !== null && data.dates[hover] && (
-          <Tooltip x={x(hover)} y={pad.top + 4}>
-            <div className="font-medium mb-0.5">
-              {formatDay(data.dates[hover])}
-              {data.cumulative ? ' (running total)' : ''}
-            </div>
-            {data.series.map((s) => (
-              <div key={s.key} className="flex items-center gap-1.5">
-                <span
-                  className="h-0.5 w-3 rounded"
-                  style={{ background: PROGRESS_COLORS[s.key] }}
-                />
-                <span className="text-muted-foreground">{s.label}</span>
-                <span className="ml-auto pl-3 tabular-nums">{s.values[hover]}</span>
-              </div>
-            ))}
-          </Tooltip>
-        )}
+      </div>
+      <div className="text-xs text-muted-foreground mt-1">
+        {measureName(data.measure, data.value_field)}
+        {data.measure !== 'count' && ` across ${recordsText(data.records)}`}
       </div>
     </div>
   )
 }
 
-// ---------------------------------------------------------------- Table view
+// ---------------------------------------------------------------- Tables
 
-/** The same numbers as a table, for reading exact values or without colour. */
-export function GroupedTable({ data, groupLabel }: { data: GroupedChartData; groupLabel: string }) {
-  const valueLabel =
-    data.measure === 'count'
-      ? 'Records'
-      : `${data.measure === 'sum' ? 'Total' : 'Average'} ${data.value_field ?? ''}${data.unit ? ` (${data.unit})` : ''}`
+/**
+ * The numbers as a table: one row per bucket and, when split, one column per
+ * series with a total. `heat` shades cells by value (a highlight table).
+ */
+export function PivotTable({
+  data,
+  heat = false,
+  onSelect,
+}: {
+  data: GroupedChartData
+  heat?: boolean
+  onSelect?: (click: BucketClick) => void
+}) {
+  const series = data.series ?? []
+  const values = data.buckets.flatMap((b) =>
+    series.length ? (b.parts ?? []).map((p) => p.value ?? 0) : [b.value ?? 0]
+  )
+  const max = Math.max(0, ...values)
+  const shade = (v: number | null) =>
+    heat && v !== null && max > 0
+      ? {
+          background: `color-mix(in oklab, ${SERIES_COLORS[0]} ${Math.round((v / max) * 55)}%, transparent)`,
+        }
+      : undefined
+  const total = additive(data)
+    ? {
+        value: data.buckets.reduce((n, b) => n + (b.value ?? 0), 0),
+        parts: series.map((_, i) =>
+          data.buckets.reduce((n, b) => n + (b.parts?.[i]?.value ?? 0), 0)
+        ),
+      }
+    : null
+  const cell = (b: ChartBucket, part: number | null, v: number | null, e: React.MouseEvent) => {
+    if (!onSelect || !selectable(b, part, data) || v === null) return
+    const box = (
+      e.currentTarget.closest('[data-chart-box]') as HTMLElement | null
+    )?.getBoundingClientRect()
+    onSelect({
+      bucket: b,
+      part,
+      x: box ? e.clientX - box.left : 0,
+      y: box ? e.clientY - box.top : 0,
+    })
+  }
+  const clickable = onSelect
+    ? 'cursor-pointer hover:outline hover:outline-1 hover:outline-foreground/40'
+    : ''
+
   return (
-    <div className="max-h-64 overflow-auto">
+    <div className="max-h-80 overflow-auto">
       <table className="w-full text-sm">
-        <thead className="text-xs text-muted-foreground sticky top-0 bg-card">
+        <thead className="text-xs text-muted-foreground sticky top-0 bg-card z-10">
           <tr>
-            <th className="text-left font-medium py-1">{groupLabel}</th>
-            <th className="text-right font-medium py-1">{valueLabel}</th>
-            {data.measure !== 'count' && <th className="text-right font-medium py-1">Records</th>}
+            <th className="text-left font-medium py-1.5 pr-2">{data.group.name}</th>
+            {series.map((s, i) => (
+              <th
+                key={s.key ?? '__blank__'}
+                className="text-right font-medium py-1.5 px-2 whitespace-nowrap"
+              >
+                <span
+                  className="inline-block h-2 w-2 rounded-sm mr-1.5 align-middle"
+                  style={{ background: seriesColor(i, s.key) }}
+                />
+                {s.label}
+              </th>
+            ))}
+            <th className="text-right font-medium py-1.5 pl-2 whitespace-nowrap">
+              {series.length ? 'All' : measureName(data.measure, data.value_field)}
+              {data.unit && data.measure !== 'count' ? ` (${data.unit})` : ''}
+            </th>
+            {data.measure !== 'count' && !series.length && (
+              <th className="text-right font-medium py-1.5 pl-2">Records</th>
+            )}
           </tr>
         </thead>
         <tbody>
           {data.buckets.map((b) => (
             <tr key={b.key ?? '__blank__'} className="border-t">
-              <td className={cn('py-1', b.key === null && 'text-muted-foreground')}>{b.label}</td>
-              <td className="py-1 text-right tabular-nums">{formatNumber(b.value)}</td>
-              {data.measure !== 'count' && (
-                <td className="py-1 text-right tabular-nums">{b.count}</td>
+              <td className={cn('py-1 pr-2', b.key === null && 'text-muted-foreground')}>
+                {b.label}
+              </td>
+              {series.map((s, i) => {
+                const v = b.parts?.[i]?.value ?? null
+                return (
+                  <td
+                    key={s.key ?? '__blank__'}
+                    className={cn(
+                      'py-1 px-2 text-right tabular-nums rounded-sm',
+                      v !== null && clickable
+                    )}
+                    style={shade(v)}
+                    onClick={(e) => cell(b, i, v, e)}
+                  >
+                    {v === null || (v === 0 && b.parts?.[i]?.count === 0) ? (
+                      <span className="text-muted-foreground/50">–</span>
+                    ) : (
+                      formatNumber(v)
+                    )}
+                  </td>
+                )
+              })}
+              <td
+                className={cn(
+                  'py-1 pl-2 text-right tabular-nums font-medium rounded-sm',
+                  clickable
+                )}
+                style={series.length ? undefined : shade(b.value)}
+                onClick={(e) => cell(b, null, b.value, e)}
+              >
+                {b.value === null ? '–' : formatNumber(b.value)}
+              </td>
+              {data.measure !== 'count' && !series.length && (
+                <td className="py-1 pl-2 text-right tabular-nums text-muted-foreground">
+                  {b.count}
+                </td>
               )}
             </tr>
           ))}
         </tbody>
+        {total && data.buckets.length > 1 && (
+          <tfoot className="text-muted-foreground">
+            <tr className="border-t border-foreground/20">
+              <td className="py-1 pr-2">Total</td>
+              {total.parts.map((v, i) => (
+                <td key={i} className="py-1 px-2 text-right tabular-nums">
+                  {formatNumber(v)}
+                </td>
+              ))}
+              <td className="py-1 pl-2 text-right tabular-nums">{formatNumber(total.value)}</td>
+              {data.measure !== 'count' && !series.length && <td />}
+            </tr>
+          </tfoot>
+        )}
       </table>
     </div>
   )
@@ -538,7 +754,7 @@ export function ProgressTable({ data }: { data: ProgressChartData }) {
             .reverse()
             .map(({ d, i }) => (
               <tr key={d} className="border-t">
-                <td className="py-1">{formatDay(d)}</td>
+                <td className="py-1">{formatDate(d)}</td>
                 {data.series.map((s) => (
                   <td key={s.key} className="py-1 text-right tabular-nums">
                     {s.values[i]}
@@ -546,6 +762,41 @@ export function ProgressTable({ data }: { data: ProgressChartData }) {
                 ))}
               </tr>
             ))}
+        </tbody>
+      </table>
+    </div>
+  )
+}
+
+export function ScatterTable({ data }: { data: ScatterChartData }) {
+  const fmt = (v: number | string) => (typeof v === 'string' ? formatDate(v) : formatNumber(v))
+  return (
+    <div className="max-h-64 overflow-auto">
+      <table className="w-full text-sm">
+        <thead className="text-xs text-muted-foreground sticky top-0 bg-card">
+          <tr>
+            <th className="text-left font-medium py-1">Record</th>
+            <th className="text-right font-medium py-1">{data.x.name}</th>
+            <th className="text-right font-medium py-1">{data.y.name}</th>
+            {data.color && <th className="text-right font-medium py-1">{data.color}</th>}
+          </tr>
+        </thead>
+        <tbody>
+          {data.points.map((p) => (
+            <tr key={p.id} className="border-t">
+              <td className="py-1">
+                {p.code}
+                {p.label !== p.code && <span className="text-muted-foreground"> {p.label}</span>}
+              </td>
+              <td className="py-1 text-right tabular-nums">{fmt(p.x)}</td>
+              <td className="py-1 text-right tabular-nums">{fmt(p.y)}</td>
+              {data.color && (
+                <td className="py-1 text-right">
+                  {data.series?.find((s) => s.key === p.group)?.label ?? '(blank)'}
+                </td>
+              )}
+            </tr>
+          ))}
         </tbody>
       </table>
     </div>

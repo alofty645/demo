@@ -270,7 +270,7 @@ fn build_sheet(grid: Vec<Vec<CellValue>>) -> AppResult<ParsedSheet> {
     })
 }
 
-/// Guess each column's type from its values: boolean, number, enum (at most
+/// Guess each column's type from its values: boolean, number, date, enum (at most
 /// 12 distinct values over at least 20 rows) or text.
 pub fn guess_types(sheet: &ParsedSheet) -> HashMap<String, &'static str> {
     let mut guesses = HashMap::new();
@@ -290,6 +290,11 @@ pub fn guess_types(sheet: &ParsedSheet) -> HashMap<String, &'static str> {
             "boolean"
         } else if values.iter().all(|c| c.as_number().is_some()) {
             "number"
+        } else if values
+            .iter()
+            .all(|c| crate::dates::parse_date(&c.as_text()).is_some())
+        {
+            "date"
         } else {
             let distinct: HashSet<String> =
                 values.iter().map(|c| c.as_text().to_lowercase()).collect();

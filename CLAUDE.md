@@ -31,7 +31,8 @@ A graph-native, low-code Product Lifecycle Management platform for engineers to 
 │   │   ├── 0008_revision_history_baselines.sql
 │   │   ├── 0009_approval_flows_notifications.sql
 │   │   ├── 0010_entra_sign_in.sql
-│   │   └── 0011_saved_views.sql
+│   │   ├── 0011_saved_views.sql
+│   │   └── 0012_date_columns_and_charts.sql
 │   ├── src/
 │   │   ├── main.rs           # Thin entrypoint
 │   │   ├── lib.rs            # Router builder, app state
@@ -41,6 +42,7 @@ A graph-native, low-code Product Lifecycle Management platform for engineers to 
 │   │   ├── data_quality.rs   # Unique checks and rule-violation scan
 │   │   ├── graph_engine.rs   # Links, lookups, suspect propagation
 │   │   ├── snapshot.rs       # Record snapshots and field/link diff (revisions, baselines)
+│   │   ├── dates.rs          # `date` column parsing (ISO, day-first, 4 Mar 2027)
 │   │   ├── approvals.rs      # Approval flow steps, deciders, notifications
 │   │   ├── import/           # parse (xlsx/csv) and run (dry run/commit)
 │   │   ├── audit.rs          # audit_logs / outbox_events row helpers
@@ -54,7 +56,7 @@ A graph-native, low-code Product Lifecycle Management platform for engineers to 
 │   │   │   ├── baselines.rs  # save, view, compare with today
 │   │   │   ├── imports.rs    # preview and import
 │   │   │   ├── quality.rs    # data quality dashboard
-│   │   │   ├── dashboards.rs # per-table dashboard charts and their data
+│   │   │   ├── dashboards/   # per-table dashboard charts (mod.rs) and the chart engine (engine.rs)
 │   │   │   ├── graph.rs      # relationship map (records + links across tables)
 │   │   │   ├── approval_flows.rs # per-table approval flow builder
 │   │   │   ├── notifications.rs  # the acting user's notifications
@@ -217,12 +219,20 @@ docker run --rm -v "$PWD/frontend:/app" -w /app node:22-alpine sh -c "npm ci && 
 - 422 empty/long name or non-object state, 409 a name the person already uses on that table (case-insensitive) or more than 50 views, 404 for another person's view
 
 ### Table dashboards (each table opens on its Dashboard tab; the grid is the Table tab, `?view=table`)
-- `GET /api/item-types/{slug}/dashboard?tz=<IANA>` → `{ summary: { records, draft, in_review, released, clean_pct }, charts: [{ id, title, kind, config, position, data }] }`
+- `GET /api/item-types/{slug}/dashboard?tz=<IANA>&filters=<JSON>` → `{ summary: { records, draft, in_review, released, clean_pct }, charts: [{ id, title, kind, config, position, data }] }`; `filters` (dashboard filters) narrow the summary and every chart; the browser keeps them in the page URL (`?filters=`)
+- Filter: `{ column, values?: [key|null], step?, min?, max? }`; `values` keeps records with any of those bucket keys (null = blank; date keys are the step's first day), `min`/`max` keep numbers or ISO dates in range (inclusive); 422 for unknown columns or ranges on non-number/date columns
 - `POST /api/item-types/{slug}/dashboard/charts` `{ title, kind, config }`; `PATCH|DELETE .../charts/{id}`; `PUT .../dashboard/order` `{ chart_ids }` (409 unless it names every chart once)
-- `bar`/`pie` config `{ group_by: <text|enum|boolean|record_link key> | "lifecycle_state", measure: count|sum|avg, value_field: <number key> }` (no `avg` on pie) → `data { buckets: [{ key, label, count, value }], measure, unit, records }`; enum and lifecycle buckets follow their order, others largest first, blank last; a multi-link record counts under each target
-- `line` config `{ series: [created|submitted|released], cumulative }` → `data { dates, series: [{ key, label, values }] }`, one point per day (in `tz`) from the first event to today, max 365 days; created = CREATE or a new-record IMPORT, released = RELEASE or APPROVE
-- `GET /api/item-types/{slug}/dashboard/records?group_by=&key=` → ids of the current records in one bar/slice (no `key` = blank bucket); the grid opens them via `?view=table&chart_by=&chart_key=&chart_label=`
+- Every kind except `line` takes `config.filters` (the chart's own conditions, on top of the dashboard's)
+- `bar`/`pie`/`table`/`trend` config `{ group_by: <text|enum|boolean|record_link|date key> | "lifecycle_state", step?: day|week|month|quarter|year (date columns, default month), split_by?, split_step?, measure: count|sum|avg|min|max, value_field: <number key> }` → `data { group, split?, series?, buckets: [{ key, label, count, value, parts? }], measure, unit, records }`; pie: count/sum only, no split; `trend` needs a date `group_by`, optional `cumulative` (count/sum); date buckets run first to last with empty steps filled (max 400), enum and lifecycle follow their order, others largest first, blank last; splits past 8 series fold into `__other__`; a multi-link record counts under each target
+- `scatter` config `{ x_field, y_field (number or date), color_by? }` → `data { x, y, color, series, points: [{ id, code, label, x, y, group }], records, plotted, truncated }` (max 2000 points)
+- `kpi` config `{ measure, value_field? }` → `data { value, records, measure, unit }`
+- `line` config `{ series: [created|submitted|released], cumulative }` → `data { dates, series: [{ key, label, values }] }`, one point per day (in `tz`) from the first event to today, max 365 days; created = CREATE or a new-record IMPORT, released = RELEASE or APPROVE; dashboard filters keep only the matching records' events
+- `GET /api/item-types/{slug}/dashboard/records?group_by=&step=&key=&split_by=&split_step=&split_key=&filters=` → ids of the current records in one bar/slice/part/cell (no `key` = blank bucket); the grid opens them via `?view=table&chart_sel=<JSON selection>&chart_label=`
+- `GET /api/item-types/{slug}/dashboard/values?column=` → `[{ key, label, count }]` for picking filter values
 - A chart whose column was removed returns `data: { problem }` instead of failing
+
+### Date columns
+- `data_type: "date"`; stored as `"YYYY-MM-DD"`; the API and import accept ISO (time dropped), day-first `D/M/YYYY` / `D.M.YYYY`, `D Mon YYYY`, `D-Mon-YYYY`; import guesses `date` when every cell parses
 
 ### Baselines
 - `POST /api/item-types/{slug}/baselines` `{ name, description?, item_ids? }` → summary; no `item_ids` = whole table at latest revisions (`scope: table`), else those records (`scope: selection`); 422 for empty name/ids or ids from another table, 409 for a name the table already uses (case-insensitive)
@@ -294,7 +304,11 @@ Status codes: 400 (malformed), 401 (`UNAUTHORIZED`, entra mode), 403 (`FORBIDDEN
 | 2026-12-12 | Import parses server-side (calamine/csv) and writes each row in its own savepoint; dry run rolls the whole transaction back | Same rules as the API, one bad row never blocks the rest, and the dry run is exactly what a commit would do |
 | 2026-12-12 | Empty import cells leave existing values alone when updating | An import never wipes data the sheet simply didn't carry |
 | 2026-12-12 | Dashboard charts are rows in `dashboard_charts` (per table, ordered); numbers are worked out on request over current records and the audit log, never stored | Charts can't go stale; no second copy of the data to keep in step |
-| 2026-12-12 | Charts are hand-written SVG with the dataviz palette (validated against the dark surface), not a chart library | No new dependency for CI's npm audit; marks, colours and hover follow one spec |
+| 2026-12-12 | Charts are hand-written SVG with the dataviz palette (validated against the dark surface), not a chart library | No new dependency for CI's npm audit; marks, colours and hover follow one spec (superseded below) |
+| 2026-12-12 | Dashboards draw with Apache ECharts (Apache-2.0, tree-shaken core, SVG renderer), keeping the dataviz palette | Replacing basic Tableau use needs stacked bars, trends, scatter, zoom and many more forms; ECharts is free with no paid tier, unlike AG Charts Enterprise |
+| 2026-12-12 | Chart numbers come from `routes/dashboards/engine.rs` over current records in memory (columns loaded once per request), not SQL per chart or a separate analytics store | Same rules for every chart kind and filter; fine at POC scale (thousands of records); materialized views or DuckDB only if real data is slow |
+| 2026-12-12 | Date columns are a field type storing ISO text in `properties`; input is read day-first for slash dates | Charts need real dates; day-first is a guess at the team's habit, ISO always works |
+| 2026-12-12 | Dashboard filters live in the page URL, not on the server | A filtered view can be shared as a link; nothing to store or audit |
 | 2026-12-12 | Demo seeder drives the API in-process (`seed.rs`), then spreads history over the past days | Seeded data passes every rule and carries real audit rows from all four users |
 | 2026-12-12 | Baselines copy each record's values and links into `baseline_items`; revision compare reads the revision rows live | Drafts are edited in place, so a baseline must keep its own copy; released revisions never change |
 | 2026-12-12 | Relationship map is a hand-written force layout in SVG (`lib/graphLayout.ts`), not a graph library; suspect links are amber, so table colours skip the amber palette slot | No new dependency for npm audit; amber already means suspect everywhere else in the app |

@@ -69,6 +69,7 @@ const DATA_TYPES = [
   { value: 'text', label: 'Text' },
   { value: 'number', label: 'Number' },
   { value: 'boolean', label: 'Boolean' },
+  { value: 'date', label: 'Date' },
   { value: 'enum', label: 'Enum (Options)' },
   { value: 'unit_number', label: 'Unit Number' },
   { value: 'record_link', label: 'Link to Table' },

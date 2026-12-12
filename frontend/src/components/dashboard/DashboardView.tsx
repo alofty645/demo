@@ -1,5 +1,5 @@
-import { useState } from 'react'
-import { Link, useNavigate } from 'react-router-dom'
+import { useMemo, useState } from 'react'
+import { Link, useNavigate, useSearchParams } from 'react-router-dom'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { toast } from 'sonner'
 import {
@@ -15,25 +15,75 @@ import {
 } from 'lucide-react'
 import { createChart, deleteChart, getDashboard, reorderCharts } from '@/api/client'
 import type {
-  ChartBucket,
+  ChartFilter,
   ChartInput,
+  ChartSelection,
   Dashboard,
   DashboardChartWithData,
   GroupedChartConfig,
   GroupedChartData,
   ItemTypeWithFields,
+  KpiChartData,
   ProgressChartData,
+  ScatterChartData,
 } from '@/api/types'
 import { Button } from '@/components/ui/button'
 import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip'
 import { cn } from '@/lib/utils'
-import { BarChart, GroupedTable, LineChart, PieChart, ProgressTable } from './charts'
+import {
+  BarChart,
+  KpiTile,
+  LineChart,
+  PieChart,
+  PivotTable,
+  ProgressTable,
+  ScatterChart,
+  ScatterTable,
+  TrendChart,
+  type BucketClick,
+} from './charts'
 import { ChartDialog } from './ChartDialog'
-import { LIFECYCLE_KEY, groupLabel, groupableFields } from '@/lib/dashboard'
+import { FilterChips } from './Filters'
+import {
+  LIFECYCLE_KEY,
+  OTHER_KEY,
+  dateFields,
+  describeFilter,
+  groupableFields,
+  measureName,
+  numericFields,
+} from '@/lib/dashboard'
 
-/** Starter charts for a table with none: lifecycle, its first choice column, progress. */
+/** Dashboard filters live in the URL (`?filters=`), so a filtered view can be shared as a link. */
+function useDashboardFilters() {
+  const [searchParams, setSearchParams] = useSearchParams()
+  const raw = searchParams.get('filters')
+  const filters = useMemo<ChartFilter[]>(() => {
+    try {
+      const parsed = raw ? JSON.parse(raw) : []
+      return Array.isArray(parsed) ? parsed : []
+    } catch {
+      return []
+    }
+  }, [raw])
+  const setFilters = (next: ChartFilter[]) =>
+    setSearchParams(
+      (prev) => {
+        const p = new URLSearchParams(prev)
+        if (next.length) p.set('filters', JSON.stringify(next))
+        else p.delete('filters')
+        return p
+      },
+      { replace: true }
+    )
+  return [filters, setFilters] as const
+}
+
+/** Starter charts for a table with none: progress, lifecycle, its first choice column, a date trend, a total. */
 function suggestedCharts(itemType: ItemTypeWithFields): ChartInput[] {
   const firstChoice = groupableFields(itemType).find((f) => f.data_type === 'enum')
+  const firstDate = dateFields(itemType)[0]
+  const firstNumber = numericFields(itemType)[0]
   return [
     {
       title: `${itemType.name} progress over time`,
@@ -54,6 +104,24 @@ function suggestedCharts(itemType: ItemTypeWithFields): ChartInput[] {
           },
         ]
       : []),
+    ...(firstDate
+      ? [
+          {
+            title: `${itemType.name} by ${firstDate.name.toLowerCase()}`,
+            kind: 'trend' as const,
+            config: { group_by: firstDate.key, step: 'month' as const, cumulative: false },
+          },
+        ]
+      : []),
+    ...(firstNumber
+      ? [
+          {
+            title: `Total ${firstNumber.name.toLowerCase()}`,
+            kind: 'kpi' as const,
+            config: { measure: 'sum' as const, value_field: firstNumber.key },
+          },
+        ]
+      : []),
   ]
 }
 
@@ -63,9 +131,11 @@ export function DashboardView({ itemType }: { itemType: ItemTypeWithFields }) {
   const [dialogOpen, setDialogOpen] = useState(false)
   const [editing, setEditing] = useState<DashboardChartWithData | null>(null)
 
+  const [filters, setFilters] = useDashboardFilters()
   const { data, isLoading, isError, error } = useQuery({
-    queryKey: ['dashboard', slug],
-    queryFn: () => getDashboard(slug),
+    queryKey: ['dashboard', slug, filters],
+    queryFn: () => getDashboard(slug, filters),
+    placeholderData: (prev) => prev,
   })
 
   const refresh = () => queryClient.invalidateQueries({ queryKey: ['dashboard', slug] })
@@ -112,6 +182,24 @@ export function DashboardView({ itemType }: { itemType: ItemTypeWithFields }) {
     },
   })
 
+  const card = (chart: DashboardChartWithData, i: number) => (
+    <ChartCard
+      key={chart.id}
+      chart={chart}
+      itemType={itemType}
+      isFirst={i === 0}
+      isLast={i === (data?.charts.length ?? 0) - 1}
+      onEdit={() => {
+        setEditing(chart)
+        setDialogOpen(true)
+      }}
+      onDelete={() => remove.mutate(chart)}
+      onMove={(dir) => move.mutate({ from: i, to: i + dir })}
+      dashboardFilters={filters}
+      onFilter={(add) => setFilters([...filters, ...add])}
+    />
+  )
+
   const openNew = () => {
     setEditing(null)
     setDialogOpen(true)
@@ -130,7 +218,13 @@ export function DashboardView({ itemType }: { itemType: ItemTypeWithFields }) {
 
   return (
     <div className="p-4 space-y-4">
-      <SummaryRow slug={slug} summary={data.summary} />
+      <FilterChips
+        itemType={itemType}
+        filters={filters}
+        onChange={setFilters}
+        addLabel={filters.length ? 'Add filter' : 'Filter dashboard'}
+      />
+      <SummaryRow slug={slug} summary={data.summary} filtered={filters.length > 0} />
 
       <div className="flex items-center justify-between">
         <h3 className="text-sm font-medium text-muted-foreground">Charts</h3>
@@ -145,7 +239,8 @@ export function DashboardView({ itemType }: { itemType: ItemTypeWithFields }) {
           <BarChart3 className="h-8 w-8 mx-auto text-muted-foreground" />
           <div className="font-medium">No charts yet</div>
           <p className="text-sm text-muted-foreground max-w-md mx-auto">
-            Count records by any column, or track how many were created and released over time.
+            Count, add up or average records by any column, follow dates over time, or compare two
+            numbers.
           </p>
           <div className="flex justify-center gap-2">
             <Button
@@ -163,23 +258,16 @@ export function DashboardView({ itemType }: { itemType: ItemTypeWithFields }) {
           </div>
         </div>
       ) : (
-        <div className="grid gap-4 lg:grid-cols-2">
-          {data.charts.map((chart, i) => (
-            <ChartCard
-              key={chart.id}
-              chart={chart}
-              itemType={itemType}
-              isFirst={i === 0}
-              isLast={i === data.charts.length - 1}
-              onEdit={() => {
-                setEditing(chart)
-                setDialogOpen(true)
-              }}
-              onDelete={() => remove.mutate(chart)}
-              onMove={(dir) => move.mutate({ from: i, to: i + dir })}
-            />
-          ))}
-        </div>
+        <>
+          {data.charts.some((c) => c.kind === 'kpi') && (
+            <div className="grid gap-4 grid-cols-2 lg:grid-cols-4">
+              {data.charts.map((chart, i) => chart.kind === 'kpi' && card(chart, i))}
+            </div>
+          )}
+          <div className="grid gap-4 lg:grid-cols-2">
+            {data.charts.map((chart, i) => chart.kind !== 'kpi' && card(chart, i))}
+          </div>
+        </>
       )}
 
       <ChartDialog
@@ -192,9 +280,17 @@ export function DashboardView({ itemType }: { itemType: ItemTypeWithFields }) {
   )
 }
 
-function SummaryRow({ slug, summary }: { slug: string; summary: Dashboard['summary'] }) {
+function SummaryRow({
+  slug,
+  summary,
+  filtered,
+}: {
+  slug: string
+  summary: Dashboard['summary']
+  filtered: boolean
+}) {
   const tiles = [
-    { label: 'Records', value: summary.records.toLocaleString() },
+    { label: filtered ? 'Records (filtered)' : 'Records', value: summary.records.toLocaleString() },
     { label: 'Draft', value: summary.draft.toLocaleString() },
     { label: 'In review', value: summary.in_review.toLocaleString() },
     { label: 'Released', value: summary.released.toLocaleString() },
@@ -268,6 +364,8 @@ function ChartCard({
   onEdit,
   onDelete,
   onMove,
+  dashboardFilters,
+  onFilter,
 }: {
   chart: DashboardChartWithData
   itemType: ItemTypeWithFields
@@ -276,51 +374,169 @@ function ChartCard({
   onEdit: () => void
   onDelete: () => void
   onMove: (dir: -1 | 1) => void
+  dashboardFilters: ChartFilter[]
+  onFilter: (filters: ChartFilter[]) => void
 }) {
   const [asTable, setAsTable] = useState(false)
+  const [menu, setMenu] = useState<BucketClick | null>(null)
   const navigate = useNavigate()
-  // A bar or slice opens the Table tab showing just its records
-  const openBucket = (bucket: ChartBucket) => {
+  const problem = 'problem' in chart.data ? chart.data.problem : null
+  const grouped = ['bar', 'pie', 'table', 'trend'].includes(chart.kind)
+  const config = chart.config as GroupedChartConfig
+  const chartFilters = (chart.config as { filters?: ChartFilter[] }).filters ?? []
+
+  // What one bar, slice, part or cell stands for: its records, and filters for it
+  const selectionOf = (click: BucketClick) => {
+    const data = chart.data as GroupedChartData
+    const part = click.part !== null ? data.series?.[click.part] : undefined
+    const sel: ChartSelection = {
+      group_by: config.group_by,
+      step: config.step,
+      key: click.bucket.key,
+      ...(part
+        ? { split_by: config.split_by, split_step: config.split_step, split_key: part.key }
+        : {}),
+      filters: [...chartFilters, ...dashboardFilters],
+    }
+    const add: ChartFilter[] = [
+      {
+        column: config.group_by,
+        ...(config.step ? { step: config.step } : {}),
+        values: [click.bucket.key],
+      },
+      ...(part && config.split_by && part.key !== OTHER_KEY
+        ? [
+            {
+              column: config.split_by,
+              ...(config.split_step ? { step: config.split_step } : {}),
+              values: [part.key],
+            },
+          ]
+        : []),
+    ]
+    const label = part ? `${click.bucket.label} · ${part.label}` : click.bucket.label
+    const count = part ? (click.bucket.parts?.[click.part!]?.count ?? 0) : click.bucket.count
+    return { sel, add, label, count }
+  }
+
+  const openRecords = (sel: ChartSelection, label: string) => {
     const params = new URLSearchParams({
       view: 'table',
-      chart_by: (chart.config as GroupedChartConfig).group_by,
-      chart_label: bucket.label,
+      chart_sel: JSON.stringify(sel),
+      chart_label: label,
     })
-    if (bucket.key !== null) params.set('chart_key', bucket.key)
     navigate(`/t/${itemType.slug}?${params}`)
   }
-  const problem = 'problem' in chart.data ? chart.data.problem : null
-  const group =
-    chart.kind === 'line'
-      ? null
-      : groupLabel(itemType, (chart.config as GroupedChartConfig).group_by)
 
   let subtitle = ''
   if (problem) subtitle = 'Needs fixing'
   else if (chart.kind === 'line') {
     const d = chart.data as ProgressChartData
     subtitle = d.cumulative ? 'Running total per day' : 'Per day'
+  } else if (chart.kind === 'scatter') {
+    const d = chart.data as ScatterChartData
+    subtitle = `${d.y.name} against ${d.x.name}${d.color ? `, coloured by ${d.color.toLowerCase()}` : ''}`
+  } else if (chart.kind === 'kpi') {
+    subtitle = ''
   } else {
     const d = chart.data as GroupedChartData
-    subtitle = `By ${group?.toLowerCase()} · ${d.records.toLocaleString()} current records`
+    const by = d.group.step
+      ? `${d.group.name.toLowerCase()} (by ${d.group.step})`
+      : d.group.name.toLowerCase()
+    const split = d.split ? ` and ${d.split.name.toLowerCase()}` : ''
+    subtitle = `${measureName(d.measure, d.value_field)} by ${by}${split} · ${d.records.toLocaleString()} records`
   }
+  if (chartFilters.length && !problem) {
+    subtitle += `${subtitle ? ' · ' : ''}only ${chartFilters.map((f) => describeFilter(itemType, f)).join('; ')}`
+  }
+
+  const onSelect = (click: BucketClick) => setMenu(click)
+  const wide = chart.kind === 'line' || chart.kind === 'trend' || chart.kind === 'table'
+
+  let body: React.ReactNode
+  if (problem) {
+    body = (
+      <div className="flex items-center gap-2 text-sm text-warning py-6">
+        <AlertTriangle className="h-4 w-4" />
+        {problem}{' '}
+        <button className="underline" onClick={onEdit}>
+          Edit the chart
+        </button>
+      </div>
+    )
+  } else if (chart.kind === 'line') {
+    const d = chart.data as ProgressChartData
+    body = asTable ? <ProgressTable data={d} /> : <LineChart data={d} />
+  } else if (chart.kind === 'kpi') {
+    body = <KpiTile data={chart.data as KpiChartData} />
+  } else if (chart.kind === 'scatter') {
+    const d = chart.data as ScatterChartData
+    body =
+      d.points.length === 0 ? (
+        <p className="text-sm text-muted-foreground py-6">
+          No records have both {d.x.name.toLowerCase()} and {d.y.name.toLowerCase()} yet.
+        </p>
+      ) : asTable ? (
+        <ScatterTable data={d} />
+      ) : (
+        <ScatterChart
+          data={d}
+          onSelect={(p) => navigate(`/t/${itemType.slug}?view=table&item=${p.id}`)}
+        />
+      )
+  } else {
+    const d = chart.data as GroupedChartData
+    body =
+      d.buckets.length === 0 ? (
+        <p className="text-sm text-muted-foreground py-6">No records match.</p>
+      ) : asTable || chart.kind === 'table' ? (
+        <PivotTable data={d} heat={chart.kind === 'table'} onSelect={onSelect} />
+      ) : chart.kind === 'pie' ? (
+        <PieChart data={d} onSelect={onSelect} />
+      ) : chart.kind === 'trend' ? (
+        <TrendChart data={d} cumulative={!!config.cumulative} onSelect={onSelect} />
+      ) : (
+        <BarChart data={d} onSelect={onSelect} />
+      )
+  }
+
+  const picked = menu && grouped ? selectionOf(menu) : null
 
   return (
     <div
       className={cn(
-        'border rounded-xl p-4 bg-card min-w-0 group/card',
-        chart.kind === 'line' && 'lg:col-span-2'
+        'border rounded-xl p-4 bg-card min-w-0 group/card relative',
+        wide && 'lg:col-span-2'
       )}
     >
-      <div className="flex items-start justify-between gap-2 mb-3">
+      <div className={cn('flex items-start justify-between gap-2', chart.kind !== 'kpi' && 'mb-3')}>
         <div className="min-w-0">
-          <div className="font-medium truncate">{chart.title}</div>
-          <div className="text-xs text-muted-foreground">{subtitle}</div>
+          <div className={cn('font-medium', chart.kind === 'kpi' ? 'text-sm' : 'truncate')}>
+            {chart.title}
+          </div>
+          {subtitle && (
+            <div className="text-xs text-muted-foreground truncate" title={subtitle}>
+              {subtitle}
+            </div>
+          )}
         </div>
-        <div className="flex shrink-0 opacity-60 group-hover/card:opacity-100 focus-within:opacity-100 transition-opacity">
-          <IconButton label="Show as table" onClick={() => setAsTable((v) => !v)} active={asTable}>
-            <Table2 className="h-3.5 w-3.5" />
-          </IconButton>
+        <div
+          className={cn(
+            'flex shrink-0 transition-opacity group-hover/card:opacity-100 focus-within:opacity-100',
+            chart.kind === 'kpi'
+              ? 'absolute right-2 top-2 opacity-0 bg-card rounded-md'
+              : 'opacity-60'
+          )}
+        >
+          {chart.kind !== 'kpi' && chart.kind !== 'table' && (
+            <IconButton
+              label="Show as table"
+              onClick={() => setAsTable((v) => !v)}
+              active={asTable}
+            >
+              <Table2 className="h-3.5 w-3.5" />
+            </IconButton>
+          )}
           <IconButton label="Move earlier" onClick={() => onMove(-1)} disabled={isFirst}>
             <ArrowLeft className="h-3.5 w-3.5" />
           </IconButton>
@@ -336,29 +552,45 @@ function ChartCard({
         </div>
       </div>
 
-      {problem ? (
-        <div className="flex items-center gap-2 text-sm text-warning py-6">
-          <AlertTriangle className="h-4 w-4" />
-          {problem}{' '}
-          <button className="underline" onClick={onEdit}>
-            Edit the chart
-          </button>
-        </div>
-      ) : chart.kind === 'line' ? (
-        asTable ? (
-          <ProgressTable data={chart.data as ProgressChartData} />
-        ) : (
-          <LineChart data={chart.data as ProgressChartData} />
-        )
-      ) : (chart.data as GroupedChartData).buckets.length === 0 ? (
-        <p className="text-sm text-muted-foreground py-6">No records yet.</p>
-      ) : asTable ? (
-        <GroupedTable data={chart.data as GroupedChartData} groupLabel={group ?? ''} />
-      ) : chart.kind === 'pie' ? (
-        <PieChart data={chart.data as GroupedChartData} onSelect={openBucket} />
-      ) : (
-        <BarChart data={chart.data as GroupedChartData} onSelect={openBucket} />
-      )}
+      <div className="relative" data-chart-box>
+        {body}
+        {picked && menu && (
+          <>
+            <div className="fixed inset-0 z-20" onClick={() => setMenu(null)} />
+            <div
+              role="menu"
+              className="absolute z-30 min-w-52 rounded-md border bg-popover p-1 shadow-lg text-sm"
+              style={{ left: Math.max(0, menu.x - 8), top: menu.y + 8 }}
+              onKeyDown={(e) => e.key === 'Escape' && setMenu(null)}
+            >
+              <div className="px-2 py-1 text-xs text-muted-foreground truncate max-w-64">
+                {picked.label}
+              </div>
+              <button
+                role="menuitem"
+                autoFocus
+                className="w-full text-left px-2 py-1.5 rounded hover:bg-accent focus:bg-accent outline-none"
+                onClick={() => {
+                  setMenu(null)
+                  onFilter(picked.add)
+                }}
+              >
+                Filter dashboard to this
+              </button>
+              <button
+                role="menuitem"
+                className="w-full text-left px-2 py-1.5 rounded hover:bg-accent focus:bg-accent outline-none"
+                onClick={() => {
+                  setMenu(null)
+                  openRecords(picked.sel, picked.label)
+                }}
+              >
+                Open {picked.count.toLocaleString()} {picked.count === 1 ? 'record' : 'records'}
+              </button>
+            </div>
+          </>
+        )}
+      </div>
     </div>
   )
 }

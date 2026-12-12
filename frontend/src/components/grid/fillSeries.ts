@@ -5,9 +5,13 @@
  * - Numbers: one cell copies; two or more continue the trend (1, 2 → 3, 4).
  * - Text ending in a number ("PRT-001"): counts on, keeping the padding
  *   (PRT-002, PRT-003); two or more cells keep their step (A-10, A-20 → A-30).
+ * - Dates: one cell counts on a day at a time; two or more keep their step in days.
  * - Anything else (choices, yes/no, plain text, mixed or blank cells): the
  *   block repeats.
  */
+const ISO_DATE = /^\d{4}-\d{2}-\d{2}$/
+const DAY = 86_400_000
+
 export function fillSeries(source: unknown[], count: number, dataType: string): unknown[] {
   if (count <= 0 || source.length === 0) return []
   const repeat = () => Array.from({ length: count }, (_, i) => source[i % source.length])
@@ -20,6 +24,21 @@ export function fillSeries(source: unknown[], count: number, dataType: string): 
     const decimals = Math.max(...values.map(decimalPlaces), decimalPlaces(step))
     const last = values[values.length - 1]
     return Array.from({ length: count }, (_, i) => round(last + step * (i + 1), decimals))
+  }
+
+  if (dataType === 'date') {
+    const days = source.map((v) =>
+      typeof v === 'string' && ISO_DATE.test(v) ? Date.parse(`${v}T00:00:00Z`) / DAY : null
+    )
+    if (days.some((d) => d === null)) return repeat()
+    const values = days as number[]
+    const step =
+      values.length === 1 ? 1 : (values[values.length - 1] - values[0]) / (values.length - 1)
+    if (!Number.isInteger(step)) return repeat()
+    const last = values[values.length - 1]
+    return Array.from({ length: count }, (_, i) =>
+      new Date((last + step * (i + 1)) * DAY).toISOString().slice(0, 10)
+    )
   }
 
   if (dataType === 'text') {

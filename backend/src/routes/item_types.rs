@@ -394,6 +394,7 @@ async fn create_field_internal(
         "unit_number",
         "record_link",
         "lookup",
+        "date",
     ];
     if !valid_types.contains(&input.data_type.as_str()) {
         return Err(AppError::field(

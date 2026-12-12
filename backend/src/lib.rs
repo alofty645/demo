@@ -3,6 +3,7 @@ pub mod approvals;
 pub mod audit;
 pub mod auth;
 pub mod data_quality;
+pub mod dates;
 pub mod error;
 pub mod graph_engine;
 pub mod import;
@@ -130,6 +131,10 @@ pub fn build_router_with_auth(pool: PgPool, mode: auth::AuthMode) -> Router {
         .route(
             "/api/item-types/{slug}/dashboard/records",
             get(routes::dashboards::bucket_records),
+        )
+        .route(
+            "/api/item-types/{slug}/dashboard/values",
+            get(routes::dashboards::column_values),
         )
         .route(
             "/api/item-types/{slug}/dashboard/order",

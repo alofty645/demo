@@ -23,7 +23,9 @@ import type {
   QualityReport,
   IssueKind,
   BulkUpdateRow,
+  ChartFilter,
   ChartInput,
+  ChartSelection,
   Dashboard,
   DashboardChart,
   RevisionHistoryEntry,
@@ -491,11 +493,11 @@ export async function bulkUpdateItems(
 // Dashboards
 
 /** A table's dashboard: summary counts and each saved chart with its data. */
-export async function getDashboard(slug: string): Promise<Dashboard> {
+export async function getDashboard(slug: string, filters: ChartFilter[] = []): Promise<Dashboard> {
   const tz = Intl.DateTimeFormat().resolvedOptions().timeZone
-  const response = await apiFetch(
-    `${API_BASE}/item-types/${slug}/dashboard?tz=${encodeURIComponent(tz)}`
-  )
+  const params = new URLSearchParams({ tz })
+  if (filters.length) params.set('filters', JSON.stringify(filters))
+  const response = await apiFetch(`${API_BASE}/item-types/${slug}/dashboard?${params}`)
   return handleResponse(response)
 }
 
@@ -528,15 +530,28 @@ export async function deleteChart(slug: string, id: string): Promise<void> {
   await handleResponse(response)
 }
 
-/** Ids of the current records in one bar or slice; a null key is the blank bucket. */
-export async function getBucketRecords(
-  slug: string,
-  groupBy: string,
-  key: string | null
-): Promise<string[]> {
-  const params = new URLSearchParams({ group_by: groupBy })
-  if (key !== null) params.set('key', key)
+/** Ids of the current records in one bar, slice, stacked part or pivot cell. */
+export async function getBucketRecords(slug: string, sel: ChartSelection): Promise<string[]> {
+  const params = new URLSearchParams({ group_by: sel.group_by })
+  if (sel.step) params.set('step', sel.step)
+  if (sel.key !== null) params.set('key', sel.key)
+  if (sel.split_by) {
+    params.set('split_by', sel.split_by)
+    if (sel.split_step) params.set('split_step', sel.split_step)
+    if (sel.split_key != null) params.set('split_key', sel.split_key)
+  }
+  if (sel.filters?.length) params.set('filters', JSON.stringify(sel.filters))
   const response = await apiFetch(`${API_BASE}/item-types/${slug}/dashboard/records?${params}`)
+  return handleResponse(response)
+}
+
+/** The values a column holds across current records, with counts, for picking filter values. */
+export async function getColumnValues(
+  slug: string,
+  column: string
+): Promise<{ key: string | null; label: string; count: number }[]> {
+  const params = new URLSearchParams({ column })
+  const response = await apiFetch(`${API_BASE}/item-types/${slug}/dashboard/values?${params}`)
   return handleResponse(response)
 }
 
