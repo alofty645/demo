@@ -32,13 +32,31 @@ pub fn build_router(pool: PgPool) -> Router {
         .route("/api/search", get(routes::search::search))
         // Item Types
         .route("/api/item-types", get(routes::item_types::list_item_types))
-        .route("/api/item-types", post(routes::item_types::create_item_type))
-        .route("/api/item-types/{slug}", get(routes::item_types::get_item_type))
-        .route("/api/item-types/{slug}/fields", post(routes::item_types::create_field))
-        .route("/api/item-types/{slug}/fields/{field_id}", delete(routes::item_types::delete_field))
+        .route(
+            "/api/item-types",
+            post(routes::item_types::create_item_type),
+        )
+        .route(
+            "/api/item-types/{slug}",
+            get(routes::item_types::get_item_type),
+        )
+        .route(
+            "/api/item-types/{slug}/fields",
+            post(routes::item_types::create_field),
+        )
+        .route(
+            "/api/item-types/{slug}/fields/{field_id}",
+            delete(routes::item_types::delete_field),
+        )
         // Items by type
-        .route("/api/item-types/{slug}/items", get(routes::items::list_items))
-        .route("/api/item-types/{slug}/items", post(routes::items::create_item))
+        .route(
+            "/api/item-types/{slug}/items",
+            get(routes::items::list_items),
+        )
+        .route(
+            "/api/item-types/{slug}/items",
+            post(routes::items::create_item),
+        )
         // Items by ID
         .route("/api/items/{id}", get(routes::items::get_item))
         .route("/api/items/{id}", patch(routes::items::update_item))
@@ -47,7 +65,10 @@ pub fn build_router(pool: PgPool) -> Router {
         .route("/api/items/{id}/graph", get(routes::items::get_item_graph))
         .route("/api/items/{id}/audit", get(routes::items::get_item_audit))
         // Links
-        .route("/api/links/{id}/clear-suspect", post(routes::items::clear_suspect))
+        .route(
+            "/api/links/{id}/clear-suspect",
+            post(routes::items::clear_suspect),
+        )
         .layer(cors)
         .layer(TraceLayer::new_for_http())
         .with_state(pool)

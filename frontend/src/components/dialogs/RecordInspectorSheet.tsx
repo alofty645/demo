@@ -678,7 +678,7 @@ function FieldInput({
         </div>
       )
 
-    case 'unit_number':
+    case 'unit_number': {
       const unitVal = value as { value?: number; unit?: string } | number | null
       const numValue = typeof unitVal === 'object' ? unitVal?.value : unitVal
       return (
@@ -700,8 +700,9 @@ function FieldInput({
           </div>
         </div>
       )
+    }
 
-    case 'record_link':
+    case 'record_link': {
       const currentTarget = pendingLink !== undefined ? pendingLink : linkValue?.target_id
       return (
         <div className="grid gap-2">
@@ -738,6 +739,7 @@ function FieldInput({
           </Select>
         </div>
       )
+    }
 
     default:
       return null
