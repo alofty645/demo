@@ -24,7 +24,7 @@ pub(crate) async fn load_item_for_update(
 pub(crate) async fn load_item_type(pool: &PgPool, item_type_id: Uuid) -> AppResult<ItemType> {
     Ok(sqlx::query_as::<_, ItemType>(
         r#"SELECT id, name, slug, code_prefix, description, icon, label_field_key,
-                  next_item_number, is_external, external_source, created_at
+                  next_item_number, is_external, external_source, created_at, id_mode
            FROM item_types WHERE id = $1"#,
     )
     .bind(item_type_id)
@@ -46,7 +46,7 @@ pub(crate) async fn fetch_hydrated(pool: &PgPool, id: Uuid) -> AppResult<Hydrate
 pub(crate) async fn get_item_type_by_slug(pool: &PgPool, slug: &str) -> AppResult<ItemType> {
     sqlx::query_as::<_, ItemType>(
         r#"SELECT id, name, slug, code_prefix, description, icon, label_field_key,
-                  next_item_number, is_external, external_source, created_at
+                  next_item_number, is_external, external_source, created_at, id_mode
            FROM item_types WHERE slug = $1"#,
     )
     .bind(slug)
@@ -83,8 +83,8 @@ pub(crate) async fn hydrate_item(
     // Get links
     let links_data = sqlx::query_as::<_, ItemLink>(
         r#"SELECT id, source_item_id, source_field_key, target_item_id,
-                  pinned_target_revision, is_suspect, metadata, created_at
-           FROM item_links WHERE source_item_id = $1"#,
+                  pinned_target_revision, is_suspect, metadata, created_at, position
+           FROM item_links WHERE source_item_id = $1 ORDER BY source_field_key, position"#,
     )
     .bind(item.id)
     .fetch_all(pool)
@@ -104,7 +104,7 @@ pub(crate) async fn hydrate_item(
 
         let target_type = sqlx::query_as::<_, ItemType>(
             r#"SELECT id, name, slug, code_prefix, description, icon, label_field_key,
-                      next_item_number, is_external, external_source, created_at
+                      next_item_number, is_external, external_source, created_at, id_mode
                FROM item_types WHERE id = $1"#,
         )
         .bind(target.item_type_id)
@@ -133,20 +133,33 @@ pub(crate) async fn hydrate_item(
             serde_json::Value::Null
         };
 
-        links.insert(
-            link.source_field_key.clone(),
-            serde_json::json!({
-                "link_id": link.id,
-                "target_id": target.id,
-                "target_item_code": target.item_code,
-                "target_revision": target.revision,
-                "target_label": target_label,
-                "display_value": display_value,
-                "target_type_slug": target_type.slug,
-                "is_suspect": link.is_suspect,
-                "pinned_target_revision": link.pinned_target_revision
-            }),
-        );
+        let hydrated = serde_json::json!({
+            "link_id": link.id,
+            "target_id": target.id,
+            "target_item_code": target.item_code,
+            "target_revision": target.revision,
+            "target_label": target_label,
+            "display_value": display_value,
+            "target_type_slug": target_type.slug,
+            "is_suspect": link.is_suspect,
+            "pinned_target_revision": link.pinned_target_revision
+        });
+
+        // Multi-record fields hydrate to an array in link order
+        let multi = field_map
+            .get(link.source_field_key.as_str())
+            .map(|f| graph_engine::allows_multiple(f))
+            .unwrap_or(false);
+        if multi {
+            links
+                .entry(link.source_field_key.clone())
+                .or_insert_with(|| serde_json::Value::Array(Vec::new()))
+                .as_array_mut()
+                .expect("multi link entries are arrays")
+                .push(hydrated);
+        } else {
+            links.insert(link.source_field_key.clone(), hydrated);
+        }
     }
 
     let lookups = graph_engine::compute_lookups(pool, &item, fields, 0).await?;

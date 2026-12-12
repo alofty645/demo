@@ -1,5 +1,6 @@
 pub mod actor;
 pub mod audit;
+pub mod data_quality;
 pub mod error;
 pub mod graph_engine;
 pub mod models;
@@ -47,6 +48,10 @@ pub fn build_router(pool: PgPool) -> Router {
         .route(
             "/api/item-types/{slug}/fields/{field_id}",
             delete(routes::item_types::delete_field),
+        )
+        .route(
+            "/api/item-types/{slug}/fields/{field_id}",
+            patch(routes::item_types::update_field),
         )
         // Items by type
         .route(

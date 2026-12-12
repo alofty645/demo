@@ -14,8 +14,8 @@ use crate::audit::{insert_audit, insert_outbox};
 use crate::error::{AppError, AppResult};
 use crate::models::{FieldDefinition, Item, ItemLink, ITEM_COLUMNS};
 
-const LINK_COLUMNS: &str = "id, source_item_id, source_field_key, target_item_id, \
-     pinned_target_revision, is_suspect, metadata, created_at";
+pub const LINK_COLUMNS: &str = "id, source_item_id, source_field_key, target_item_id, \
+     pinned_target_revision, is_suspect, metadata, created_at, position";
 
 fn validation_error(field_key: &str, message: &str) -> AppError {
     AppError::Validation(
@@ -30,34 +30,77 @@ pub fn parse_target_id(field_key: &str, target_id_str: &str) -> AppResult<Uuid> 
     Uuid::parse_str(target_id_str).map_err(|_| validation_error(field_key, "Invalid UUID"))
 }
 
-/// Parse one entry of a PATCH `links` object: null clears the link, a UUID
-/// string sets it, anything else is a validation error.
-pub fn parse_link_value(field_key: &str, value: &serde_json::Value) -> AppResult<Option<Uuid>> {
-    if value.is_null() {
-        return Ok(None);
-    }
-    let s = value
-        .as_str()
-        .ok_or_else(|| validation_error(field_key, "Must be a UUID string or null"))?;
-    parse_target_id(field_key, s).map(Some)
+/// Whether a `record_link` field may hold several targets.
+pub fn allows_multiple(field: &FieldDefinition) -> bool {
+    field
+        .config
+        .get("allow_multiple")
+        .and_then(|v| v.as_bool())
+        .unwrap_or(false)
 }
 
-/// Create one outbound link from `source_id` via the `record_link` field
-/// `field_key`. The target must exist, be of the field's configured type, and
-/// be the latest revision.
-pub async fn create_link(
-    conn: &mut PgConnection,
-    pool: &PgPool,
-    source_id: Uuid,
+/// Find the `record_link` field a `links` payload key refers to.
+pub fn link_field<'a>(
+    fields: &'a [FieldDefinition],
     field_key: &str,
-    target_id: Uuid,
-    fields: &[FieldDefinition],
-) -> AppResult<()> {
-    let field = fields
+) -> AppResult<&'a FieldDefinition> {
+    fields
         .iter()
         .find(|f| f.key == field_key && f.data_type == "record_link")
-        .ok_or_else(|| validation_error(field_key, "Not a record_link field"))?;
+        .ok_or_else(|| validation_error(field_key, "Not a record_link field"))
+}
 
+/// Parse one entry of a `links` payload into the ordered target list.
+/// Null clears the field. A single-record field takes one UUID string; a
+/// multi-record field takes an array of UUID strings (a bare string is
+/// accepted as a one-element list). The same target twice is rejected.
+pub fn parse_link_targets(
+    field: &FieldDefinition,
+    value: &serde_json::Value,
+) -> AppResult<Vec<Uuid>> {
+    let key = field.key.as_str();
+    match value {
+        serde_json::Value::Null => Ok(Vec::new()),
+        serde_json::Value::String(s) => Ok(vec![parse_target_id(key, s)?]),
+        serde_json::Value::Array(values) => {
+            if !allows_multiple(field) {
+                return Err(validation_error(
+                    key,
+                    "This column holds one record; send a single ID, not a list",
+                ));
+            }
+            let mut targets = Vec::with_capacity(values.len());
+            for v in values {
+                let s = v
+                    .as_str()
+                    .ok_or_else(|| validation_error(key, "Must be a list of record IDs"))?;
+                let id = parse_target_id(key, s)?;
+                if targets.contains(&id) {
+                    return Err(validation_error(key, "The same record is linked twice"));
+                }
+                targets.push(id);
+            }
+            Ok(targets)
+        }
+        _ => Err(validation_error(
+            key,
+            if allows_multiple(field) {
+                "Must be a list of record IDs or null"
+            } else {
+                "Must be a UUID string or null"
+            },
+        )),
+    }
+}
+
+/// Check that `target_id` may be linked from `field`: it exists, is of the
+/// field's configured table, and is the latest revision.
+async fn check_link_target(
+    conn: &mut PgConnection,
+    field: &FieldDefinition,
+    target_id: Uuid,
+) -> AppResult<()> {
+    let field_key = field.key.as_str();
     let target_type_id = field
         .config
         .get("target_item_type_id")
@@ -68,7 +111,7 @@ pub async fn create_link(
     let target =
         sqlx::query_as::<_, Item>(&format!("SELECT {} FROM items WHERE id = $1", ITEM_COLUMNS))
             .bind(target_id)
-            .fetch_optional(pool)
+            .fetch_optional(&mut *conn)
             .await?
             .ok_or_else(|| validation_error(field_key, "Target item not found"))?;
 
@@ -84,89 +127,131 @@ pub async fn create_link(
             "Target must be the latest revision",
         ));
     }
-
-    sqlx::query(
-        r#"INSERT INTO item_links (id, source_item_id, source_field_key, target_item_id)
-           VALUES ($1, $2, $3, $4)"#,
-    )
-    .bind(Uuid::now_v7())
-    .bind(source_id)
-    .bind(field_key)
-    .bind(target_id)
-    .execute(conn)
-    .await?;
-
     Ok(())
 }
 
-/// Point `source_id`'s `field_key` link at `new_target` (or remove it when
-/// `None`), writing ADD_LINK / UPDATE_FIELD / REMOVE_LINK audit rows.
-/// Returns whether anything changed.
+/// Replace the targets of `source_id`'s `field` link with `targets`, in
+/// order, and return whether anything changed. Each added target writes an
+/// ADD_LINK audit row and each removed one a REMOVE_LINK row; on a
+/// single-record field a swap is one UPDATE_FIELD row with old and new IDs.
+/// Kept links keep their pin and suspect flag; only their position moves.
 #[allow(clippy::too_many_arguments)]
-pub async fn set_link(
+pub async fn create_links_for_field(
     conn: &mut PgConnection,
     actor: &Actor,
-    pool: &PgPool,
     source_id: Uuid,
-    field_key: &str,
-    new_target: Option<Uuid>,
-    fields: &[FieldDefinition],
+    field: &FieldDefinition,
+    targets: &[Uuid],
     now: DateTime<Utc>,
 ) -> AppResult<bool> {
+    let field_key = field.key.as_str();
+    if targets.len() > 1 && !allows_multiple(field) {
+        return Err(validation_error(
+            field_key,
+            "This column holds one record; send a single ID, not a list",
+        ));
+    }
+
     let existing = sqlx::query_as::<_, ItemLink>(&format!(
-        "SELECT {} FROM item_links WHERE source_item_id = $1 AND source_field_key = $2",
+        "SELECT {} FROM item_links WHERE source_item_id = $1 AND source_field_key = $2 ORDER BY position",
         LINK_COLUMNS
     ))
     .bind(source_id)
     .bind(field_key)
-    .fetch_optional(&mut *conn)
+    .fetch_all(&mut *conn)
     .await?;
 
-    if existing.as_ref().map(|l| l.target_item_id) == new_target {
+    let existing_targets: Vec<Uuid> = existing.iter().map(|l| l.target_item_id).collect();
+    if existing_targets == targets {
         return Ok(false);
     }
 
-    if let Some(ref old) = existing {
+    let added: Vec<Uuid> = targets
+        .iter()
+        .copied()
+        .filter(|t| !existing_targets.contains(t))
+        .collect();
+    for target_id in &added {
+        check_link_target(&mut *conn, field, *target_id).await?;
+    }
+
+    let removed: Vec<&ItemLink> = existing
+        .iter()
+        .filter(|l| !targets.contains(&l.target_item_id))
+        .collect();
+    for link in &removed {
         sqlx::query("DELETE FROM item_links WHERE id = $1")
-            .bind(old.id)
+            .bind(link.id)
             .execute(&mut *conn)
             .await?;
     }
 
-    match (existing, new_target) {
-        (Some(old), None) => {
-            insert_audit(
-                conn,
-                actor,
-                source_id,
-                "REMOVE_LINK",
-                Some(field_key),
-                Some(serde_json::json!(old.target_item_id.to_string())),
-                None,
-                now,
+    for (position, target_id) in targets.iter().enumerate() {
+        if added.contains(target_id) {
+            sqlx::query(
+                r#"INSERT INTO item_links (id, source_item_id, source_field_key, target_item_id, position)
+                   VALUES ($1, $2, $3, $4, $5)"#,
             )
+            .bind(Uuid::now_v7())
+            .bind(source_id)
+            .bind(field_key)
+            .bind(target_id)
+            .bind(position as i32)
+            .execute(&mut *conn)
+            .await?;
+        } else {
+            sqlx::query(
+                "UPDATE item_links SET position = $1 WHERE source_item_id = $2 AND source_field_key = $3 AND target_item_id = $4",
+            )
+            .bind(position as i32)
+            .bind(source_id)
+            .bind(field_key)
+            .bind(target_id)
+            .execute(&mut *conn)
             .await?;
         }
-        (old, Some(target_id)) => {
-            create_link(&mut *conn, pool, source_id, field_key, target_id, fields).await?;
-            let action = if old.is_some() {
-                "UPDATE_FIELD"
-            } else {
-                "ADD_LINK"
-            };
-            insert_audit(
-                conn,
-                actor,
-                source_id,
-                action,
-                Some(field_key),
-                old.map(|o| serde_json::json!(o.target_item_id.to_string())),
-                Some(serde_json::json!(target_id.to_string())),
-                now,
-            )
-            .await?;
-        }
-        (None, None) => {}
+    }
+
+    let id_json = |id: Uuid| serde_json::json!(id.to_string());
+    if !allows_multiple(field) && removed.len() == 1 && added.len() == 1 {
+        insert_audit(
+            &mut *conn,
+            actor,
+            source_id,
+            "UPDATE_FIELD",
+            Some(field_key),
+            Some(id_json(removed[0].target_item_id)),
+            Some(id_json(added[0])),
+            now,
+        )
+        .await?;
+        return Ok(true);
+    }
+    for link in &removed {
+        insert_audit(
+            &mut *conn,
+            actor,
+            source_id,
+            "REMOVE_LINK",
+            Some(field_key),
+            Some(id_json(link.target_item_id)),
+            None,
+            now,
+        )
+        .await?;
+    }
+    for target_id in &added {
+        insert_audit(
+            &mut *conn,
+            actor,
+            source_id,
+            "ADD_LINK",
+            Some(field_key),
+            None,
+            Some(id_json(*target_id)),
+            now,
+        )
+        .await?;
     }
 
     Ok(true)
@@ -175,7 +260,7 @@ pub async fn set_link(
 /// Field keys of `item_id`'s outbound links that are flagged suspect, sorted.
 pub async fn suspect_fields(conn: &mut PgConnection, item_id: Uuid) -> AppResult<Vec<String>> {
     Ok(sqlx::query_scalar(
-        "SELECT source_field_key FROM item_links WHERE source_item_id = $1 AND is_suspect = true ORDER BY source_field_key",
+        "SELECT DISTINCT source_field_key FROM item_links WHERE source_item_id = $1 AND is_suspect = true ORDER BY source_field_key",
     )
     .bind(item_id)
     .fetch_all(conn)
@@ -263,8 +348,9 @@ pub async fn copy_links_to_revision(
 
         sqlx::query(
             r#"INSERT INTO item_links (id, source_item_id, source_field_key, target_item_id,
-                                       pinned_target_revision, is_suspect, metadata, created_at)
-               VALUES ($1, $2, $3, $4, NULL, $5, $6, $7)"#,
+                                       pinned_target_revision, is_suspect, metadata, created_at, position)
+               VALUES ($1, $2, $3, $4, NULL, $5, $6, $7, $8)
+               ON CONFLICT (source_item_id, source_field_key, target_item_id) DO NOTHING"#,
         )
         .bind(Uuid::now_v7())
         .bind(new_id)
@@ -273,6 +359,7 @@ pub async fn copy_links_to_revision(
         .bind(is_suspect)
         .bind(&link.metadata)
         .bind(now)
+        .bind(link.position)
         .execute(&mut *conn)
         .await?;
 
@@ -416,38 +503,93 @@ pub fn compute_lookups<'a>(
                 .and_then(|v| v.as_str())
                 .unwrap_or_default();
 
-            let target = sqlx::query_as::<_, Item>(&format!(
-                "SELECT {} FROM items WHERE id = (SELECT target_item_id FROM item_links WHERE source_item_id = $1 AND source_field_key = $2)",
+            let targets = sqlx::query_as::<_, Item>(&format!(
+                "SELECT {} FROM items i JOIN item_links l ON l.target_item_id = i.id \
+                 WHERE l.source_item_id = $1 AND l.source_field_key = $2 ORDER BY l.position",
                 ITEM_COLUMNS
+                    .split(", ")
+                    .map(|c| format!("i.{}", c.trim()))
+                    .collect::<Vec<_>>()
+                    .join(", ")
             ))
             .bind(item.id)
             .bind(link_key)
-            .fetch_optional(pool)
+            .fetch_all(pool)
             .await?;
 
-            let value = match target {
-                None => serde_json::Value::Null,
-                Some(target) => {
-                    let target_fields = fields_for_type(pool, target.item_type_id).await?;
-                    let is_lookup = target_fields
-                        .iter()
-                        .any(|f| f.key == target_key && f.data_type == "lookup");
-                    if is_lookup {
-                        compute_lookups(pool, &target, &target_fields, depth + 1)
-                            .await?
-                            .remove(target_key)
-                            .unwrap_or(serde_json::Value::Null)
-                    } else {
-                        target
-                            .properties
-                            .get(target_key)
-                            .cloned()
-                            .unwrap_or(serde_json::Value::Null)
-                    }
+            let multi = fields
+                .iter()
+                .find(|f| f.key == link_key)
+                .map(allows_multiple)
+                .unwrap_or(false);
+
+            let mut values = Vec::with_capacity(targets.len());
+            for target in &targets {
+                values.push(lookup_value(pool, target, target_key, depth).await?);
+            }
+
+            let value = if multi {
+                let parts: Vec<String> = values.iter().filter_map(display_text).collect();
+                if parts.is_empty() {
+                    serde_json::Value::Null
+                } else {
+                    serde_json::Value::String(parts.join(", "))
                 }
+            } else {
+                values.into_iter().next().unwrap_or(serde_json::Value::Null)
             };
             lookups.insert(field.key.clone(), value);
         }
         Ok(lookups)
     })
+}
+
+/// The value of `target_key` on one linked record, following chained lookups.
+async fn lookup_value(
+    pool: &PgPool,
+    target: &Item,
+    target_key: &str,
+    depth: usize,
+) -> AppResult<serde_json::Value> {
+    let target_fields = fields_for_type(pool, target.item_type_id).await?;
+    let is_lookup = target_fields
+        .iter()
+        .any(|f| f.key == target_key && f.data_type == "lookup");
+    if is_lookup {
+        Ok(compute_lookups(pool, target, &target_fields, depth + 1)
+            .await?
+            .remove(target_key)
+            .unwrap_or(serde_json::Value::Null))
+    } else {
+        Ok(target
+            .properties
+            .get(target_key)
+            .cloned()
+            .unwrap_or(serde_json::Value::Null))
+    }
+}
+
+/// Plain text for one looked-up value, used to join values through a
+/// multi-record link. Null contributes nothing.
+fn display_text(value: &serde_json::Value) -> Option<String> {
+    match value {
+        serde_json::Value::Null => None,
+        serde_json::Value::String(s) => Some(s.clone()),
+        serde_json::Value::Number(n) => Some(format_number(n)),
+        serde_json::Value::Bool(b) => Some(if *b { "Yes" } else { "No" }.to_string()),
+        serde_json::Value::Object(o) => match (o.get("value"), o.get("unit")) {
+            (Some(serde_json::Value::Number(n)), Some(serde_json::Value::String(u))) => {
+                Some(format!("{} {}", format_number(n), u))
+            }
+            _ => Some(value.to_string()),
+        },
+        serde_json::Value::Array(_) => Some(value.to_string()),
+    }
+}
+
+fn format_number(n: &serde_json::Number) -> String {
+    match n.as_f64() {
+        Some(f) if f.fract() == 0.0 && f.abs() < 1e15 => format!("{}", f as i64),
+        _ => n.to_string(),
+    }
 }

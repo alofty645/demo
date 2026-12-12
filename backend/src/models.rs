@@ -20,7 +20,12 @@ pub struct ItemType {
     pub is_external: bool,
     pub external_source: Option<String>,
     pub created_at: DateTime<Utc>,
+    /// `auto` = generated codes (PRT-001); `user` = the team's own numbers.
+    pub id_mode: String,
 }
+
+pub const ID_MODE_AUTO: &str = "auto";
+pub const ID_MODE_USER: &str = "user";
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ItemTypeWithFields {
@@ -33,7 +38,9 @@ pub struct ItemTypeWithFields {
 #[derive(Debug, Deserialize)]
 pub struct CreateItemType {
     pub name: String,
-    pub code_prefix: String,
+    /// Required for `auto` tables; derived from the name when omitted on `user` tables.
+    pub code_prefix: Option<String>,
+    pub id_mode: Option<String>,
     pub description: Option<String>,
     pub icon: Option<String>,
     pub fields: Option<Vec<CreateFieldDefinition>>,
@@ -64,6 +71,21 @@ pub struct CreateFieldDefinition {
     #[serde(default)]
     pub is_required: bool,
     pub display_order: Option<i32>,
+}
+
+/// PATCH body for a field: change its rules or required flag.
+#[derive(Debug, Deserialize)]
+pub struct UpdateFieldDefinition {
+    pub config: Option<serde_json::Value>,
+    pub is_required: Option<bool>,
+}
+
+/// A field plus how many existing records break its rules.
+#[derive(Debug, Clone, Serialize)]
+pub struct FieldWithViolations {
+    #[serde(flatten)]
+    pub field: FieldDefinition,
+    pub violations: i64,
 }
 
 // ============================================================================
@@ -140,6 +162,8 @@ pub struct RevisionInfo {
 
 #[derive(Debug, Deserialize)]
 pub struct CreateItem {
+    /// The record's ID, required when the table's `id_mode` is `user`.
+    pub item_code: Option<String>,
     #[serde(default)]
     pub properties: serde_json::Value,
     #[serde(default)]
@@ -182,6 +206,7 @@ pub struct ItemLink {
     pub is_suspect: bool,
     pub metadata: serde_json::Value,
     pub created_at: DateTime<Utc>,
+    pub position: i32,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -277,7 +302,11 @@ pub struct SearchResult {
 
 #[derive(Debug, Deserialize)]
 pub struct SearchQuery {
+    #[serde(default)]
     pub q: String,
+    /// Only items of this table (slug). With a type, an empty query lists records.
+    #[serde(rename = "type")]
+    pub item_type: Option<String>,
     pub limit: Option<i64>,
 }
 
