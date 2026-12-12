@@ -24,24 +24,12 @@ import {
 } from '@/components/ui/select'
 import { X } from 'lucide-react'
 import { cn } from '@/lib/utils'
+import { TABLE_ICON_NAMES } from '@/lib/tableIcons'
 
 interface NewTableDialogProps {
   open: boolean
   onOpenChange: (open: boolean) => void
 }
-
-const ICONS = [
-  'table',
-  'layers',
-  'shield-alert',
-  'box',
-  'cog',
-  'file-text',
-  'users',
-  'folder',
-  'database',
-  'grid',
-]
 
 export function NewTableDialog({ open, onOpenChange }: NewTableDialogProps) {
   const queryClient = useQueryClient()
@@ -128,9 +116,7 @@ export function NewTableDialog({ open, onOpenChange }: NewTableDialogProps) {
       <DialogContent className="max-w-lg">
         <DialogHeader>
           <DialogTitle>Create New Table</DialogTitle>
-          <DialogDescription>
-            Define a new table structure for your data.
-          </DialogDescription>
+          <DialogDescription>Define a new table structure for your data.</DialogDescription>
         </DialogHeader>
 
         <div className="space-y-4 py-4">
@@ -151,7 +137,11 @@ export function NewTableDialog({ open, onOpenChange }: NewTableDialogProps) {
                 {(
                   [
                     ['user', 'Our own numbers', 'e.g. existing part numbers'],
-                    ['auto', 'Generate codes', `${codePrefix || 'PRT'}-001, ${codePrefix || 'PRT'}-002, ...`],
+                    [
+                      'auto',
+                      'Generate codes',
+                      `${codePrefix || 'PRT'}-001, ${codePrefix || 'PRT'}-002, ...`,
+                    ],
                   ] as const
                 ).map(([mode, title, hint]) => (
                   <button
@@ -195,7 +185,7 @@ export function NewTableDialog({ open, onOpenChange }: NewTableDialogProps) {
                     <SelectValue />
                   </SelectTrigger>
                   <SelectContent>
-                    {ICONS.map((i) => (
+                    {TABLE_ICON_NAMES.map((i) => (
                       <SelectItem key={i} value={i}>
                         {i}
                       </SelectItem>

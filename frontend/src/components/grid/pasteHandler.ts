@@ -107,10 +107,15 @@ export function planPaste(
     const f = fields.find((field) => field.key === c.getColDef().field)
     return f && PASTEABLE.has(f.data_type) ? f : null
   })
-  const skippedColumns =
-    width - targets.length + targetFields.filter((f) => f === null).length
+  const skippedColumns = width - targets.length + targetFields.filter((f) => f === null).length
 
-  const plan: PastePlan = { updates: [], rowIds: [], skippedLocked: 0, skippedColumns, skippedRows: 0 }
+  const plan: PastePlan = {
+    updates: [],
+    rowIds: [],
+    skippedLocked: 0,
+    skippedColumns,
+    skippedRows: 0,
+  }
   const rowCount = api.getDisplayedRowCount()
   block.forEach((cells, r) => {
     const index = start.rowIndex + r

@@ -9,9 +9,21 @@ import { cn } from '@/lib/utils'
 
 /** Health band for a clean percentage; always shown with an icon and words, never color alone. */
 function band(pct: number) {
-  if (pct >= 95) return { tone: 'text-success', bar: 'bg-success', label: 'Clean', Icon: CheckCircle2 }
-  if (pct >= 80) return { tone: 'text-warning', bar: 'bg-warning', label: 'Needs a tidy-up', Icon: AlertTriangle }
-  return { tone: 'text-destructive', bar: 'bg-destructive', label: 'Needs attention', Icon: AlertTriangle }
+  if (pct >= 95)
+    return { tone: 'text-success', bar: 'bg-success', label: 'Clean', Icon: CheckCircle2 }
+  if (pct >= 80)
+    return {
+      tone: 'text-warning',
+      bar: 'bg-warning',
+      label: 'Needs a tidy-up',
+      Icon: AlertTriangle,
+    }
+  return {
+    tone: 'text-destructive',
+    bar: 'bg-destructive',
+    label: 'Needs attention',
+    Icon: AlertTriangle,
+  }
 }
 
 function formatPct(pct: number) {
@@ -29,13 +41,22 @@ export function QualityView() {
     return <div className="p-8 animate-pulse text-muted-foreground">Checking every record…</div>
   }
   if (isError || !data) {
-    return <div className="p-8 text-destructive">Couldn't load data quality: {(error as Error)?.message}</div>
+    return (
+      <div className="p-8 text-destructive">
+        Couldn't load data quality: {(error as Error)?.message}
+      </div>
+    )
   }
 
   const total = data.tables.reduce((n, t) => n + t.record_count, 0)
-  const clean = data.tables.reduce((n, t) => n + Math.round((t.clean_pct / 100) * t.record_count), 0)
+  const clean = data.tables.reduce(
+    (n, t) => n + Math.round((t.clean_pct / 100) * t.record_count),
+    0
+  )
   const overall = band(data.overall_clean_pct)
-  const tables = [...data.tables].sort((a, b) => a.clean_pct - b.clean_pct || a.name.localeCompare(b.name))
+  const tables = [...data.tables].sort(
+    (a, b) => a.clean_pct - b.clean_pct || a.name.localeCompare(b.name)
+  )
 
   return (
     <ScrollArea className="h-full">
@@ -61,7 +82,8 @@ export function QualityView() {
               {overall.label}
             </div>
             <div className="text-muted-foreground">
-              {clean.toLocaleString()} of {total.toLocaleString()} records across {data.tables.length} tables
+              {clean.toLocaleString()} of {total.toLocaleString()} records across{' '}
+              {data.tables.length} tables
             </div>
           </div>
         </div>
@@ -90,7 +112,9 @@ function TableCard({ table }: { table: TableQuality }) {
         </span>
       </div>
       <div className="flex items-center gap-3">
-        <span className={cn('text-3xl font-semibold tabular-nums', b.tone)}>{formatPct(table.clean_pct)}</span>
+        <span className={cn('text-3xl font-semibold tabular-nums', b.tone)}>
+          {formatPct(table.clean_pct)}
+        </span>
         <span className={cn('flex items-center gap-1 text-xs', b.tone)}>
           <b.Icon className="h-3.5 w-3.5" />
           {b.label}
@@ -104,7 +128,10 @@ function TableCard({ table }: { table: TableQuality }) {
         aria-valuemax={100}
         aria-label={`${table.name} clean records`}
       >
-        <div className={cn('h-full rounded-full', b.bar)} style={{ width: `${table.clean_pct}%` }} />
+        <div
+          className={cn('h-full rounded-full', b.bar)}
+          style={{ width: `${table.clean_pct}%` }}
+        />
       </div>
       {issues.length === 0 ? (
         <p className="text-sm text-muted-foreground">No issues found.</p>
@@ -117,7 +144,9 @@ function TableCard({ table }: { table: TableQuality }) {
                 className="flex justify-between gap-2 rounded px-1 -mx-1 hover:bg-accent"
               >
                 <span>{ISSUE_LABELS[kind]}</span>
-                <span className="tabular-nums font-medium">{table.counts[kind].toLocaleString()}</span>
+                <span className="tabular-nums font-medium">
+                  {table.counts[kind].toLocaleString()}
+                </span>
               </Link>
             </li>
           ))}

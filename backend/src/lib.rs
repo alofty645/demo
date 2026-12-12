@@ -15,7 +15,7 @@ use axum::{
     extract::DefaultBodyLimit,
     http::{header, HeaderName, HeaderValue, Method, StatusCode},
     middleware,
-    routing::{delete, get, patch, post},
+    routing::{get, patch, post},
     Router,
 };
 use sqlx::PgPool;
@@ -66,11 +66,10 @@ pub fn build_router(pool: PgPool) -> Router {
         .route("/api/users", get(routes::users::list_users))
         // Search
         .route("/api/search", get(routes::search::search))
-        // Item Types
-        .route("/api/item-types", get(routes::item_types::list_item_types))
+        // Item types (tables) and their fields
         .route(
             "/api/item-types",
-            post(routes::item_types::create_item_type),
+            get(routes::item_types::list_item_types).post(routes::item_types::create_item_type),
         )
         .route(
             "/api/item-types/{slug}",
@@ -82,28 +81,24 @@ pub fn build_router(pool: PgPool) -> Router {
         )
         .route(
             "/api/item-types/{slug}/fields/{field_id}",
-            delete(routes::item_types::delete_field),
-        )
-        .route(
-            "/api/item-types/{slug}/fields/{field_id}",
-            patch(routes::item_types::update_field),
+            patch(routes::item_types::update_field).delete(routes::item_types::delete_field),
         )
         // Items by type
         .route(
             "/api/item-types/{slug}/items",
-            get(routes::items::list_items),
-        )
-        .route(
-            "/api/item-types/{slug}/items",
-            post(routes::items::create_item),
+            get(routes::items::list_items).post(routes::items::create_item),
         )
         .route(
             "/api/item-types/{slug}/items/bulk",
             patch(routes::items::bulk_update_items),
         )
         // Items by ID
-        .route("/api/items/{id}", get(routes::items::get_item))
-        .route("/api/items/{id}", patch(routes::items::update_item))
+        .route(
+            "/api/items/{id}",
+            get(routes::items::get_item).patch(routes::items::update_item),
+        )
+        .route("/api/items/{id}/graph", get(routes::items::get_item_graph))
+        .route("/api/items/{id}/audit", get(routes::items::get_item_audit))
         .route("/api/items/{id}/release", post(routes::items::release_item))
         .route("/api/items/{id}/revise", post(routes::items::revise_item))
         .route("/api/items/{id}/submit", post(routes::items::submit_item))
@@ -112,8 +107,6 @@ pub fn build_router(pool: PgPool) -> Router {
         // Approvals and activity
         .route("/api/approvals", get(routes::items::list_approvals))
         .route("/api/activity", get(routes::activity::list_activity))
-        .route("/api/items/{id}/graph", get(routes::items::get_item_graph))
-        .route("/api/items/{id}/audit", get(routes::items::get_item_audit))
         // Data quality
         .route("/api/quality", get(routes::quality::get_quality))
         .route(

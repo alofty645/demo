@@ -5,7 +5,16 @@ import { AgGridReact } from 'ag-grid-react'
 import type { ColDef, CellValueChangedEvent, GridReadyEvent, GridApi } from 'ag-grid-community'
 import { themeQuartz } from 'ag-grid-community'
 import { toast } from 'sonner'
-import { Download, Eye, FileSpreadsheet, Filter, Plus, Lock, SlidersHorizontal, X } from 'lucide-react'
+import {
+  Download,
+  Eye,
+  FileSpreadsheet,
+  Filter,
+  Plus,
+  Lock,
+  SlidersHorizontal,
+  X,
+} from 'lucide-react'
 import {
   getItemType,
   listItems,
@@ -93,8 +102,7 @@ export function TableView() {
   // Dashboard drill-down: only the records behind one data quality count
   const { data: issueIds } = useQuery({
     queryKey: ['issueItems', slug, issueKind, issueField],
-    queryFn: () =>
-      getIssueItems(slug!, issueKind === 'any' ? null : issueKind, issueField),
+    queryFn: () => getIssueItems(slug!, issueKind === 'any' ? null : issueKind, issueField),
     enabled: !!slug && !!issueKind,
   })
 
@@ -106,6 +114,12 @@ export function TableView() {
       return next
     })
   }, [setSearchParams])
+
+  // An edit can fix (or break) a rule: refresh the dashboard and any drill-down
+  const invalidateQuality = useCallback(() => {
+    queryClient.invalidateQueries({ queryKey: ['quality'] })
+    queryClient.invalidateQueries({ queryKey: ['issueItems', slug] })
+  }, [queryClient, slug])
 
   // Grid edits to one row run one at a time, each sending the updated_at the
   // previous save returned, so quick consecutive edits never conflict with each other.
@@ -140,6 +154,7 @@ export function TableView() {
           queryClient.invalidateQueries({ queryKey: ['items', slug] })
           queryClient.invalidateQueries({ queryKey: ['item', updated.id] })
           queryClient.invalidateQueries({ queryKey: ['itemGraph'] })
+          invalidateQuality()
         } catch (error) {
           savedUpdatedAt.current.delete(id)
           if (!notifySaveRefused(error, reloadItems)) {
@@ -161,7 +176,7 @@ export function TableView() {
         }
       })
     },
-    [queryClient, slug, reloadItems]
+    [queryClient, slug, reloadItems, invalidateQuality]
   )
 
   const saveLinks = useCallback(
@@ -172,8 +187,7 @@ export function TableView() {
   )
 
   const createMutation = useMutation({
-    mutationFn: (itemCode?: string) =>
-      createItem(slug!, itemCode ? { item_code: itemCode } : {}),
+    mutationFn: (itemCode?: string) => createItem(slug!, itemCode ? { item_code: itemCode } : {}),
     onSuccess: (newItem) => {
       queryClient.invalidateQueries({ queryKey: ['items', slug] })
       queryClient.invalidateQueries({ queryKey: ['itemTypes'] })
@@ -257,6 +271,9 @@ export function TableView() {
   const handlePaste = useCallback(
     async (event: React.ClipboardEvent) => {
       if (!gridApi || !itemType || !slug) return
+      // Leave pastes into text boxes (column filters, cell editors) to the browser
+      const target = event.target as HTMLElement
+      if (target.closest('input, textarea, [contenteditable="true"]')) return
       if (gridApi.getEditingCells().length > 0) return
       const focused = gridApi.getFocusedCell()
       if (!focused) return
@@ -273,9 +290,16 @@ export function TableView() {
         (row) => savedUpdatedAt.current.get(row.id) ?? row.updated_at
       )
       const notes: string[] = []
-      if (plan.skippedLocked) notes.push(`${plan.skippedLocked} locked row${plan.skippedLocked > 1 ? 's' : ''} skipped`)
-      if (plan.skippedColumns) notes.push(`${plan.skippedColumns} column${plan.skippedColumns > 1 ? 's' : ''} ignored (no room, links or IDs)`)
-      if (plan.skippedRows) notes.push(`${plan.skippedRows} row${plan.skippedRows > 1 ? 's' : ''} past the last record not added`)
+      if (plan.skippedLocked)
+        notes.push(`${plan.skippedLocked} locked row${plan.skippedLocked > 1 ? 's' : ''} skipped`)
+      if (plan.skippedColumns)
+        notes.push(
+          `${plan.skippedColumns} column${plan.skippedColumns > 1 ? 's' : ''} ignored (no room, links or IDs)`
+        )
+      if (plan.skippedRows)
+        notes.push(
+          `${plan.skippedRows} row${plan.skippedRows > 1 ? 's' : ''} past the last record not added`
+        )
       if (plan.updates.length === 0) {
         toast.info('Nothing to paste here', { description: notes.join(' · ') || undefined })
         return
@@ -288,7 +312,7 @@ export function TableView() {
           old?.map((row) => updated.find((u) => u.id === row.id) ?? row)
         )
         queryClient.invalidateQueries({ queryKey: ['items', slug] })
-        queryClient.invalidateQueries({ queryKey: ['quality'] })
+        invalidateQuality()
         const cells = plan.updates.reduce((n, u) => n + Object.keys(u.properties).length, 0)
         toast.success(`Pasted ${cells} cells into ${plan.updates.length} rows`, {
           description: notes.join(' · ') || undefined,
@@ -303,15 +327,18 @@ export function TableView() {
           }
           setPasteErrors(failed)
           const first = failed.values().next().value
-          toast.error(`Nothing pasted: ${failed.size} cell${failed.size > 1 ? 's' : ''} broke the rules`, {
-            description: first,
-          })
+          toast.error(
+            `Nothing pasted: ${failed.size} cell${failed.size > 1 ? 's' : ''} broke the rules`,
+            {
+              description: first,
+            }
+          )
         } else if (!notifySaveRefused(error, reloadItems)) {
           toast.error((error as Error).message)
         }
       }
     },
-    [gridApi, itemType, slug, queryClient, reloadItems]
+    [gridApi, itemType, slug, queryClient, reloadItems, invalidateQuality]
   )
 
   const exportCsv = useCallback(() => {
@@ -412,11 +439,13 @@ export function TableView() {
 
   const rowData = useMemo(() => {
     const only = issueKind && issueIds ? new Set(issueIds) : null
-    return items.filter((item) => !only || only.has(item.id)).map((item) => ({
-      ...item,
-      ...item.properties,
-      _links: item.links,
-    }))
+    return items
+      .filter((item) => !only || only.has(item.id))
+      .map((item) => ({
+        ...item,
+        ...item.properties,
+        _links: item.links,
+      }))
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [items, rowDataVersion, issueKind, issueIds])
 
@@ -472,11 +501,17 @@ export function TableView() {
         <div className="px-4 py-2 border-b bg-warning/10 text-sm flex items-center gap-2 shrink-0">
           <Filter className="h-4 w-4 text-warning" />
           <span>
-            Showing {issueIds?.length ?? '…'} record{issueIds?.length === 1 ? '' : 's'} with{' '}
-            {issueKind === 'any' ? 'any data quality issue' : ISSUE_LABELS[issueKind]?.toLowerCase()}
+            {issueIds?.length === 0
+              ? 'All fixed: no records left with '
+              : `Showing ${issueIds?.length ?? '…'} record${issueIds?.length === 1 ? '' : 's'} with `}
+            {issueKind === 'any'
+              ? 'any data quality issue'
+              : ISSUE_LABELS[issueKind]?.toLowerCase()}
             {issueField && (
               <>
-                {' '}in <span className="font-medium">
+                {' '}
+                in{' '}
+                <span className="font-medium">
                   {itemType.fields.find((f) => f.key === issueField)?.name ?? issueField}
                 </span>
               </>
@@ -503,22 +538,19 @@ export function TableView() {
             filter: true,
             resizable: true,
             // Only Drafts are editable; In Review, Released and Obsolete are locked.
-            editable: (params) => !isLocked((params.data as HydratedItem | undefined)?.lifecycle_state),
+            editable: (params) =>
+              !isLocked((params.data as HydratedItem | undefined)?.lifecycle_state),
             flex: 1,
             minWidth: 100,
           }}
           animateRows={true}
-          rowSelection="single"
+          rowSelection={{ mode: 'singleRow', checkboxes: false, enableClickSelection: true }}
           suppressCellFocus={false}
         />
       </div>
 
       {/* Add Column Dialog */}
-      <AddColumnDialog
-        open={addColumnOpen}
-        onOpenChange={setAddColumnOpen}
-        itemType={itemType}
-      />
+      <AddColumnDialog open={addColumnOpen} onOpenChange={setAddColumnOpen} itemType={itemType} />
 
       {/* Edit an existing column's rules */}
       <AddColumnDialog
@@ -544,10 +576,7 @@ export function TableView() {
       />
 
       {/* Record Inspector */}
-      <RecordInspectorSheet
-        itemId={selectedItemId}
-        onClose={handleCloseInspector}
-      />
+      <RecordInspectorSheet itemId={selectedItemId} onClose={handleCloseInspector} />
     </div>
   )
 }
@@ -632,8 +661,7 @@ function createColumnDef(field: FieldDefinition, ctx: ColumnContext): ColDef {
           targetName: target?.name,
           onSaveLinks: ctx.onSaveLinks,
         },
-        suppressKeyboardEvent: (params) =>
-          params.editing && PICKER_KEYS.includes(params.event.key),
+        suppressKeyboardEvent: (params) => params.editing && PICKER_KEYS.includes(params.event.key),
       }
     }
 
@@ -691,7 +719,9 @@ function LockCellRenderer(props: { data?: HydratedItem; onInspect: (id: string) 
       <TooltipContent className="max-w-xs">
         <div>{lockReason(state)}</div>
         {state === 'Released' && (
-          <div className="text-muted-foreground mt-1">Click to open it and use Create new revision.</div>
+          <div className="text-muted-foreground mt-1">
+            Click to open it and use Create new revision.
+          </div>
         )}
       </TooltipContent>
     </Tooltip>
@@ -709,7 +739,9 @@ function RevisionCellRenderer(props: { value: string; data?: HydratedItem }) {
       <Tooltip>
         <TooltipTrigger asChild>
           <Badge
-            variant={state === 'Released' ? 'success' : state === 'InReview' ? 'warning' : 'secondary'}
+            variant={
+              state === 'Released' ? 'success' : state === 'InReview' ? 'warning' : 'secondary'
+            }
             className="gap-1"
           >
             <Lock className="h-3 w-3" />
@@ -733,7 +765,10 @@ function EnumCellRenderer(props: { value: string }) {
   )
 }
 
-function UnitNumberCellRenderer(props: { value: number | { value: number; unit: string }; unit: string }) {
+function UnitNumberCellRenderer(props: {
+  value: number | { value: number; unit: string }
+  unit: string
+}) {
   const val = typeof props.value === 'object' ? props.value?.value : props.value
   const unit = typeof props.value === 'object' ? props.value?.unit : props.unit
   if (val == null) return null
@@ -752,9 +787,9 @@ function ColumnHeader(props: {
 }) {
   const { field } = props
   const c = field.config
-  const hasRules =
-    !!c.unique || c.min != null || c.max != null || !!c.pattern || !!c.allow_multiple
-  const editable = field.data_type !== 'lookup' && field.data_type !== 'boolean' && field.data_type !== 'enum'
+  const hasRules = !!c.unique || c.min != null || c.max != null || !!c.pattern || !!c.allow_multiple
+  const editable =
+    field.data_type !== 'lookup' && field.data_type !== 'boolean' && field.data_type !== 'enum'
   return (
     <span className="inline-flex items-center gap-1 group/header">
       <span>{props.displayName}</span>

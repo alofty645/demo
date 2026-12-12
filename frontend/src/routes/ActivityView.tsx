@@ -18,7 +18,16 @@ import {
   SelectValue,
 } from '@/components/ui/select'
 import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip'
-import { ACTION_LABELS, actionLabel, actionVariant, formatValue, localDayStart } from '@/lib/activity'
+import {
+  ACTION_LABELS,
+  actionLabel,
+  actionVariant,
+  changeValues,
+  formatValue,
+  localDayStart,
+  shownFieldKey,
+  type FieldLabeler,
+} from '@/lib/activity'
 import { relativeTime } from '@/lib/editConflict'
 import { cn, formatDate } from '@/lib/utils'
 
@@ -76,6 +85,14 @@ export function ActivityView() {
 
   const { data: itemTypes = [] } = useQuery({ queryKey: ['itemTypes'], queryFn: listItemTypes })
   const { data: users = [] } = useQuery({ queryKey: ['users'], queryFn: listUsers })
+  // "parts.weight_kg" → "Weight kg", so changes read with the column names people see
+  const fieldNames = useMemo(
+    () =>
+      new Map(
+        itemTypes.flatMap((t) => t.fields.map((f) => [`${t.slug}.${f.key}`, f.name] as const))
+      ),
+    [itemTypes]
+  )
 
   const { data, fetchNextPage, hasNextPage, isFetchingNextPage, isLoading, isError, error } =
     useInfiniteQuery({
@@ -130,7 +147,13 @@ export function ActivityView() {
           <History className="h-5 w-5" />
           <h2 className="text-xl font-semibold">Activity</h2>
           <span className="text-sm text-muted-foreground">Every change, across every table</span>
-          <Button variant="outline" size="sm" className="ml-auto" onClick={exportCsv} disabled={exporting}>
+          <Button
+            variant="outline"
+            size="sm"
+            className="ml-auto"
+            onClick={exportCsv}
+            disabled={exporting}
+          >
             <Download className="h-4 w-4 mr-1" />
             {exporting ? 'Exporting...' : 'Export CSV'}
           </Button>
@@ -151,7 +174,10 @@ export function ActivityView() {
           </div>
           <div className="space-y-1">
             <Label className="text-xs text-muted-foreground">Table</Label>
-            <Select value={params.get('type') ?? ALL} onValueChange={(v) => setParam('type', v === ALL ? null : v)}>
+            <Select
+              value={params.get('type') ?? ALL}
+              onValueChange={(v) => setParam('type', v === ALL ? null : v)}
+            >
               <SelectTrigger className="w-44 h-9" aria-label="Table">
                 <SelectValue />
               </SelectTrigger>
@@ -263,6 +289,7 @@ export function ActivityView() {
               <ActivityRow
                 key={e.id}
                 entry={e}
+                fieldLabel={(key) => fieldNames.get(`${e.type_slug}.${key}`) ?? key}
                 onOpen={() => navigate(`/t/${e.type_slug}?item=${e.item_id}`)}
               />
             ))}
@@ -276,7 +303,9 @@ export function ActivityView() {
           </p>
         )}
         <div ref={sentinel} className="h-8" />
-        {isFetchingNextPage && <p className="pb-6 text-center text-muted-foreground">Loading more…</p>}
+        {isFetchingNextPage && (
+          <p className="pb-6 text-center text-muted-foreground">Loading more…</p>
+        )}
         {!hasNextPage && entries.length > 0 && (
           <p className="pb-6 text-center text-xs text-muted-foreground">
             {entries.length} {entries.length === 1 ? 'entry' : 'entries'}
@@ -287,7 +316,15 @@ export function ActivityView() {
   )
 }
 
-function ActivityRow({ entry: e, onOpen }: { entry: ActivityEntry; onOpen: () => void }) {
+function ActivityRow({
+  entry: e,
+  fieldLabel,
+  onOpen,
+}: {
+  entry: ActivityEntry
+  fieldLabel: FieldLabeler
+  onOpen: () => void
+}) {
   return (
     <tr
       className="border-b hover:bg-accent/50 cursor-pointer align-top"
@@ -318,34 +355,41 @@ function ActivityRow({ entry: e, onOpen }: { entry: ActivityEntry; onOpen: () =>
         <div className="text-xs text-muted-foreground">{e.type_name}</div>
       </td>
       <td className="px-4 py-2">
-        <ChangeSummary entry={e} />
+        <ChangeSummary entry={e} fieldLabel={fieldLabel} />
       </td>
     </tr>
   )
 }
 
-function ChangeSummary({ entry: e }: { entry: ActivityEntry }) {
+function ChangeSummary({
+  entry: e,
+  fieldLabel,
+}: {
+  entry: ActivityEntry
+  fieldLabel: FieldLabeler
+}) {
   const comment = e.comment ? <div className="text-xs italic mt-0.5">“{e.comment}”</div> : null
-  if (e.action === 'CREATE') {
+  // New records (created or imported) list their values; there is nothing to strike through
+  if (e.action === 'CREATE' || (e.action === 'IMPORT' && e.old_value === null)) {
     return (
       <div className="text-muted-foreground truncate max-w-xl">
-        {formatValue(e.new_value)}
+        {formatValue(e.new_value, fieldLabel)}
         {comment}
       </div>
     )
   }
+  const fieldKey = shownFieldKey(e.field_key)
+  const change = changeValues(e)
   return (
     <div>
-      {e.field_key && (
-        <code className="bg-muted px-1 rounded text-xs mr-2">{e.field_key}</code>
-      )}
-      {(e.old_value !== null || e.new_value !== null) && (
+      {fieldKey && <span className="font-medium mr-2">{fieldLabel(fieldKey)}</span>}
+      {(change.old !== null || change.new !== null) && (
         <span>
           <span className="text-muted-foreground line-through decoration-muted-foreground/50">
-            {formatValue(e.old_value)}
+            {formatValue(change.old, fieldLabel)}
           </span>
           {' → '}
-          <span>{formatValue(e.new_value)}</span>
+          <span>{formatValue(change.new, fieldLabel)}</span>
         </span>
       )}
       {comment}

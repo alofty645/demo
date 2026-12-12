@@ -10,4 +10,4 @@ See [CLAUDE.md](CLAUDE.md) for architecture, commands and decisions, and
 
 Every push and pull request runs the CI workflow: `cargo fmt --check`, `cargo clippy -D warnings`,
 the backend integration tests against Postgres 16, `cargo audit`, and on the frontend
-`npm run lint`, `npm run build` and `npm audit --audit-level=high`.
+`npm run format:check`, `npm run lint`, `npm run build` and `npm audit --audit-level=high`.

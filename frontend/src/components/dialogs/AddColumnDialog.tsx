@@ -40,7 +40,10 @@ interface AddColumnDialogProps {
 }
 
 /** Rule controls shown for each data type. */
-const RULES_FOR_TYPE: Record<string, { unique?: boolean; range?: boolean; pattern?: boolean; multiple?: boolean }> = {
+const RULES_FOR_TYPE: Record<
+  string,
+  { unique?: boolean; range?: boolean; pattern?: boolean; multiple?: boolean }
+> = {
   text: { unique: true, pattern: true },
   number: { unique: true, range: true },
   unit_number: { range: true },
@@ -123,7 +126,10 @@ export function AddColumnDialog({ open, onOpenChange, itemType, field }: AddColu
   const mutation = useMutation({
     mutationFn: (data: CreateFieldDefinition) =>
       field
-        ? updateField(itemType.slug, field.id, { config: data.config, is_required: data.is_required })
+        ? updateField(itemType.slug, field.id, {
+            config: data.config,
+            is_required: data.is_required,
+          })
         : createField(itemType.slug, data),
     onSuccess: (result) => {
       queryClient.invalidateQueries({ queryKey: ['itemType', itemType.slug] })
@@ -238,133 +244,31 @@ export function AddColumnDialog({ open, onOpenChange, itemType, field }: AddColu
         <div className="space-y-4 py-4">
           {!editing && (
             <>
-          <div className="grid gap-2">
-            <Label htmlFor="data-type">Data Type</Label>
-            <Select value={dataType} onValueChange={setDataType}>
-              <SelectTrigger id="data-type">
-                <SelectValue />
-              </SelectTrigger>
-              <SelectContent>
-                {DATA_TYPES.map((dt) => (
-                  <SelectItem key={dt.value} value={dt.value}>
-                    {dt.label}
-                  </SelectItem>
-                ))}
-              </SelectContent>
-            </Select>
-          </div>
-
-          {/* Field name - auto-populated and disabled for record_link */}
-          {dataType !== 'record_link' && (
-            <div className="grid gap-2">
-              <Label htmlFor="field-name">Field Name</Label>
-              <Input
-                id="field-name"
-                placeholder="e.g., Equipment Name"
-                value={name}
-                onChange={(e) => setName(e.target.value)}
-              />
-              {keyPreview && (
-                <p className="text-xs text-muted-foreground">
-                  Key: <code className="bg-muted px-1 rounded">{keyPreview}</code>
-                </p>
-              )}
-            </div>
-          )}
-
-          {/* Type-specific configuration */}
-          {dataType === 'enum' && (
-            <div className="grid gap-2">
-              <Label>Options</Label>
-              {enumOptions.length > 0 && (
-                <div className="flex flex-wrap gap-1">
-                  {enumOptions.map((opt) => (
-                    <Badge key={opt} variant="secondary" className="gap-1">
-                      {opt}
-                      <button onClick={() => handleRemoveOption(opt)}>
-                        <X className="h-3 w-3" />
-                      </button>
-                    </Badge>
-                  ))}
-                </div>
-              )}
-              <div className="flex gap-2">
-                <Input
-                  placeholder="Add option"
-                  value={newOption}
-                  onChange={(e) => setNewOption(e.target.value)}
-                  onKeyDown={(e) => e.key === 'Enter' && handleAddOption()}
-                />
-                <Button variant="outline" onClick={handleAddOption}>
-                  Add
-                </Button>
-              </div>
-            </div>
-          )}
-
-          {dataType === 'unit_number' && (
-            <div className="grid gap-2">
-              <Label htmlFor="unit">Unit</Label>
-              <Input
-                id="unit"
-                placeholder="e.g., tonnes, kg, metres"
-                value={config.unit || ''}
-                onChange={(e) => setConfig({ ...config, unit: e.target.value })}
-              />
-            </div>
-          )}
-
-          {dataType === 'record_link' && (
-            <div className="space-y-4">
               <div className="grid gap-2">
-                <Label>Link to Table</Label>
-                <Select
-                  value={config.target_item_type_id || ''}
-                  onValueChange={(v) => setConfig({ ...config, target_item_type_id: v, display_field_key: undefined })}
-                >
-                  <SelectTrigger>
-                    <SelectValue placeholder="Select table..." />
+                <Label htmlFor="data-type">Data Type</Label>
+                <Select value={dataType} onValueChange={setDataType}>
+                  <SelectTrigger id="data-type">
+                    <SelectValue />
                   </SelectTrigger>
                   <SelectContent>
-                    {allItemTypes.map((t) => (
-                      <SelectItem key={t.id} value={t.id}>
-                        {t.name}
+                    {DATA_TYPES.map((dt) => (
+                      <SelectItem key={dt.value} value={dt.value}>
+                        {dt.label}
                       </SelectItem>
                     ))}
                   </SelectContent>
                 </Select>
               </div>
 
-              {config.target_item_type_id && targetFields.length > 0 && (
+              {/* Field name - auto-populated and disabled for record_link */}
+              {dataType !== 'record_link' && (
                 <div className="grid gap-2">
-                  <Label>Display Field</Label>
-                  <Select
-                    value={config.display_field_key || ''}
-                    onValueChange={(v) => setConfig({ ...config, display_field_key: v })}
-                  >
-                    <SelectTrigger>
-                      <SelectValue placeholder="Select field to display..." />
-                    </SelectTrigger>
-                    <SelectContent>
-                      {targetFields.map((f) => (
-                        <SelectItem key={f.key} value={f.key}>
-                          {f.name}
-                        </SelectItem>
-                      ))}
-                    </SelectContent>
-                  </Select>
-                </div>
-              )}
-
-              {/* Show auto-populated field name (greyed out) */}
-              {config.target_item_type_id && (
-                <div className="grid gap-2">
-                  <Label htmlFor="field-name-link">Field Name</Label>
+                  <Label htmlFor="field-name">Field Name</Label>
                   <Input
-                    id="field-name-link"
+                    id="field-name"
+                    placeholder="e.g., Equipment Name"
                     value={name}
-                    disabled
-                    className="bg-muted text-muted-foreground"
+                    onChange={(e) => setName(e.target.value)}
                   />
                   {keyPreview && (
                     <p className="text-xs text-muted-foreground">
@@ -373,9 +277,116 @@ export function AddColumnDialog({ open, onOpenChange, itemType, field }: AddColu
                   )}
                 </div>
               )}
-            </div>
-          )}
 
+              {/* Type-specific configuration */}
+              {dataType === 'enum' && (
+                <div className="grid gap-2">
+                  <Label>Options</Label>
+                  {enumOptions.length > 0 && (
+                    <div className="flex flex-wrap gap-1">
+                      {enumOptions.map((opt) => (
+                        <Badge key={opt} variant="secondary" className="gap-1">
+                          {opt}
+                          <button onClick={() => handleRemoveOption(opt)}>
+                            <X className="h-3 w-3" />
+                          </button>
+                        </Badge>
+                      ))}
+                    </div>
+                  )}
+                  <div className="flex gap-2">
+                    <Input
+                      placeholder="Add option"
+                      value={newOption}
+                      onChange={(e) => setNewOption(e.target.value)}
+                      onKeyDown={(e) => e.key === 'Enter' && handleAddOption()}
+                    />
+                    <Button variant="outline" onClick={handleAddOption}>
+                      Add
+                    </Button>
+                  </div>
+                </div>
+              )}
+
+              {dataType === 'unit_number' && (
+                <div className="grid gap-2">
+                  <Label htmlFor="unit">Unit</Label>
+                  <Input
+                    id="unit"
+                    placeholder="e.g., tonnes, kg, metres"
+                    value={config.unit || ''}
+                    onChange={(e) => setConfig({ ...config, unit: e.target.value })}
+                  />
+                </div>
+              )}
+
+              {dataType === 'record_link' && (
+                <div className="space-y-4">
+                  <div className="grid gap-2">
+                    <Label>Link to Table</Label>
+                    <Select
+                      value={config.target_item_type_id || ''}
+                      onValueChange={(v) =>
+                        setConfig({
+                          ...config,
+                          target_item_type_id: v,
+                          display_field_key: undefined,
+                        })
+                      }
+                    >
+                      <SelectTrigger>
+                        <SelectValue placeholder="Select table..." />
+                      </SelectTrigger>
+                      <SelectContent>
+                        {allItemTypes.map((t) => (
+                          <SelectItem key={t.id} value={t.id}>
+                            {t.name}
+                          </SelectItem>
+                        ))}
+                      </SelectContent>
+                    </Select>
+                  </div>
+
+                  {config.target_item_type_id && targetFields.length > 0 && (
+                    <div className="grid gap-2">
+                      <Label>Display Field</Label>
+                      <Select
+                        value={config.display_field_key || ''}
+                        onValueChange={(v) => setConfig({ ...config, display_field_key: v })}
+                      >
+                        <SelectTrigger>
+                          <SelectValue placeholder="Select field to display..." />
+                        </SelectTrigger>
+                        <SelectContent>
+                          {targetFields.map((f) => (
+                            <SelectItem key={f.key} value={f.key}>
+                              {f.name}
+                            </SelectItem>
+                          ))}
+                        </SelectContent>
+                      </Select>
+                    </div>
+                  )}
+
+                  {/* Show auto-populated field name (greyed out) */}
+                  {config.target_item_type_id && (
+                    <div className="grid gap-2">
+                      <Label htmlFor="field-name-link">Field Name</Label>
+                      <Input
+                        id="field-name-link"
+                        value={name}
+                        disabled
+                        className="bg-muted text-muted-foreground"
+                      />
+                      {keyPreview && (
+                        <p className="text-xs text-muted-foreground">
+                          Key: <code className="bg-muted px-1 rounded">{keyPreview}</code>
+                        </p>
+                      )}
+                    </div>
+                  )}
+                </div>
+              )}
             </>
           )}
 
@@ -387,7 +398,9 @@ export function AddColumnDialog({ open, onOpenChange, itemType, field }: AddColu
                 <div className="flex items-center justify-between gap-4">
                   <div>
                     <Label htmlFor="rule-unique">Unique</Label>
-                    <p className="text-xs text-muted-foreground">No two records may share a value</p>
+                    <p className="text-xs text-muted-foreground">
+                      No two records may share a value
+                    </p>
                   </div>
                   <Switch id="rule-unique" checked={unique} onCheckedChange={setUnique} />
                 </div>
@@ -397,11 +410,23 @@ export function AddColumnDialog({ open, onOpenChange, itemType, field }: AddColu
                   <div className="grid grid-cols-2 gap-2">
                     <div className="grid gap-1">
                       <Label htmlFor="rule-min">Min</Label>
-                      <Input id="rule-min" inputMode="decimal" placeholder="No minimum" value={min} onChange={(e) => setMin(e.target.value)} />
+                      <Input
+                        id="rule-min"
+                        inputMode="decimal"
+                        placeholder="No minimum"
+                        value={min}
+                        onChange={(e) => setMin(e.target.value)}
+                      />
                     </div>
                     <div className="grid gap-1">
                       <Label htmlFor="rule-max">Max</Label>
-                      <Input id="rule-max" inputMode="decimal" placeholder="No maximum" value={max} onChange={(e) => setMax(e.target.value)} />
+                      <Input
+                        id="rule-max"
+                        inputMode="decimal"
+                        placeholder="No maximum"
+                        value={max}
+                        onChange={(e) => setMax(e.target.value)}
+                      />
                     </div>
                   </div>
                   {rangeError && <p className="text-xs text-destructive">{rangeError}</p>}
@@ -443,7 +468,11 @@ export function AddColumnDialog({ open, onOpenChange, itemType, field }: AddColu
                       Link each record to several, e.g. approved suppliers
                     </p>
                   </div>
-                  <Switch id="rule-multiple" checked={allowMultiple} onCheckedChange={setAllowMultiple} />
+                  <Switch
+                    id="rule-multiple"
+                    checked={allowMultiple}
+                    onCheckedChange={setAllowMultiple}
+                  />
                 </div>
               )}
             </div>
@@ -452,11 +481,7 @@ export function AddColumnDialog({ open, onOpenChange, itemType, field }: AddColu
           {dataType !== 'record_link' && (
             <div className="flex items-center justify-between">
               <Label htmlFor="required">Required</Label>
-              <Switch
-                id="required"
-                checked={isRequired}
-                onCheckedChange={setIsRequired}
-              />
+              <Switch id="required" checked={isRequired} onCheckedChange={setIsRequired} />
             </div>
           )}
         </div>

@@ -115,6 +115,18 @@ pub const ITEM_COLUMNS: &str = "id, item_type_id, item_code, revision, is_latest
      external_id, external_url, properties, search_text, \
      created_by, created_at, updated_at, lifecycle_state, classification";
 
+/// Column list matching `ItemType`'s `FromRow` field set.
+pub const ITEM_TYPE_COLUMNS: &str = "id, name, slug, code_prefix, description, icon, \
+     label_field_key, next_item_number, is_external, external_source, created_at, id_mode";
+
+/// Column list matching `FieldDefinition`'s `FromRow` field set.
+pub const FIELD_COLUMNS: &str =
+    "id, item_type_id, name, key, data_type, config, is_required, display_order";
+
+/// Column list matching `ItemLink`'s `FromRow` field set.
+pub const LINK_COLUMNS: &str = "id, source_item_id, source_field_key, target_item_id, \
+     pinned_target_revision, is_suspect, metadata, created_at, position";
+
 pub const LIFECYCLE_DRAFT: &str = "Draft";
 pub const LIFECYCLE_IN_REVIEW: &str = "InReview";
 pub const LIFECYCLE_RELEASED: &str = "Released";
@@ -284,6 +296,8 @@ pub struct AuditLogWithRevision {
     #[serde(flatten)]
     pub log: AuditLog,
     pub revision: String,
+    /// For link rows: the linked record as "CODE Rev X".
+    pub link_target: Option<String>,
 }
 
 // ============================================================================
@@ -345,6 +359,9 @@ pub struct ActivityEntry {
     pub old_value: Option<serde_json::Value>,
     pub new_value: Option<serde_json::Value>,
     pub comment: Option<String>,
+    /// For link rows: the linked record as "CODE Rev X", so nobody reads a raw id.
+    #[sqlx(default)]
+    pub link_target: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

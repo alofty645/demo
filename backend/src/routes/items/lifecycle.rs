@@ -27,8 +27,10 @@ pub async fn release_item(
     let item = load_item_for_update(&mut tx, id).await?;
     if item.lifecycle_state != LIFECYCLE_IN_REVIEW {
         return Err(AppError::Conflict(format!(
-            "{} {} is {}; only items in review can be released",
-            item.item_code, item.revision, item.lifecycle_state
+            "{} {} is {}; only records waiting for approval can be released",
+            item.item_code,
+            item.revision,
+            state_label(&item.lifecycle_state)
         )));
     }
     release_in_tx(&mut tx, &actor, &item, "RELEASE", chrono::Utc::now()).await?;
@@ -55,7 +57,7 @@ pub async fn submit_item(
 
     if item.lifecycle_state != LIFECYCLE_DRAFT {
         return Err(AppError::Conflict(format!(
-            "{} {} is {}; only Draft items can be submitted",
+            "{} {} is {}; only Draft records can be submitted",
             item.item_code,
             item.revision,
             state_label(&item.lifecycle_state)
@@ -153,10 +155,10 @@ pub async fn reject_item(
         .map(|c| c.trim().to_string())
         .filter(|c| !c.is_empty())
         .ok_or_else(|| {
-            AppError::Validation(std::collections::HashMap::from([(
-                "comment".to_string(),
-                "Say why it is rejected so the engineer knows what to fix".to_string(),
-            )]))
+            AppError::field(
+                "comment",
+                "Say why it is rejected so the engineer knows what to fix",
+            )
         })?;
 
     let mut tx = pool.begin().await?;
@@ -392,8 +394,10 @@ pub async fn revise_item(
     }
     if item.lifecycle_state != LIFECYCLE_RELEASED {
         return Err(AppError::Conflict(format!(
-            "{} {} is {}; only Released items can be revised",
-            item.item_code, item.revision, item.lifecycle_state
+            "{} {} is {}; only Released records can be revised",
+            item.item_code,
+            item.revision,
+            state_label(&item.lifecycle_state)
         )));
     }
 

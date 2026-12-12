@@ -15,7 +15,7 @@ use crate::schema_validator;
 
 use super::hydrate::{
     build_search_text, fetch_hydrated, get_fields_for_type, get_item_type_by_slug, hydrate_item,
-    load_item_for_update,
+    load_item_for_update, load_item_type,
 };
 
 pub async fn list_items(
@@ -25,13 +25,10 @@ pub async fn list_items(
     let item_type = get_item_type_by_slug(&pool, &slug).await?;
     let fields = get_fields_for_type(&pool, item_type.id).await?;
 
-    let items = sqlx::query_as::<_, Item>(
-        r#"SELECT id, item_type_id, item_code, revision, is_latest,
-                  external_id, external_url, properties, search_text,
-                  created_by, created_at, updated_at, lifecycle_state, classification
-           FROM items WHERE item_type_id = $1 AND is_latest = true
-           ORDER BY item_code"#,
-    )
+    let items = sqlx::query_as::<_, Item>(&format!(
+        "SELECT {} FROM items WHERE item_type_id = $1 AND is_latest = true ORDER BY item_code",
+        ITEM_COLUMNS
+    ))
     .bind(item_type.id)
     .fetch_all(&pool)
     .await?;
@@ -49,25 +46,14 @@ pub async fn get_item(
     State(pool): State<PgPool>,
     Path(id): Path<Uuid>,
 ) -> AppResult<Json<HydratedItemWithType>> {
-    let item = sqlx::query_as::<_, Item>(
-        r#"SELECT id, item_type_id, item_code, revision, is_latest,
-                  external_id, external_url, properties, search_text,
-                  created_by, created_at, updated_at, lifecycle_state, classification
-           FROM items WHERE id = $1"#,
-    )
-    .bind(id)
-    .fetch_optional(&pool)
-    .await?
-    .ok_or_else(|| AppError::NotFound("Item not found".to_string()))?;
+    let item =
+        sqlx::query_as::<_, Item>(&format!("SELECT {} FROM items WHERE id = $1", ITEM_COLUMNS))
+            .bind(id)
+            .fetch_optional(&pool)
+            .await?
+            .ok_or_else(|| AppError::NotFound("Record not found".to_string()))?;
 
-    let item_type = sqlx::query_as::<_, ItemType>(
-        r#"SELECT id, name, slug, code_prefix, description, icon, label_field_key,
-                  next_item_number, is_external, external_source, created_at, id_mode
-           FROM item_types WHERE id = $1"#,
-    )
-    .bind(item.item_type_id)
-    .fetch_one(&pool)
-    .await?;
+    let item_type = load_item_type(&pool, item.item_type_id).await?;
 
     let fields = get_fields_for_type(&pool, item_type.id).await?;
 
@@ -212,33 +198,18 @@ pub async fn create_item(
         graph_engine::create_links_for_field(&mut tx, &actor, id, field, targets, now).await?;
     }
 
-    // Create outbox event
-    let event_id = Uuid::now_v7();
-    sqlx::query(
-        r#"INSERT INTO outbox_events (id, aggregate_type, aggregate_id, event_type, payload)
-           VALUES ($1, 'item', $2, 'ITEM_CREATED', $3)"#,
+    insert_outbox(
+        &mut tx,
+        "item",
+        id,
+        "ITEM_CREATED",
+        serde_json::json!({ "item_code": item_code, "item_type_id": item_type.id }),
     )
-    .bind(event_id)
-    .bind(id)
-    .bind(serde_json::json!({ "item_code": item_code, "item_type_id": item_type.id }))
-    .execute(&mut *tx)
     .await?;
 
     tx.commit().await?;
 
-    // Fetch and hydrate the created item
-    let item = sqlx::query_as::<_, Item>(
-        r#"SELECT id, item_type_id, item_code, revision, is_latest,
-                  external_id, external_url, properties, search_text,
-                  created_by, created_at, updated_at, lifecycle_state, classification
-           FROM items WHERE id = $1"#,
-    )
-    .bind(id)
-    .fetch_one(&pool)
-    .await?;
-
-    let hydrated = hydrate_item(&pool, item, &fields, &item_type).await?;
-    Ok(Json(hydrated))
+    Ok(Json(fetch_hydrated(&pool, id).await?))
 }
 
 /// Edit a Draft item in place. Released and Obsolete items are immutable (409).
@@ -249,10 +220,10 @@ pub async fn update_item(
     Json(input): Json<UpdateItem>,
 ) -> AppResult<Json<HydratedItem>> {
     let expected_updated_at = input.expected_updated_at.ok_or_else(|| {
-        AppError::Validation(std::collections::HashMap::from([(
-            "expected_updated_at".to_string(),
-            "Required: send back the updated_at you loaded".to_string(),
-        )]))
+        AppError::field(
+            "expected_updated_at",
+            "Required: send back the updated_at you loaded",
+        )
     })?;
 
     let mut tx = pool.begin().await?;
@@ -407,7 +378,7 @@ pub async fn bulk_update_items(
         let item = load_item_for_update(&mut tx, row.id).await?;
         if item.item_type_id != item_type.id {
             return Err(AppError::NotFound(format!(
-                "Item {} is not in this table",
+                "Record {} is not in this table",
                 row.id
             )));
         }
@@ -553,10 +524,7 @@ pub(crate) async fn save_item_properties(
 }
 
 fn item_code_error(message: String) -> AppError {
-    AppError::Validation(std::collections::HashMap::from([(
-        "item_code".to_string(),
-        message,
-    )]))
+    AppError::field("item_code", message)
 }
 
 /// A team-chosen ID: 1-64 letters, digits, `.`, `_`, `/` or `-`, starting

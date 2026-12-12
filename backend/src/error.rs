@@ -46,6 +46,13 @@ pub enum AppError {
     Database(#[from] sqlx::Error),
 }
 
+impl AppError {
+    /// A 422 for one field: `details` is `{ key: message }`.
+    pub fn field(key: impl Into<String>, message: impl Into<String>) -> Self {
+        AppError::Validation(HashMap::from([(key.into(), message.into())]))
+    }
+}
+
 impl IntoResponse for AppError {
     fn into_response(self) -> Response {
         let (status, code, message, details) = match &self {

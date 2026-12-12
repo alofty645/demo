@@ -1,8 +1,10 @@
 //! Audit trail and outbox rows. Callers pass their open transaction so these
 //! rows commit or roll back with the data change they describe.
 
+use std::collections::HashMap;
+
 use chrono::{DateTime, Utc};
-use sqlx::PgConnection;
+use sqlx::{PgConnection, PgPool};
 use uuid::Uuid;
 
 use crate::actor::Actor;
@@ -116,4 +118,33 @@ pub async fn insert_import_audit(
     .execute(conn)
     .await?;
     Ok(())
+}
+
+/// The record a link audit row points at: the added or removed target, or the
+/// revised target of a MARK_SUSPECT row.
+pub fn link_target_id(
+    action: &str,
+    old_value: &Option<serde_json::Value>,
+    new_value: &Option<serde_json::Value>,
+) -> Option<Uuid> {
+    let value = match action {
+        "ADD_LINK" => new_value.as_ref(),
+        "REMOVE_LINK" => old_value.as_ref(),
+        "MARK_SUSPECT" => new_value.as_ref().and_then(|v| v.get("target_item_id")),
+        _ => None,
+    }?;
+    Uuid::parse_str(value.as_str()?).ok()
+}
+
+/// "CODE Rev X" for each record id, in one query.
+pub async fn record_labels(pool: &PgPool, ids: &[Uuid]) -> AppResult<HashMap<Uuid, String>> {
+    if ids.is_empty() {
+        return Ok(HashMap::new());
+    }
+    let rows: Vec<(Uuid, String)> =
+        sqlx::query_as("SELECT id, item_code || ' Rev ' || revision FROM items WHERE id = ANY($1)")
+            .bind(ids)
+            .fetch_all(pool)
+            .await?;
+    Ok(rows.into_iter().collect())
 }

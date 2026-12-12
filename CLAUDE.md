@@ -126,6 +126,9 @@ npm ci
 # Type check and build
 npm run build
 
+# Format (CI runs format:check)
+npm run format
+
 # Development server (proxies /api to localhost:8080; start the api with docker-compose.dev.yml)
 npm run dev
 ```
@@ -165,7 +168,7 @@ docker run --rm -v "$PWD/frontend:/app" -w /app node:22-alpine sh -c "npm ci && 
 - `POST /api/items/{id}/release` → release item (pins links, 409 if suspects exist)
 - `POST /api/items/{id}/revise` → create new revision from released item
 - `GET /api/items/{id}/graph` → outbound and inbound links
-- `GET /api/items/{id}/audit` → audit trail across all revisions
+- `GET /api/items/{id}/audit` → audit trail across all revisions; link rows (ADD_LINK, REMOVE_LINK, MARK_SUSPECT) carry `link_target` ("CODE Rev X")
 
 ### Column rules (in `field_definitions.config`)
 - `unique` (text, number), `min`/`max` (number, unit_number), `pattern` + `pattern_hint` (text, whole value must match), `allow_multiple` (record_link)
@@ -229,6 +232,7 @@ Status codes: 400 (malformed), 404 (not found), 408 (`TIMEOUT`, over 30 s), 409 
 | 2026-12-12 | Tables have `id_mode` `auto`/`user`; user IDs match `^[A-Za-z0-9][A-Za-z0-9._/-]{0,63}$` and are unique per table | Teams keep their existing part numbers |
 | 2026-12-12 | Multi-record links are one `item_links` row per target with `position`; unique on (source, field, target) | Each link keeps its own pin and suspect flag |
 | 2026-12-12 | CI must pass `cargo fmt --check`, `clippy --all-targets -D warnings`, tests, lint, build and both audits | Every change is checked the same way; formatting no longer drifts |
+| 2026-12-12 | Frontend formatted by Prettier (`.prettierrc.json`, no semicolons, single quotes, width 100); CI runs `npm run format:check` | Matches the existing style; the frontend gets the same formatting gate as `cargo fmt` |
 | 2026-12-12 | `cargo audit` ignores RUSTSEC-2023-0071 (rsa) and RUSTSEC-2026-0459 (libsqlite3-sys) in `backend/.cargo/audit.toml` | Both crates are in Cargo.lock only via sqlx's optional MySQL/SQLite drivers and are never compiled |
 | 2026-12-12 | CORS uses `AllowOrigin::list` with the single `ALLOWED_ORIGIN` | `exact` sends the header to every origin; a list omits it for others |
 | 2026-12-12 | Backups use a shell scheduler (`BACKUP_SCHEDULE=HH:MM` daily) instead of crond | busybox crond cannot run as a non-root user |

@@ -7,7 +7,15 @@ import type { HydratedItem } from '@/api/types'
 function useInvalidateAfterDecision() {
   const queryClient = useQueryClient()
   return () => {
-    for (const key of ['item', 'items', 'itemGraph', 'itemAudit', 'itemTypes', 'approvals', 'activity']) {
+    for (const key of [
+      'item',
+      'items',
+      'itemGraph',
+      'itemAudit',
+      'itemTypes',
+      'approvals',
+      'activity',
+    ]) {
       queryClient.invalidateQueries({ queryKey: [key] })
     }
   }

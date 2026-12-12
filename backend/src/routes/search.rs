@@ -55,11 +55,10 @@ pub async fn search(
 
     let mut results = Vec::new();
     for item in items {
-        let item_type = sqlx::query_as::<_, ItemType>(
-            r#"SELECT id, name, slug, code_prefix, description, icon, label_field_key,
-                      next_item_number, is_external, external_source, created_at, id_mode
-               FROM item_types WHERE id = $1"#,
-        )
+        let item_type = sqlx::query_as::<_, ItemType>(&format!(
+            "SELECT {} FROM item_types WHERE id = $1",
+            ITEM_TYPE_COLUMNS
+        ))
         .bind(item.item_type_id)
         .fetch_one(&pool)
         .await?;

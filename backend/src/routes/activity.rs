@@ -12,6 +12,7 @@ use chrono::{DateTime, Utc};
 use sqlx::{PgPool, Postgres, QueryBuilder};
 use uuid::Uuid;
 
+use crate::audit::{link_target_id, record_labels};
 use crate::error::{AppError, AppResult};
 use crate::models::{ActivityEntry, ActivityPage, ActivityQuery};
 
@@ -95,6 +96,7 @@ pub async fn list_activity(
     }
 
     let mut entries: Vec<ActivityEntry> = qb.build_query_as().fetch_all(&pool).await?;
+    label_link_targets(&pool, &mut entries).await?;
 
     if csv {
         return Ok(csv_response(&entries));
@@ -111,6 +113,20 @@ pub async fn list_activity(
         next_cursor,
     })
     .into_response())
+}
+
+/// Fill `link_target` on link rows with the linked record's code and revision.
+async fn label_link_targets(pool: &PgPool, entries: &mut [ActivityEntry]) -> AppResult<()> {
+    let ids: Vec<Uuid> = entries
+        .iter()
+        .filter_map(|e| link_target_id(&e.action, &e.old_value, &e.new_value))
+        .collect();
+    let labels = record_labels(pool, &ids).await?;
+    for e in entries.iter_mut() {
+        e.link_target = link_target_id(&e.action, &e.old_value, &e.new_value)
+            .and_then(|id| labels.get(&id).cloned());
+    }
+    Ok(())
 }
 
 fn non_empty(v: &Option<String>) -> Option<&str> {
@@ -156,8 +172,8 @@ fn csv_response(entries: &[ActivityEntry]) -> Response {
             e.item_code.clone(),
             e.revision.clone(),
             e.field_key.clone().unwrap_or_default(),
-            value_text(&e.old_value),
-            value_text(&e.new_value),
+            csv_value(e, &e.old_value, "REMOVE_LINK"),
+            csv_value(e, &e.new_value, "ADD_LINK"),
             e.comment.clone().unwrap_or_default(),
         ];
         let line: Vec<String> = row.iter().map(|f| csv_field(f)).collect();
@@ -175,6 +191,15 @@ fn csv_response(entries: &[ActivityEntry]) -> Response {
         out,
     )
         .into_response()
+}
+
+/// A CSV old/new cell: the linked record's code for the side of a link row
+/// that holds its id, else the stored value as text.
+fn csv_value(e: &ActivityEntry, value: &Option<serde_json::Value>, link_action: &str) -> String {
+    match &e.link_target {
+        Some(label) if e.action == link_action => label.clone(),
+        _ => value_text(value),
+    }
 }
 
 /// Plain text for a JSONB value: strings unquoted, null empty, others as JSON.

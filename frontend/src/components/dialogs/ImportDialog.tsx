@@ -155,7 +155,7 @@ export function ImportDialog({ open, onOpenChange, itemType }: ImportDialogProps
       } else {
         setTableName(f.name.replace(/\.[^.]+$/, '').replace(/[-_]+/g, ' '))
         const next: Record<string, string> = {}
-        for (const h of p.headers) next[h] = h === id ? IGNORE : p.guessed_types[h] ?? 'text'
+        for (const h of p.headers) next[h] = h === id ? IGNORE : (p.guessed_types[h] ?? 'text')
         setMapping(next)
       }
       setStep('map')
@@ -169,7 +169,10 @@ export function ImportDialog({ open, onOpenChange, itemType }: ImportDialogProps
   const options = (target: ItemTypeWithFields, map: Record<string, string>): ImportOptions => ({
     id_column: idColumn,
     mapping: Object.fromEntries(
-      Object.entries(map).map(([h, key]) => [h, key === IGNORE || !target.fields.some((f) => f.key === key) ? null : key])
+      Object.entries(map).map(([h, key]) => [
+        h,
+        key === IGNORE || !target.fields.some((f) => f.key === key) ? null : key,
+      ])
     ),
     update_existing: updateExisting,
   })
@@ -259,7 +262,9 @@ export function ImportDialog({ open, onOpenChange, itemType }: ImportDialogProps
   }
 
   const fieldName = (key: string) =>
-    key === 'item_code' ? idColumn ?? 'ID' : table?.fields.find((f) => f.key === key)?.name ?? key
+    key === 'item_code'
+      ? (idColumn ?? 'ID')
+      : (table?.fields.find((f) => f.key === key)?.name ?? key)
 
   const problems = (result?.rows ?? []).filter(
     (r) =>
@@ -268,11 +273,19 @@ export function ImportDialog({ open, onOpenChange, itemType }: ImportDialogProps
   )
   const ready = (result?.summary.ok ?? 0) + (result?.summary.updated ?? 0)
   const needsId = creatingTable || table?.id_mode === 'user'
-  const mappedCount = Object.entries(mapping).filter(([h, v]) => v !== IGNORE && h !== idColumn).length
+  const mappedCount = Object.entries(mapping).filter(
+    ([h, v]) => v !== IGNORE && h !== idColumn
+  ).length
   const canCheck =
-    !!file && (!needsId || !!idColumn) && (!creatingTable || tableName.trim().length > 0) && mappedCount > 0
+    !!file &&
+    (!needsId || !!idColumn) &&
+    (!creatingTable || tableName.trim().length > 0) &&
+    mappedCount > 0
 
-  const title = creatingTable && step !== 'check' ? 'New table from spreadsheet' : `Import into ${table?.name ?? ''}`
+  const title =
+    creatingTable && step !== 'check'
+      ? 'New table from spreadsheet'
+      : `Import into ${table?.name ?? ''}`
 
   return (
     <Dialog open={open} onOpenChange={close}>
@@ -360,7 +373,9 @@ export function ImportDialog({ open, onOpenChange, itemType }: ImportDialogProps
                     <SelectValue />
                   </SelectTrigger>
                   <SelectContent>
-                    {!needsId && <SelectItem value={IGNORE}>None (number them automatically)</SelectItem>}
+                    {!needsId && (
+                      <SelectItem value={IGNORE}>None (number them automatically)</SelectItem>
+                    )}
                     {preview.headers.map((h) => (
                       <SelectItem key={h} value={h}>
                         {h}
@@ -389,7 +404,9 @@ export function ImportDialog({ open, onOpenChange, itemType }: ImportDialogProps
                   <tr className="text-left text-xs text-muted-foreground">
                     <th className="p-2 font-medium">Spreadsheet column</th>
                     <th className="p-2 font-medium">Sample values</th>
-                    <th className="p-2 font-medium w-56">{creatingTable ? 'New column type' : 'Goes into'}</th>
+                    <th className="p-2 font-medium w-56">
+                      {creatingTable ? 'New column type' : 'Goes into'}
+                    </th>
                   </tr>
                 </thead>
                 <tbody>
@@ -456,7 +473,11 @@ export function ImportDialog({ open, onOpenChange, itemType }: ImportDialogProps
               <SummaryCard
                 icon={<CheckCircle2 className="h-5 w-5 text-success" />}
                 value={ready}
-                label={result.summary.updated ? `ready (${result.summary.updated} updates)` : 'ready to import'}
+                label={
+                  result.summary.updated
+                    ? `ready (${result.summary.updated} updates)`
+                    : 'ready to import'
+                }
               />
               <SummaryCard
                 icon={<AlertTriangle className="h-5 w-5 text-destructive" />}
@@ -470,7 +491,9 @@ export function ImportDialog({ open, onOpenChange, itemType }: ImportDialogProps
                 value={result.summary.duplicate}
                 label="already exist"
                 active={problemFilter === 'duplicate'}
-                onClick={() => setProblemFilter(problemFilter === 'duplicate' ? 'all' : 'duplicate')}
+                onClick={() =>
+                  setProblemFilter(problemFilter === 'duplicate' ? 'all' : 'duplicate')
+                }
               />
             </div>
 
@@ -536,7 +559,10 @@ function StepIndicator({ step }: { step: Step }) {
   return (
     <span className="flex gap-2 text-xs">
       {steps.map(([s, label], i) => (
-        <span key={s} className={cn(i === current ? 'text-foreground font-medium' : 'text-muted-foreground')}>
+        <span
+          key={s}
+          className={cn(i === current ? 'text-foreground font-medium' : 'text-muted-foreground')}
+        >
           {i + 1}. {label}
           {i < steps.length - 1 && <span className="ml-2 text-muted-foreground">›</span>}
         </span>
@@ -578,16 +604,26 @@ function SummaryCard({
   )
 }
 
-function ProblemRow({ row, fieldName }: { row: ImportRowResult; fieldName: (key: string) => string }) {
+function ProblemRow({
+  row,
+  fieldName,
+}: {
+  row: ImportRowResult
+  fieldName: (key: string) => string
+}) {
   return (
     <li className="p-2 flex gap-3">
-      <span className="text-xs text-muted-foreground w-14 shrink-0 pt-0.5">Row {row.row_number}</span>
+      <span className="text-xs text-muted-foreground w-14 shrink-0 pt-0.5">
+        Row {row.row_number}
+      </span>
       <span className="font-mono w-28 shrink-0 truncate">{row.item_code ?? '—'}</span>
       <span className="flex-1 space-y-0.5">
         {Object.entries(row.errors).map(([key, msg]) => (
           <span key={key} className="block">
             <span className="font-medium">{fieldName(key)}:</span>{' '}
-            <span className={row.status === 'duplicate' ? 'text-warning' : 'text-red-400'}>{msg}</span>
+            <span className={row.status === 'duplicate' ? 'text-warning' : 'text-red-400'}>
+              {msg}
+            </span>
           </span>
         ))}
       </span>
