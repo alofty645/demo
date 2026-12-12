@@ -105,6 +105,15 @@ pub fn build_router_with_auth(pool: PgPool, mode: auth::AuthMode) -> Router {
             "/api/item-types/{slug}/fields/{field_id}",
             patch(routes::item_types::update_field).delete(routes::item_types::delete_field),
         )
+        // Each person's saved grid views of a table
+        .route(
+            "/api/item-types/{slug}/views",
+            get(routes::views::list_views).post(routes::views::create_view),
+        )
+        .route(
+            "/api/item-types/{slug}/views/{view_id}",
+            patch(routes::views::update_view).delete(routes::views::delete_view),
+        )
         // Per-table dashboards
         .route(
             "/api/item-types/{slug}/dashboard",

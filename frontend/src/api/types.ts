@@ -661,3 +661,30 @@ export interface RelationshipGraph {
   suspect_count: number
   truncated: boolean
 }
+
+// Saved grid views (each person's own, per table)
+
+/** A grid layout as the browser saves it; the server stores it as-is. */
+export interface GridViewState {
+  version: 1
+  /** AG Grid column state: order, width, hidden, pinned, sort */
+  columns: {
+    colId: string
+    width?: number
+    flex?: number | null
+    hide?: boolean | null
+    pinned?: 'left' | 'right' | boolean | null
+    sort?: 'asc' | 'desc' | null
+    sortIndex?: number | null
+  }[]
+  /** AG Grid filter model, keyed by column id */
+  filter: Record<string, unknown>
+}
+
+export interface SavedView {
+  id: string
+  name: string
+  state: GridViewState
+  created_at: string
+  updated_at: string
+}

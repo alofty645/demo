@@ -1,4 +1,4 @@
-import { useState, useEffect, useMemo, useCallback, useRef } from 'react'
+import { useState, useEffect, useMemo, useCallback } from 'react'
 import { useParams, useSearchParams } from 'react-router-dom'
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
 import { AgGridReact } from 'ag-grid-react'
@@ -15,7 +15,9 @@ import {
   Plus,
   Table2,
   Lock,
+  Redo2,
   SlidersHorizontal,
+  Undo2,
   X,
 } from 'lucide-react'
 import {
@@ -23,11 +25,8 @@ import {
   listItems,
   listItemTypes,
   createItem,
-  updateItem,
-  bulkUpdateItems,
   getIssueItems,
   getBucketRecords,
-  ApiRequestError,
 } from '@/api/client'
 import type {
   HydratedItem,
@@ -35,7 +34,6 @@ import type {
   ItemTypeWithFields,
   IssueKind,
   LinkValue,
-  UpdateItem,
 } from '@/api/types'
 import { Button } from '@/components/ui/button'
 import { Badge } from '@/components/ui/badge'
@@ -47,14 +45,27 @@ import { RecordInspectorSheet } from '@/components/dialogs/RecordInspectorSheet'
 import { NewRecordDialog } from '@/components/dialogs/NewRecordDialog'
 import { ImportDialog } from '@/components/dialogs/ImportDialog'
 import { SaveBaselineDialog } from '@/components/dialogs/SaveBaselineDialog'
-import { parseClipboardTable, planPaste } from '@/components/grid/pasteHandler'
+import { FILLABLE, parseClipboardTable, planPaste } from '@/components/grid/pasteHandler'
+import { fillSeries } from '@/components/grid/fillSeries'
+import {
+  type RangeBounds,
+  isMultiCell,
+  rangeBounds,
+  rangeStats,
+  rowsIn,
+} from '@/components/grid/cellRange'
+import { type CellWrite, useCellHistory } from '@/components/grid/useCellHistory'
+import { suppressExcelKeys, useCellRange } from '@/components/grid/useCellRange'
+import { StatusBar } from '@/components/grid/StatusBar'
+import { ColumnsMenu } from '@/components/grid/ColumnsMenu'
+import { ViewsMenu } from '@/components/grid/ViewsMenu'
+import { useSavedViews } from '@/components/grid/useSavedViews'
 import { ISSUE_LABELS } from '@/lib/quality'
 import { LinkCellEditor } from '@/components/grid/LinkCellEditor'
 import { LinkCellRenderer } from '@/components/grid/LinkCellRenderer'
-import { firstDetail, linkList, linkText } from '@/lib/links'
+import { linkList, linkText } from '@/lib/links'
 import { cn, stringToColor } from '@/lib/utils'
 import { isLocked, lifecycleLabel, lockReason } from '@/lib/lifecycle'
-import { notifySaveRefused } from '@/lib/editConflict'
 
 // Dark theme for AG Grid matching shadcn
 const darkTheme = themeQuartz.withParams({
@@ -117,8 +128,6 @@ export function TableView() {
   const [importOpen, setImportOpen] = useState(false)
   // Baseline dialog: null = closed; filteredIds null = grid shows every record
   const [baselineScope, setBaselineScope] = useState<{ filteredIds: string[] | null } | null>(null)
-  // Cells a pasted block could not save, as `${rowId}:${fieldKey}` → message
-  const [pasteErrors, setPasteErrors] = useState<Map<string, string>>(new Map())
 
   const { data: itemType, isLoading: typeLoading } = useQuery({
     queryKey: ['itemType', slug],
@@ -180,11 +189,6 @@ export function TableView() {
     queryClient.invalidateQueries({ queryKey: ['dashboard', slug] })
   }, [queryClient, slug])
 
-  // Grid edits to one row run one at a time, each sending the updated_at the
-  // previous save returned, so quick consecutive edits never conflict with each other.
-  const rowSaveQueue = useRef(new Map<string, Promise<void>>())
-  const savedUpdatedAt = useRef(new Map<string, string>())
-
   // Bumped after a refused save: rebuilding the row objects makes the grid drop
   // the rejected value even when the refetched data is unchanged.
   const [rowDataVersion, setRowDataVersion] = useState(0)
@@ -195,54 +199,33 @@ export function TableView() {
     queryClient.invalidateQueries({ queryKey: ['item'] })
   }, [queryClient, slug])
 
-  const saveRowEdit = useCallback(
-    (id: string, change: Pick<UpdateItem, 'properties' | 'links'>) => {
-      const run = async () => {
-        // Latest known updated_at: from our last save, else from the loaded rows
-        // (read by id, so a user column named updated_at can't shadow it).
-        const rows = queryClient.getQueryData<HydratedItem[]>(['items', slug])
-        const expected =
-          savedUpdatedAt.current.get(id) ?? rows?.find((row) => row.id === id)?.updated_at
-        if (!expected) return
-        try {
-          const updated = await updateItem(id, { ...change, expected_updated_at: expected })
-          savedUpdatedAt.current.set(id, updated.updated_at)
-          queryClient.setQueryData<HydratedItem[]>(['items', slug], (old) =>
-            old?.map((row) => (row.id === updated.id ? updated : row))
-          )
-          queryClient.invalidateQueries({ queryKey: ['items', slug] })
-          queryClient.invalidateQueries({ queryKey: ['item', updated.id] })
-          queryClient.invalidateQueries({ queryKey: ['itemGraph'] })
-          invalidateQuality()
-        } catch (error) {
-          savedUpdatedAt.current.delete(id)
-          if (!notifySaveRefused(error, reloadItems)) {
-            // Rule failures carry the reason per field, e.g. "Already used by BRK-1042"
-            const detail = error instanceof ApiRequestError ? firstDetail(error.details) : null
-            toast.error(detail ?? (error as Error).message)
-          }
-          // Put the grid back to the saved values; nothing unsaved stays on screen
-          reloadItems()
-        }
-      }
-      const previous = rowSaveQueue.current.get(id) ?? Promise.resolve()
-      const next = previous.then(run)
-      rowSaveQueue.current.set(id, next)
-      next.finally(() => {
-        if (rowSaveQueue.current.get(id) === next) {
-          rowSaveQueue.current.delete(id)
-          savedUpdatedAt.current.delete(id)
-        }
-      })
-    },
-    [queryClient, slug, reloadItems, invalidateQuality]
+  // Every grid write (typing, links, paste, fill, clear) saves through here
+  // and can be undone with Ctrl+Z
+  const history = useCellHistory({
+    slug,
+    fields: itemType?.fields ?? [],
+    gridApi,
+    queryClient,
+    onSaved: invalidateQuality,
+    reloadItems,
+  })
+  const { write: writeCells, cellErrors } = history
+
+  const fieldName = useCallback(
+    (key: string) => itemType?.fields.find((f) => f.key === key)?.name ?? key,
+    [itemType]
   )
 
   const saveLinks = useCallback(
     (id: string, fieldKey: string, value: LinkValue) => {
-      saveRowEdit(id, { links: { [fieldKey]: value } })
+      const code = items.find((i) => i.id === id)?.item_code ?? ''
+      writeCells(
+        [{ id, key: fieldKey, after: value }],
+        `Edit ${fieldName(fieldKey)} on ${code}`,
+        'link'
+      )
     },
-    [saveRowEdit]
+    [writeCells, items, fieldName]
   )
 
   const createMutation = useMutation({
@@ -301,9 +284,13 @@ export function TableView() {
         formattedValue = { value: newValue, unit: field.config.unit }
       }
 
-      saveRowEdit((data as HydratedItem).id, { properties: { [fieldKey]: formattedValue } })
+      const row = data as HydratedItem
+      writeCells(
+        [{ id: row.id, key: fieldKey, after: formattedValue }],
+        `Edit ${field.name} on ${row.item_code}`
+      )
     },
-    [itemType, saveRowEdit]
+    [itemType, writeCells]
   )
 
   const handleInspect = useCallback(
@@ -325,8 +312,23 @@ export function TableView() {
     })
   }, [setSearchParams])
 
-  // Paste a block copied from Excel onto the grid from the focused cell.
-  // All rows save together or none do; failing cells are outlined in red.
+  // Excel-style cell selection; its block feeds paste, fill, clear, copy and the status bar
+  const cells = useCellRange(gridApi, {
+    onFill: (b, toRow) => fillCells(b, b.bottom + 1, toRow, 'series'),
+    onFillDown: (b) => {
+      // Ctrl+D: the top row copied down the selection, or the row above into one row
+      if (b.bottom > b.top) fillCells({ ...b, bottom: b.top }, b.top + 1, b.bottom, 'copy')
+      else if (b.top > 0)
+        fillCells({ ...b, top: b.top - 1, bottom: b.top - 1 }, b.top, b.top, 'copy')
+    },
+    onClear: (b) => clearCells(b),
+    onUndo: () => history.undo(),
+    onRedo: () => history.redo(),
+  })
+
+  const rangeOf = cells.bounds
+
+  /** Paste a block copied from Excel onto the selection. All rows save together or none do. */
   const handlePaste = useCallback(
     async (event: React.ClipboardEvent) => {
       if (!gridApi || !itemType || !slug) return
@@ -334,20 +336,25 @@ export function TableView() {
       const target = event.target as HTMLElement
       if (target.closest('input, textarea, [contenteditable="true"]')) return
       if (gridApi.getEditingCells().length > 0) return
+      const b = rangeOf()
       const focused = gridApi.getFocusedCell()
-      if (!focused) return
+      const start = b
+        ? { rowIndex: b.top, colId: b.columns[b.left].getColId() }
+        : focused && { rowIndex: focused.rowIndex, colId: focused.column.getColId() }
+      if (!start) return
       const text = event.clipboardData.getData('text/plain')
       if (!text) return
       event.preventDefault()
 
-      const block = parseClipboardTable(text)
-      const plan = planPaste(
-        gridApi,
-        block,
-        itemType.fields,
-        { rowIndex: focused.rowIndex, colId: focused.column.getColId() },
-        (row) => savedUpdatedAt.current.get(row.id) ?? row.updated_at
-      )
+      let block = parseClipboardTable(text)
+      // One copied cell fills the whole selection, as in Excel
+      if (b && block.length === 1 && block[0].length === 1) {
+        const value = block[0][0]
+        block = Array.from({ length: b.bottom - b.top + 1 }, () =>
+          Array.from({ length: b.right - b.left + 1 }, () => value)
+        )
+      }
+      const plan = planPaste(gridApi, block, itemType.fields, start, (row) => row.updated_at)
       const notes: string[] = []
       if (plan.skippedLocked)
         notes.push(`${plan.skippedLocked} locked row${plan.skippedLocked > 1 ? 's' : ''} skipped`)
@@ -363,41 +370,95 @@ export function TableView() {
         toast.info('Nothing to paste here', { description: notes.join(' · ') || undefined })
         return
       }
-
-      try {
-        const updated = await bulkUpdateItems(slug, plan.updates)
-        setPasteErrors(new Map())
-        queryClient.setQueryData<HydratedItem[]>(['items', slug], (old) =>
-          old?.map((row) => updated.find((u) => u.id === row.id) ?? row)
-        )
-        queryClient.invalidateQueries({ queryKey: ['items', slug] })
-        invalidateQuality()
-        const cells = plan.updates.reduce((n, u) => n + Object.keys(u.properties).length, 0)
-        toast.success(`Pasted ${cells} cells into ${plan.updates.length} rows`, {
-          description: notes.join(' · ') || undefined,
+      const writes = plan.updates.flatMap((u) =>
+        Object.entries(u.properties).map(([key, after]) => ({ id: u.id, key, after }))
+      )
+      const label = `Paste ${writes.length} cell${writes.length === 1 ? '' : 's'}`
+      if (await writeCells(writes, label)) {
+        toast.success(`Pasted ${writes.length} cells into ${plan.updates.length} rows`, {
+          description: [...notes, 'Ctrl+Z to undo'].join(' · '),
         })
-      } catch (error) {
-        if (error instanceof ApiRequestError && error.status === 422 && error.details) {
-          const failed = new Map<string, string>()
-          for (const [key, msg] of Object.entries(error.details)) {
-            const [index, field] = key.split('.')
-            const rowId = plan.rowIds[Number(index)]
-            if (rowId && field) failed.set(`${rowId}:${field}`, String(msg))
-          }
-          setPasteErrors(failed)
-          const first = failed.values().next().value
-          toast.error(
-            `Nothing pasted: ${failed.size} cell${failed.size > 1 ? 's' : ''} broke the rules`,
-            {
-              description: first,
-            }
-          )
-        } else if (!notifySaveRefused(error, reloadItems)) {
-          toast.error((error as Error).message)
-        }
       }
     },
-    [gridApi, itemType, slug, queryClient, reloadItems, invalidateQuality]
+    [gridApi, itemType, slug, writeCells, rangeOf]
+  )
+
+  /**
+   * Write values derived from the `source` rows into rows `from`..`to` of the
+   * same columns: the fill handle ('series') and Ctrl+D ('copy').
+   */
+  const fillCells = useCallback(
+    async (source: RangeBounds, from: number, to: number, mode: 'series' | 'copy') => {
+      if (!gridApi || !itemType) return
+      const cols = source.columns.slice(source.left, source.right + 1)
+      const sourceRows = rowsIn(gridApi, source)
+      const targetRows = rowsIn(gridApi, { top: from, bottom: to })
+      const writes: CellWrite[] = []
+      let locked = 0
+      let skippedCols = 0
+      for (const col of cols) {
+        const field = itemType.fields.find((f) => f.key === col.getColDef().field)
+        if (!field || !FILLABLE.has(field.data_type)) {
+          skippedCols++
+          continue
+        }
+        const values = sourceRows.map((n) => gridApi.getCellValue({ rowNode: n, colKey: col }))
+        const filled = fillSeries(
+          values,
+          targetRows.length,
+          mode === 'copy' ? 'copy' : field.data_type
+        )
+        targetRows.forEach((node, i) => {
+          if (isLocked(node.data?.lifecycle_state)) return
+          writes.push({ id: node.data!.id, key: field.key, after: filled[i] ?? null })
+        })
+      }
+      locked = targetRows.filter((n) => isLocked(n.data?.lifecycle_state)).length
+      const notes: string[] = []
+      if (locked) notes.push(`${locked} locked row${locked > 1 ? 's' : ''} skipped`)
+      if (skippedCols)
+        notes.push(
+          `${skippedCols} column${skippedCols > 1 ? 's' : ''} skipped (links, lookups, IDs)`
+        )
+      if (writes.length === 0) {
+        toast.info('Nothing to fill here', { description: notes.join(' · ') || undefined })
+        return
+      }
+      const label = `Fill ${writes.length} cell${writes.length === 1 ? '' : 's'}`
+      if (await writeCells(writes, label)) {
+        toast.success(label, { description: [...notes, 'Ctrl+Z to undo'].join(' · ') })
+      }
+    },
+    [gridApi, itemType, writeCells]
+  )
+
+  /** Delete or Backspace: blank every editable cell in the selection. */
+  const clearCells = useCallback(
+    async (b: RangeBounds) => {
+      if (!gridApi || !itemType) return
+      const cols = b.columns.slice(b.left, b.right + 1)
+      const rows = rowsIn(gridApi, b).filter((n) => !isLocked(n.data?.lifecycle_state))
+      // A single link cell can be cleared too; in a block, links are left alone
+      if (rows.length === 1 && cols.length === 1) {
+        const field = itemType.fields.find((f) => f.key === cols[0].getColDef().field)
+        if (field?.data_type === 'record_link') {
+          saveLinks(rows[0].data!.id, field.key, field.config.allow_multiple ? [] : null)
+          return
+        }
+      }
+      const writes: CellWrite[] = []
+      for (const col of cols) {
+        const field = itemType.fields.find((f) => f.key === col.getColDef().field)
+        if (!field || !FILLABLE.has(field.data_type)) continue
+        for (const node of rows) writes.push({ id: node.data!.id, key: field.key, after: null })
+      }
+      if (writes.length === 0) return
+      const label = `Clear ${writes.length} cell${writes.length === 1 ? '' : 's'}`
+      if ((await writeCells(writes, label)) && writes.length > 1) {
+        toast.success(label, { description: 'Ctrl+Z to undo' })
+      }
+    },
+    [gridApi, itemType, writeCells, saveLinks]
   )
 
   const exportCsv = useCallback(() => {
@@ -416,14 +477,27 @@ export function TableView() {
     setGridApi(params.api)
   }, [])
 
-  // Auto-size columns on data change
-  useEffect(() => {
-    if (gridApi && items.length > 0) {
-      setTimeout(() => {
-        gridApi.autoSizeAllColumns()
-      }, 100)
-    }
-  }, [gridApi, items])
+  const autoSize = useCallback(() => {
+    setTimeout(() => gridApi?.autoSizeAllColumns(), 50)
+  }, [gridApi])
+
+  // Each person's saved layouts; the last one used opens again (else widths fit the content)
+  const savedViews = useSavedViews(gridApi, slug, view === 'table' && !itemsLoading)
+
+  const cellClassRules = cells.cellClassRules
+  const selection = cells.range
+  const stats = useMemo(() => {
+    if (!gridApi || !isMultiCell(selection)) return null
+    const b = rangeBounds(gridApi, selection)
+    if (!b) return null
+    return rangeStats(gridApi, b, (colId) => {
+      const f = itemType?.fields.find((x) => x.key === colId)
+      return f?.data_type === 'unit_number' ? (f.config.unit ?? null) : null
+    })
+    // Values change under a fixed selection too
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [gridApi, selection, itemType, items])
+  const [shownCount, setShownCount] = useState(0)
 
   const columnDefs = useMemo<ColDef[]>(() => {
     if (!itemType) return []
@@ -472,11 +546,12 @@ export function TableView() {
         onEditRules: setRulesField,
       })
       col.cellClassRules = {
+        ...cellClassRules,
         'paste-error': (params) =>
-          pasteErrors.has(`${(params.data as HydratedItem | undefined)?.id}:${field.key}`),
+          cellErrors.has(`${(params.data as HydratedItem | undefined)?.id}:${field.key}`),
       }
       col.tooltipValueGetter = (params) =>
-        pasteErrors.get(`${(params.data as HydratedItem | undefined)?.id}:${field.key}`)
+        cellErrors.get(`${(params.data as HydratedItem | undefined)?.id}:${field.key}`)
       cols.push(col)
     }
 
@@ -493,8 +568,11 @@ export function TableView() {
       cellRendererParams: { onInspect: handleInspect },
     })
 
+    // The code and revision columns can be selected and copied too
+    for (const col of cols) if (!col.cellClassRules) col.cellClassRules = cellClassRules
+
     return cols
-  }, [itemType, allItemTypes, handleInspect, saveLinks, pasteErrors])
+  }, [itemType, allItemTypes, handleInspect, saveLinks, cellErrors, cellClassRules])
 
   const rowData = useMemo(() => {
     const only = issueKind && issueIds ? new Set(issueIds) : null
@@ -596,6 +674,54 @@ export function TableView() {
         </div>
       )}
 
+      {/* Spreadsheet tools: undo, saved views, columns */}
+      {view === 'table' && (
+        <div className="px-4 py-1.5 border-b flex items-center gap-2 shrink-0">
+          <div className="flex">
+            <Tooltip>
+              <TooltipTrigger asChild>
+                <Button
+                  variant="outline"
+                  size="sm"
+                  className="rounded-r-none"
+                  aria-label="Undo"
+                  disabled={!history.undoLabel}
+                  onClick={() => history.undo()}
+                >
+                  <Undo2 className="h-4 w-4" />
+                </Button>
+              </TooltipTrigger>
+              <TooltipContent>
+                {history.undoLabel ? `Undo: ${history.undoLabel}` : 'Nothing to undo'} (Ctrl+Z)
+              </TooltipContent>
+            </Tooltip>
+            <Tooltip>
+              <TooltipTrigger asChild>
+                <Button
+                  variant="outline"
+                  size="sm"
+                  className="rounded-l-none border-l-0"
+                  aria-label="Redo"
+                  disabled={!history.redoLabel}
+                  onClick={() => history.redo()}
+                >
+                  <Redo2 className="h-4 w-4" />
+                </Button>
+              </TooltipTrigger>
+              <TooltipContent>
+                {history.redoLabel ? `Redo: ${history.redoLabel}` : 'Nothing to redo'} (Ctrl+Y)
+              </TooltipContent>
+            </Tooltip>
+          </div>
+          <ViewsMenu views={savedViews} />
+          <ColumnsMenu api={gridApi} onAutoSize={autoSize} />
+          <p className="ml-auto text-xs text-muted-foreground hidden lg:block">
+            Drag across cells to select · drag the corner square to fill · Ctrl+C / Ctrl+V with
+            Excel · Delete clears · Ctrl+Z undoes
+          </p>
+        </div>
+      )}
+
       {view === 'table' && issueKind && (
         <div className="px-4 py-2 border-b bg-warning/10 text-sm flex items-center gap-2 shrink-0">
           <Filter className="h-4 w-4 text-warning" />
@@ -643,8 +769,12 @@ export function TableView() {
         </div>
       )}
 
-      {/* Grid - fills remaining space. Paste a block from Excel onto the focused cell. */}
-      <div className={cn('flex-1 min-h-0', view !== 'table' && 'hidden')} onPaste={handlePaste}>
+      {/* Grid - fills remaining space. Select, copy, paste, fill and clear blocks like Excel. */}
+      <div
+        className={cn('excel-grid flex-1 min-h-0', view !== 'table' && 'hidden')}
+        onPaste={handlePaste}
+        {...cells.handlers}
+      >
         <AgGridReact
           theme={darkTheme}
           columnDefs={columnDefs}
@@ -652,6 +782,11 @@ export function TableView() {
           getRowId={getRowId}
           onGridReady={onGridReady}
           onCellValueChanged={handleCellValueChanged}
+          onCellFocused={cells.onCellFocused}
+          onModelUpdated={(e) => setShownCount(e.api.getDisplayedRowCount())}
+          // Excel keys: Enter moves down (F2 or typing edits), Tab moves right
+          enterNavigatesVertically={true}
+          enterNavigatesVerticallyAfterEdit={true}
           defaultColDef={{
             sortable: true,
             filter: true,
@@ -661,12 +796,14 @@ export function TableView() {
               !isLocked((params.data as HydratedItem | undefined)?.lifecycle_state),
             flex: 1,
             minWidth: 100,
+            suppressKeyboardEvent: suppressExcelKeys,
           }}
           animateRows={true}
           rowSelection={{ mode: 'singleRow', checkboxes: false, enableClickSelection: true }}
           suppressCellFocus={false}
         />
       </div>
+      {view === 'table' && <StatusBar shown={shownCount} total={rowData.length} stats={stats} />}
 
       {/* Add Column Dialog */}
       <AddColumnDialog open={addColumnOpen} onOpenChange={setAddColumnOpen} itemType={itemType} />
@@ -787,7 +924,8 @@ function createColumnDef(field: FieldDefinition, ctx: ColumnContext): ColDef {
           targetName: target?.name,
           onSaveLinks: ctx.onSaveLinks,
         },
-        suppressKeyboardEvent: (params) => params.editing && PICKER_KEYS.includes(params.event.key),
+        suppressKeyboardEvent: (params) =>
+          (params.editing && PICKER_KEYS.includes(params.event.key)) || suppressExcelKeys(params),
       }
     }
 
