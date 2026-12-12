@@ -67,6 +67,7 @@ pub async fn submit_item(
     let mut tx = pool.begin().await?;
     let item = load_item_for_update(&mut tx, id).await?;
     let now = chrono::Utc::now();
+    crate::windchill::ensure_writable_id(&mut tx, item.item_type_id).await?;
 
     if item.lifecycle_state != LIFECYCLE_DRAFT {
         return Err(AppError::Conflict(format!(
@@ -660,6 +661,7 @@ pub async fn revise_item(
     let mut tx = pool.begin().await?;
     let item = load_item_for_update(&mut tx, id).await?;
     let now = chrono::Utc::now();
+    crate::windchill::ensure_writable_id(&mut tx, item.item_type_id).await?;
 
     if !item.is_latest {
         return Err(AppError::Conflict(format!(

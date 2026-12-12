@@ -2,6 +2,7 @@ import {
   Box,
   Cog,
   Database,
+  FileDiff,
   FileSpreadsheet,
   FileText,
   Folder,
@@ -29,11 +30,12 @@ export const TABLE_ICONS: Record<string, LucideIcon> = {
   database: Database,
   grid: Grid3x3,
   'file-spreadsheet': FileSpreadsheet,
+  'file-diff': FileDiff,
 }
 
 /** Names offered when creating a table. */
 export const TABLE_ICON_NAMES = Object.keys(TABLE_ICONS).filter(
-  (name) => name !== 'file-spreadsheet'
+  (name) => name !== 'file-spreadsheet' && name !== 'file-diff'
 )
 
 export function tableIcon(name: string): LucideIcon {

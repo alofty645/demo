@@ -1,3 +1,5 @@
+import type { WindchillChange } from '@/api/types'
+import { describeWindchillChange } from '@/lib/windchill'
 /** Display helpers for audit/activity rows. */
 
 export const ACTION_LABELS: Record<string, string> = {
@@ -70,8 +72,16 @@ export function changeValues(e: AuditChange): { old: unknown; new: unknown } {
       return { old: null, new: target }
     case 'REMOVE_LINK':
       return { old: target, new: null }
-    case 'MARK_SUSPECT':
+    case 'MARK_SUSPECT': {
+      const v = e.new_value as { reason?: string; windchill_change?: WindchillChange } | null
+      if (v?.reason === 'windchill_changed' && v.windchill_change) {
+        return {
+          old: null,
+          new: `Windchill ${v.windchill_change.number} changed: ${describeWindchillChange(v.windchill_change)}`,
+        }
+      }
       return { old: null, new: `${target} was revised` }
+    }
     case 'BASELINE':
       // The baseline's name is the row's comment
       return { old: null, new: null }

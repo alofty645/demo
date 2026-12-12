@@ -2,14 +2,17 @@ import { useState, useEffect } from 'react'
 import { useMutation, useQueryClient, useQuery } from '@tanstack/react-query'
 import { toast } from 'sonner'
 import { X } from 'lucide-react'
-import { createField, updateField, listItemTypes } from '@/api/client'
+import { createField, createWindchillColumn, updateField, listItemTypes } from '@/api/client'
 import type {
   CreateFieldDefinition,
   FieldDefinition,
   FieldWithViolations,
   ItemTypeWithFields,
   FieldConfig,
+  WindchillKind,
 } from '@/api/types'
+import { WindchillMark } from '@/components/windchill/WindchillMark'
+import { WINDCHILL_NOUN, WINDCHILL_VALUES, useWindchillStatus } from '@/lib/windchill'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
@@ -48,6 +51,7 @@ const RULES_FOR_TYPE: Record<
   number: { unique: true, range: true },
   unit_number: { range: true },
   record_link: { multiple: true },
+  windchill: { multiple: true },
 }
 
 function numberOrNull(s: string): number | null {
@@ -72,6 +76,7 @@ const DATA_TYPES = [
   { value: 'enum', label: 'Enum (Options)' },
   { value: 'unit_number', label: 'Unit Number' },
   { value: 'record_link', label: 'Link to Table' },
+  { value: 'windchill', label: 'Windchill reference' },
 ]
 
 export function AddColumnDialog({ open, onOpenChange, itemType, field }: AddColumnDialogProps) {
@@ -89,6 +94,10 @@ export function AddColumnDialog({ open, onOpenChange, itemType, field }: AddColu
   const [pattern, setPattern] = useState('')
   const [patternHint, setPatternHint] = useState('')
   const [allowMultiple, setAllowMultiple] = useState(false)
+  const [wcKind, setWcKind] = useState<WindchillKind>('part')
+  const [wcShow, setWcShow] = useState<string[]>(['wc_revision', 'state'])
+  const { data: windchillStatus } = useWindchillStatus()
+  const dataTypes = DATA_TYPES.filter((t) => t.value !== 'windchill' || windchillStatus?.enabled)
 
   const { data: allItemTypes = [] } = useQuery({
     queryKey: ['itemTypes'],
@@ -110,6 +119,8 @@ export function AddColumnDialog({ open, onOpenChange, itemType, field }: AddColu
       setPattern(field?.config.pattern ?? '')
       setPatternHint(field?.config.pattern_hint ?? '')
       setAllowMultiple(!!field?.config.allow_multiple)
+      setWcKind('part')
+      setWcShow(['wc_revision', 'state'])
     }
   }, [open, field])
 
@@ -144,6 +155,30 @@ export function AddColumnDialog({ open, onOpenChange, itemType, field }: AddColu
     },
   })
 
+  const windchillMutation = useMutation({
+    mutationFn: () =>
+      createWindchillColumn(itemType.slug, {
+        name: name.trim(),
+        type: wcKind,
+        show: wcShow.filter((k) =>
+          WINDCHILL_VALUES.find((v) => v.key === k)?.kinds.includes(wcKind)
+        ),
+        allow_multiple: allowMultiple,
+      }),
+    onSuccess: (fields) => {
+      queryClient.invalidateQueries({ queryKey: ['itemType', itemType.slug] })
+      queryClient.invalidateQueries({ queryKey: ['itemTypes'] })
+      queryClient.invalidateQueries({ queryKey: ['items', itemType.slug] })
+      toast.success(
+        fields.length > 1
+          ? `Added "${name.trim()}" and ${fields.length - 1} Windchill value column(s)`
+          : `Added "${name.trim()}"`
+      )
+      onOpenChange(false)
+    },
+    onError: (error: Error) => toast.error(error.message),
+  })
+
   const handleAddOption = () => {
     if (newOption.trim() && !enumOptions.includes(newOption.trim())) {
       setEnumOptions([...enumOptions, newOption.trim()])
@@ -156,6 +191,10 @@ export function AddColumnDialog({ open, onOpenChange, itemType, field }: AddColu
   }
 
   const handleSubmit = () => {
+    if (dataType === 'windchill') {
+      windchillMutation.mutate()
+      return
+    }
     const fieldConfig: FieldConfig = {}
 
     switch (dataType) {
@@ -220,6 +259,8 @@ export function AddColumnDialog({ open, onOpenChange, itemType, field }: AddColu
         return !!config.unit
       case 'record_link':
         return !!config.target_item_type_id && !!config.display_field_key
+      case 'windchill':
+        return true
       default:
         return true
     }
@@ -246,12 +287,18 @@ export function AddColumnDialog({ open, onOpenChange, itemType, field }: AddColu
             <>
               <div className="grid gap-2">
                 <Label htmlFor="data-type">Data Type</Label>
-                <Select value={dataType} onValueChange={setDataType}>
+                <Select
+                  value={dataType}
+                  onValueChange={(v) => {
+                    setDataType(v)
+                    if (v === 'windchill' && !name.trim()) setName('Windchill part')
+                  }}
+                >
                   <SelectTrigger id="data-type">
                     <SelectValue />
                   </SelectTrigger>
                   <SelectContent>
-                    {DATA_TYPES.map((dt) => (
+                    {dataTypes.map((dt) => (
                       <SelectItem key={dt.value} value={dt.value}>
                         {dt.label}
                       </SelectItem>
@@ -275,6 +322,53 @@ export function AddColumnDialog({ open, onOpenChange, itemType, field }: AddColu
                       Key: <code className="bg-muted px-1 rounded">{keyPreview}</code>
                     </p>
                   )}
+                </div>
+              )}
+
+              {dataType === 'windchill' && (
+                <div className="space-y-3">
+                  <div className="grid gap-2">
+                    <Label>Windchill object</Label>
+                    <Select
+                      value={wcKind}
+                      onValueChange={(v) => {
+                        setWcKind(v as WindchillKind)
+                        if (!name.trim() || name.startsWith('Windchill '))
+                          setName(`Windchill ${WINDCHILL_NOUN[v as WindchillKind]}`)
+                      }}
+                    >
+                      <SelectTrigger>
+                        <SelectValue />
+                      </SelectTrigger>
+                      <SelectContent>
+                        <SelectItem value="part">Part</SelectItem>
+                        <SelectItem value="document">Document</SelectItem>
+                        <SelectItem value="change_notice">Change notice</SelectItem>
+                      </SelectContent>
+                    </Select>
+                  </div>
+                  <div className="grid gap-2">
+                    <Label>Show beside it, read from Windchill</Label>
+                    {WINDCHILL_VALUES.filter((v) => v.kinds.includes(wcKind)).map((v) => (
+                      <div key={v.key} className="flex items-center justify-between gap-4">
+                        <span className="text-sm">{v.label}</span>
+                        <Switch
+                          aria-label={`Show ${v.label}`}
+                          checked={wcShow.includes(v.key)}
+                          onCheckedChange={(on) =>
+                            setWcShow(on ? [...wcShow, v.key] : wcShow.filter((k) => k !== v.key))
+                          }
+                        />
+                      </div>
+                    ))}
+                  </div>
+                  <p className="text-xs text-muted-foreground flex items-start gap-1.5">
+                    <WindchillMark className="mt-0.5" />
+                    <span>
+                      Read-only. Windchill stays the master; the sync keeps these values current and
+                      flags rows when the revision or state changes.
+                    </span>
+                  </p>
                 </div>
               )}
 
@@ -478,7 +572,7 @@ export function AddColumnDialog({ open, onOpenChange, itemType, field }: AddColu
             </div>
           )}
 
-          {dataType !== 'record_link' && (
+          {dataType !== 'record_link' && dataType !== 'windchill' && (
             <div className="flex items-center justify-between">
               <Label htmlFor="required">Required</Label>
               <Switch id="required" checked={isRequired} onCheckedChange={setIsRequired} />
@@ -490,8 +584,15 @@ export function AddColumnDialog({ open, onOpenChange, itemType, field }: AddColu
           <Button variant="outline" onClick={() => onOpenChange(false)}>
             Cancel
           </Button>
-          <Button onClick={handleSubmit} disabled={!isValid() || mutation.isPending}>
-            {mutation.isPending ? 'Saving...' : editing ? 'Save rules' : 'Add Column'}
+          <Button
+            onClick={handleSubmit}
+            disabled={!isValid() || mutation.isPending || windchillMutation.isPending}
+          >
+            {mutation.isPending || windchillMutation.isPending
+              ? 'Saving...'
+              : editing
+                ? 'Save rules'
+                : 'Add Column'}
           </Button>
         </DialogFooter>
       </DialogContent>
