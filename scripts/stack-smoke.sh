@@ -28,10 +28,14 @@ curl -fsS "$base/api/health" | grep -q '"db":"ok"' || fail "health"
 curl -fsS "$base/api/item-types" >/dev/null || fail "item-types"
 
 echo "== only web is published"
-for s in db api; do
-    [ -z "$(docker compose port "$s" 5432 2>/dev/null)$(docker compose port "$s" 8080 2>/dev/null)" ] \
-        || fail "$s has a published port"
+# `docker compose port` prints ":0" (exit 0) for an exposed but unpublished port,
+# so check the host side of each publisher instead.
+for s in db api backup; do
+    published="$(docker compose ps "$s" --format '{{range .Publishers}}{{if .PublishedPort}}{{.PublishedPort}} {{end}}{{end}}')"
+    [ -z "${published// /}" ] || fail "$s publishes host port(s) $published"
 done
+web_ports="$(docker compose ps web --format '{{range .Publishers}}{{if .PublishedPort}}{{.PublishedPort}} {{end}}{{end}}')"
+[ -n "${web_ports// /}" ] || fail "web is not published"
 
 echo "== non-root"
 for s in api web backup; do
