@@ -8,6 +8,7 @@ export const ACTION_LABELS: Record<string, string> = {
   REVISE: 'New revision',
   SUBMIT: 'Submitted',
   APPROVE: 'Approved',
+  APPROVE_STEP: 'Approved step',
   REJECT: 'Rejected',
   RELEASE: 'Released',
   OBSOLETE: 'Obsoleted',
@@ -26,6 +27,7 @@ export function actionVariant(
 ): 'success' | 'warning' | 'destructive' | 'info' | 'secondary' | 'outline' {
   switch (action) {
     case 'APPROVE':
+    case 'APPROVE_STEP':
     case 'RELEASE':
       return 'success'
     case 'SUBMIT':
@@ -48,7 +50,9 @@ export type FieldLabeler = (key: string) => string
 
 /** The audit field to show beside a change; lifecycle and revision changes say it in the action already. */
 export function shownFieldKey(fieldKey: string | null): string | null {
-  return fieldKey === 'lifecycle_state' || fieldKey === 'revision' ? null : fieldKey
+  return fieldKey === 'lifecycle_state' || fieldKey === 'revision' || fieldKey === 'approval_step'
+    ? null
+    : fieldKey
 }
 
 interface AuditChange {

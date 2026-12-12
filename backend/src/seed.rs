@@ -785,7 +785,8 @@ async fn spread_history(pool: &PgPool) -> AppResult<()> {
     )
     .execute(&mut *tx)
     .await?;
-    // Approvals and notifications move with their record
+    // Approvals and notifications move with their record; unread notifications
+    // (today's story) stay at the top of the bell
     sqlx::query(
         r#"UPDATE approval_requests r SET submitted_at = r.submitted_at - s.shift,
                                           closed_at = r.closed_at - s.shift
@@ -807,7 +808,7 @@ async fn spread_history(pool: &PgPool) -> AppResult<()> {
         r#"UPDATE notifications n SET created_at = n.created_at - s.shift,
                                       read_at = n.read_at - s.shift
            FROM items i JOIN seed_shift s USING (item_type_id, item_code)
-           WHERE n.item_id = i.id"#,
+           WHERE n.item_id = i.id AND n.read_at IS NOT NULL"#,
     )
     .execute(&mut *tx)
     .await?;

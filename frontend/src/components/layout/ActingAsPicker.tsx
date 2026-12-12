@@ -24,7 +24,7 @@ export function ActingAsPicker() {
   }
 
   return (
-    <div className="ml-auto flex flex-col items-end">
+    <div className="flex flex-col items-end">
       <Select value={actorId} onValueChange={handleChange}>
         <SelectTrigger className="h-8 min-w-64 gap-2" aria-label="Acting as">
           <UserRound className="h-4 w-4 text-muted-foreground" />

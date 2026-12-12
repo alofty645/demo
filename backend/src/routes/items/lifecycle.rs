@@ -449,10 +449,14 @@ pub async fn reject_item(
             "{} Rev {} was rejected back to Draft",
             item.item_code, item.revision
         ),
-        Some(&format!(
-            "{} at \u{201c}{}\u{201d}: \u{201c}{}\u{201d}",
-            actor.name, step.name, comment
-        )),
+        Some(&if request.steps.len() > 1 {
+            format!(
+                "{} at \u{201c}{}\u{201d}: \u{201c}{}\u{201d}",
+                actor.name, step.name, comment
+            )
+        } else {
+            format!("{}: \u{201c}{}\u{201d}", actor.name, comment)
+        }),
         &actor,
         now,
     )

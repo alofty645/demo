@@ -1,23 +1,29 @@
 import { useState } from 'react'
 import { useQuery } from '@tanstack/react-query'
 import { useNavigate } from 'react-router-dom'
-import { Check, Inbox, X } from 'lucide-react'
+import { Check, GitCompare, Inbox, Workflow, X } from 'lucide-react'
 import { listApprovals } from '@/api/client'
 import type { PendingApproval } from '@/api/types'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { ScrollArea } from '@/components/ui/scroll-area'
 import { TextConfirmDialog } from '@/components/dialogs/ApprovalDialogs'
+import { StepDots } from '@/components/approvals/FlowSteps'
+import { joinNames } from '@/lib/approvals'
 import { useApprove, useReject } from '@/lib/approvalActions'
 import { useCurrentUser } from '@/lib/actor'
 import { relativeTime } from '@/lib/editConflict'
+import { cn } from '@/lib/utils'
 
-/** Inbox of records waiting for approval. Everyone sees it; only approvers can decide. */
+/**
+ * Inbox of records waiting for approval. "Waiting on me" holds what the acting
+ * user can decide now; "All in review" shows every record and whose turn it is.
+ */
 export function ApprovalsView() {
   const navigate = useNavigate()
   const currentUser = useCurrentUser()
-  const isApprover = currentUser?.role === 'Approver'
   const [rejecting, setRejecting] = useState<PendingApproval | null>(null)
+  const [tab, setTab] = useState<'mine' | 'all' | null>(null)
 
   const { data: pending = [], isLoading } = useQuery({
     queryKey: ['approvals'],
@@ -27,20 +33,46 @@ export function ApprovalsView() {
   const reject = useReject(() => setRejecting(null))
   const busy = approve.isPending || reject.isPending
 
+  const mine = pending.filter((p) => p.can_decide)
+  // Open on "Waiting on me" when there is something to decide
+  const shownTab = tab ?? (mine.length > 0 ? 'mine' : 'all')
+  const rows = shownTab === 'mine' ? mine : pending
+
   return (
     <div className="h-full flex flex-col">
       <div className="p-4 border-b flex items-center gap-3">
         <Inbox className="h-5 w-5" />
         <h2 className="text-xl font-semibold">Approvals</h2>
-        <span className="text-sm text-muted-foreground">
-          {pending.length} waiting{pending.length > 0 ? ', oldest first' : ''}
-        </span>
-        {currentUser && !isApprover && (
-          <span className="ml-auto text-sm text-muted-foreground">
-            You're acting as {currentUser.name} ({currentUser.role}). Switch to an approver to
-            decide.
-          </span>
-        )}
+        <div className="flex rounded-md border p-0.5 text-sm" role="tablist">
+          {(
+            [
+              ['mine', `Waiting on me (${mine.length})`],
+              ['all', `All in review (${pending.length})`],
+            ] as const
+          ).map(([key, label]) => (
+            <button
+              key={key}
+              role="tab"
+              aria-selected={shownTab === key}
+              onClick={() => setTab(key)}
+              className={cn(
+                'px-3 py-1 rounded',
+                shownTab === key ? 'bg-accent text-accent-foreground' : 'text-muted-foreground'
+              )}
+            >
+              {label}
+            </button>
+          ))}
+        </div>
+        <Button
+          variant="outline"
+          size="sm"
+          className="ml-auto"
+          onClick={() => navigate('/approvals/flows')}
+        >
+          <Workflow className="h-4 w-4" />
+          Approval flows
+        </Button>
       </div>
 
       <ScrollArea className="flex-1">
@@ -49,20 +81,21 @@ export function ApprovalsView() {
             <tr>
               <th className="px-4 py-2 font-medium">Record</th>
               <th className="px-4 py-2 font-medium">Table</th>
+              <th className="px-4 py-2 font-medium">Step</th>
               <th className="px-4 py-2 font-medium">Submitted by</th>
               <th className="px-4 py-2 font-medium">Note</th>
               <th className="px-4 py-2 font-medium">Waiting</th>
-              <th className="px-4 py-2 font-medium w-56" />
+              <th className="px-4 py-2 font-medium w-72" />
             </tr>
           </thead>
           <tbody>
-            {pending.map((p) => {
-              const own = !!currentUser && p.submitted_by_id === currentUser.id
+            {rows.map((p) => {
+              const review = () => navigate(`/approvals/review/${p.item.id}`)
               return (
                 <tr
                   key={p.item.id}
                   className="border-b hover:bg-accent/50 cursor-pointer align-top"
-                  onClick={() => navigate(`/t/${p.type_slug}?item=${p.item.id}`)}
+                  onClick={review}
                 >
                   <td className="px-4 py-2">
                     <div className="flex items-center gap-1.5">
@@ -74,6 +107,15 @@ export function ApprovalsView() {
                     <div className="text-xs text-muted-foreground">{p.item.label}</div>
                   </td>
                   <td className="px-4 py-2">{p.type_name}</td>
+                  <td className="px-4 py-2">
+                    <div className="flex items-center gap-2">
+                      {p.step_count > 1 && <StepDots number={p.step_number} count={p.step_count} />}
+                      <span>{p.step_name}</span>
+                    </div>
+                    <div className="text-xs text-muted-foreground">
+                      {p.can_decide ? 'Your turn' : `Waiting on ${joinNames(p.waiting_on, 'or')}`}
+                    </div>
+                  </td>
                   <td className="px-4 py-2">{p.submitted_by}</td>
                   <td className="px-4 py-2 max-w-sm">
                     {p.note ? (
@@ -84,28 +126,33 @@ export function ApprovalsView() {
                   </td>
                   <td className="px-4 py-2 whitespace-nowrap">{relativeTime(p.submitted_at)}</td>
                   <td className="px-4 py-2" onClick={(e) => e.stopPropagation()}>
-                    {isApprover && !own && (
-                      <div className="flex gap-2 justify-end">
-                        <Button size="sm" onClick={() => approve.mutate(p.item.id)} disabled={busy}>
-                          <Check className="h-4 w-4" />
-                          Approve
-                        </Button>
-                        <Button
-                          size="sm"
-                          variant="outline"
-                          onClick={() => setRejecting(p)}
-                          disabled={busy}
-                        >
-                          <X className="h-4 w-4" />
-                          Reject
-                        </Button>
-                      </div>
-                    )}
-                    {isApprover && own && (
-                      <p className="text-xs text-muted-foreground text-right">
-                        Your submission: another approver decides
-                      </p>
-                    )}
+                    <div className="flex gap-2 justify-end">
+                      <Button size="sm" variant="outline" onClick={review}>
+                        <GitCompare className="h-4 w-4" />
+                        Review
+                      </Button>
+                      {p.can_decide && (
+                        <>
+                          <Button
+                            size="sm"
+                            onClick={() => approve.mutate({ id: p.item.id })}
+                            disabled={busy}
+                          >
+                            <Check className="h-4 w-4" />
+                            Approve
+                          </Button>
+                          <Button
+                            size="sm"
+                            variant="outline"
+                            onClick={() => setRejecting(p)}
+                            disabled={busy}
+                            aria-label="Reject"
+                          >
+                            <X className="h-4 w-4" />
+                          </Button>
+                        </>
+                      )}
+                    </div>
                   </td>
                 </tr>
               )
@@ -113,8 +160,14 @@ export function ApprovalsView() {
           </tbody>
         </table>
         {isLoading && <p className="p-6 text-center text-muted-foreground">Loading…</p>}
-        {!isLoading && pending.length === 0 && (
-          <p className="p-6 text-center text-muted-foreground">Nothing is waiting for approval.</p>
+        {!isLoading && rows.length === 0 && (
+          <p className="p-6 text-center text-muted-foreground">
+            {shownTab === 'mine' && pending.length > 0
+              ? `Nothing is waiting on ${currentUser?.name ?? 'you'}. ${pending.length} ${
+                  pending.length === 1 ? 'record is' : 'records are'
+                } in review with someone else.`
+              : 'Nothing is waiting for approval.'}
+          </p>
         )}
       </ScrollArea>
 
