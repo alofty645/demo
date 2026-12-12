@@ -224,10 +224,17 @@ pub async fn update_item(
     let item = load_item_for_update(&mut tx, id).await?;
 
     if item.lifecycle_state != LIFECYCLE_DRAFT {
-        return Err(AppError::Conflict(format!(
-            "{} {} is {} and cannot be edited; create a new revision instead",
-            item.item_code, item.revision, item.lifecycle_state
-        )));
+        return Err(AppError::Locked(if item.lifecycle_state == LIFECYCLE_IN_REVIEW {
+            format!(
+                "{} {} is waiting for approval and cannot be edited; an approver must reject it back to Draft first",
+                item.item_code, item.revision
+            )
+        } else {
+            format!(
+                "{} {} is {} and cannot be edited; create a new revision instead",
+                item.item_code, item.revision, item.lifecycle_state
+            )
+        }));
     }
 
     // Optimistic concurrency: refuse the edit if anyone changed the row since

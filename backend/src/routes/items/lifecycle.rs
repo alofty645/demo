@@ -6,16 +6,17 @@ use axum::{
 use sqlx::PgPool;
 use uuid::Uuid;
 
-use crate::actor::Actor;
-use crate::audit::{insert_audit, insert_outbox};
+use crate::actor::{Actor, Role};
+use crate::audit::{insert_audit, insert_audit_with_comment, insert_outbox};
 use crate::error::{AppError, AppResult};
 use crate::graph_engine;
 use crate::models::*;
 
 use super::hydrate::{build_search_text, fetch_hydrated, load_item_for_update};
 
-/// Release a Draft item: pin every outbound link to its target's current
-/// revision and freeze the item. Blocked (409) while any outbound link is suspect.
+/// Release an In Review item directly (kept for tests and scripts; the UI
+/// releases through `/approve`). Pins every outbound link to its target's
+/// current revision and freezes the item. Blocked (409) while any outbound link is suspect.
 pub async fn release_item(
     State(pool): State<PgPool>,
     Path(id): Path<Uuid>,
@@ -23,21 +24,265 @@ pub async fn release_item(
 ) -> AppResult<Json<HydratedItem>> {
     let mut tx = pool.begin().await?;
     let item = load_item_for_update(&mut tx, id).await?;
+    if item.lifecycle_state != LIFECYCLE_IN_REVIEW {
+        return Err(AppError::Conflict(format!(
+            "{} {} is {}; only items in review can be released",
+            item.item_code, item.revision, item.lifecycle_state
+        )));
+    }
+    release_in_tx(&mut tx, &actor, &item, "RELEASE", chrono::Utc::now()).await?;
+    tx.commit().await?;
+    Ok(Json(fetch_hydrated(&pool, id).await?))
+}
+
+/// Submit a Draft for approval. The record locks until an approver decides.
+/// Refused (409) while it has suspect links, so those are cleared in Draft.
+pub async fn submit_item(
+    State(pool): State<PgPool>,
+    Path(id): Path<Uuid>,
+    actor: Actor,
+    body: Option<Json<SubmitInput>>,
+) -> AppResult<Json<HydratedItem>> {
+    let note = body
+        .and_then(|Json(b)| b.note)
+        .map(|n| n.trim().to_string())
+        .filter(|n| !n.is_empty());
+
+    let mut tx = pool.begin().await?;
+    let item = load_item_for_update(&mut tx, id).await?;
     let now = chrono::Utc::now();
 
     if item.lifecycle_state != LIFECYCLE_DRAFT {
         return Err(AppError::Conflict(format!(
-            "{} {} is already {}; only Draft items can be released",
-            item.item_code, item.revision, item.lifecycle_state
+            "{} {} is {}; only Draft items can be submitted",
+            item.item_code,
+            item.revision,
+            state_label(&item.lifecycle_state)
         )));
     }
+    if !item.is_latest {
+        return Err(AppError::Conflict(
+            "Only the latest revision can be submitted".to_string(),
+        ));
+    }
+    let suspect_fields = graph_engine::suspect_fields(&mut tx, id).await?;
+    if !suspect_fields.is_empty() {
+        return Err(AppError::Conflict(format!(
+            "Cannot submit {} {}: suspect links must be reviewed and cleared first ({})",
+            item.item_code,
+            item.revision,
+            suspect_fields.join(", ")
+        )));
+    }
+
+    sqlx::query("UPDATE items SET lifecycle_state = 'InReview', updated_at = $1 WHERE id = $2")
+        .bind(now)
+        .bind(id)
+        .execute(&mut *tx)
+        .await?;
+    insert_audit_with_comment(
+        &mut tx,
+        &actor,
+        id,
+        "SUBMIT",
+        LIFECYCLE_DRAFT,
+        LIFECYCLE_IN_REVIEW,
+        note.as_deref(),
+        now,
+    )
+    .await?;
+    insert_outbox(
+        &mut tx,
+        "item",
+        id,
+        "ITEM_SUBMITTED",
+        serde_json::json!({ "item_code": item.item_code, "revision": item.revision, "note": note }),
+    )
+    .await?;
+
+    tx.commit().await?;
+    Ok(Json(fetch_hydrated(&pool, id).await?))
+}
+
+/// Approve an In Review item: runs the release logic. Only approvers, and
+/// never the person who submitted it.
+pub async fn approve_item(
+    State(pool): State<PgPool>,
+    Path(id): Path<Uuid>,
+    actor: Actor,
+) -> AppResult<Json<HydratedItem>> {
+    require_approver(&actor)?;
+
+    let mut tx = pool.begin().await?;
+    let item = load_item_for_update(&mut tx, id).await?;
+    require_in_review(&item)?;
+
+    let submitter: Option<Uuid> = sqlx::query_scalar(
+        r#"SELECT changed_by_id FROM audit_logs
+           WHERE item_id = $1 AND action = 'SUBMIT'
+           ORDER BY changed_at DESC, id DESC LIMIT 1"#,
+    )
+    .bind(id)
+    .fetch_optional(&mut *tx)
+    .await?
+    .flatten();
+    if submitter == Some(actor.id) {
+        return Err(AppError::Forbidden(
+            "You can't approve your own submission.".to_string(),
+        ));
+    }
+
+    // A suspect that appeared while in review returns 409 and rolls back:
+    // the record stays In Review for the approver to reject.
+    release_in_tx(&mut tx, &actor, &item, "APPROVE", chrono::Utc::now()).await?;
+    tx.commit().await?;
+    Ok(Json(fetch_hydrated(&pool, id).await?))
+}
+
+/// Reject an In Review item back to Draft with a required comment.
+pub async fn reject_item(
+    State(pool): State<PgPool>,
+    Path(id): Path<Uuid>,
+    actor: Actor,
+    body: Option<Json<RejectInput>>,
+) -> AppResult<Json<HydratedItem>> {
+    require_approver(&actor)?;
+    let comment = body
+        .and_then(|Json(b)| b.comment)
+        .map(|c| c.trim().to_string())
+        .filter(|c| !c.is_empty())
+        .ok_or_else(|| {
+            AppError::Validation(std::collections::HashMap::from([(
+                "comment".to_string(),
+                "Say why it is rejected so the engineer knows what to fix".to_string(),
+            )]))
+        })?;
+
+    let mut tx = pool.begin().await?;
+    let item = load_item_for_update(&mut tx, id).await?;
+    require_in_review(&item)?;
+    let now = chrono::Utc::now();
+
+    sqlx::query("UPDATE items SET lifecycle_state = 'Draft', updated_at = $1 WHERE id = $2")
+        .bind(now)
+        .bind(id)
+        .execute(&mut *tx)
+        .await?;
+    insert_audit_with_comment(
+        &mut tx,
+        &actor,
+        id,
+        "REJECT",
+        LIFECYCLE_IN_REVIEW,
+        LIFECYCLE_DRAFT,
+        Some(&comment),
+        now,
+    )
+    .await?;
+    insert_outbox(
+        &mut tx,
+        "item",
+        id,
+        "ITEM_REJECTED",
+        serde_json::json!({ "item_code": item.item_code, "revision": item.revision, "comment": comment }),
+    )
+    .await?;
+
+    tx.commit().await?;
+    Ok(Json(fetch_hydrated(&pool, id).await?))
+}
+
+/// Everything waiting for approval, oldest submission first.
+pub async fn list_approvals(State(pool): State<PgPool>) -> AppResult<Json<Vec<PendingApproval>>> {
+    #[derive(sqlx::FromRow)]
+    struct Row {
+        id: Uuid,
+        type_slug: String,
+        type_name: String,
+        submitted_by: Option<String>,
+        submitted_by_id: Option<Uuid>,
+        submitted_at: Option<chrono::DateTime<chrono::Utc>>,
+        note: Option<String>,
+        updated_at: chrono::DateTime<chrono::Utc>,
+    }
+    let rows = sqlx::query_as::<_, Row>(
+        r#"SELECT i.id, t.slug AS type_slug, t.name AS type_name,
+                  s.changed_by AS submitted_by, s.changed_by_id AS submitted_by_id,
+                  s.changed_at AS submitted_at, s.comment AS note, i.updated_at
+           FROM items i
+           JOIN item_types t ON t.id = i.item_type_id
+           LEFT JOIN LATERAL (
+               SELECT changed_by, changed_by_id, changed_at, comment FROM audit_logs
+               WHERE item_id = i.id AND action = 'SUBMIT'
+               ORDER BY changed_at DESC, id DESC LIMIT 1
+           ) s ON true
+           WHERE i.lifecycle_state = 'InReview'
+           ORDER BY COALESCE(s.changed_at, i.updated_at), i.id"#,
+    )
+    .fetch_all(&pool)
+    .await?;
+
+    let mut result = Vec::with_capacity(rows.len());
+    for row in rows {
+        result.push(PendingApproval {
+            item: fetch_hydrated(&pool, row.id).await?,
+            type_slug: row.type_slug,
+            type_name: row.type_name,
+            submitted_by: row.submitted_by.unwrap_or_default(),
+            submitted_by_id: row.submitted_by_id,
+            submitted_at: row.submitted_at.unwrap_or(row.updated_at),
+            note: row.note,
+        });
+    }
+    Ok(Json(result))
+}
+
+fn require_approver(actor: &Actor) -> AppResult<()> {
+    if actor.role != Role::Approver {
+        return Err(AppError::Forbidden("Only approvers can approve.".to_string()));
+    }
+    Ok(())
+}
+
+/// The second of two racing decisions finds the row already decided.
+fn require_in_review(item: &Item) -> AppResult<()> {
+    if item.lifecycle_state != LIFECYCLE_IN_REVIEW {
+        return Err(AppError::Conflict(format!(
+            "No longer in review: {} {} is {}",
+            item.item_code,
+            item.revision,
+            state_label(&item.lifecycle_state)
+        )));
+    }
+    Ok(())
+}
+
+fn state_label(state: &str) -> &str {
+    if state == LIFECYCLE_IN_REVIEW {
+        "In Review"
+    } else {
+        state
+    }
+}
+
+/// Shared by release and approve. The caller has locked the row and checked
+/// it is In Review; this checks suspects, pins links, obsoletes the previous
+/// Released revision and writes the audit/outbox rows.
+async fn release_in_tx(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    actor: &Actor,
+    item: &Item,
+    action: &str,
+    now: chrono::DateTime<chrono::Utc>,
+) -> AppResult<()> {
+    let id = item.id;
     if !item.is_latest {
         return Err(AppError::Conflict(
             "Only the latest revision can be released".to_string(),
         ));
     }
 
-    let suspect_fields = graph_engine::suspect_fields(&mut tx, id).await?;
+    let suspect_fields = graph_engine::suspect_fields(tx, id).await?;
     if !suspect_fields.is_empty() {
         return Err(AppError::Conflict(format!(
             "Cannot release {} {}: suspect links must be reviewed and cleared first ({})",
@@ -48,7 +293,7 @@ pub async fn release_item(
     }
 
     // Pin outbound links to the target revision they currently point at
-    let pinned = graph_engine::pin_outbound_links(&mut tx, id).await?;
+    let pinned = graph_engine::pin_outbound_links(tx, id).await?;
 
     // Any previously released revision of this item is superseded
     let superseded: Vec<(Uuid, String)> = sqlx::query_as(
@@ -60,12 +305,12 @@ pub async fn release_item(
     .bind(item.item_type_id)
     .bind(&item.item_code)
     .bind(id)
-    .fetch_all(&mut *tx)
+    .fetch_all(&mut **tx)
     .await?;
     for (old_id, old_rev) in &superseded {
         insert_audit(
-            &mut tx,
-            &actor,
+            tx,
+            actor,
             *old_id,
             "OBSOLETE",
             Some("lifecycle_state"),
@@ -75,7 +320,7 @@ pub async fn release_item(
         )
         .await?;
         insert_outbox(
-            &mut tx,
+            tx,
             "item",
             *old_id,
             "ITEM_OBSOLETED",
@@ -87,16 +332,16 @@ pub async fn release_item(
     sqlx::query("UPDATE items SET lifecycle_state = 'Released', updated_at = $1 WHERE id = $2")
         .bind(now)
         .bind(id)
-        .execute(&mut *tx)
+        .execute(&mut **tx)
         .await?;
 
     insert_audit(
-        &mut tx,
-        &actor,
+        tx,
+        actor,
         id,
-        "RELEASE",
+        action,
         Some("lifecycle_state"),
-        Some(serde_json::json!(LIFECYCLE_DRAFT)),
+        Some(serde_json::json!(LIFECYCLE_IN_REVIEW)),
         Some(serde_json::json!(LIFECYCLE_RELEASED)),
         now,
     )
@@ -104,16 +349,14 @@ pub async fn release_item(
 
     let pinned_payload: Vec<serde_json::Value> = pinned.iter().map(|p| p.to_json()).collect();
     insert_outbox(
-        &mut tx,
+        tx,
         "item",
         id,
         "ITEM_RELEASED",
-        serde_json::json!({ "item_code": item.item_code, "revision": item.revision, "pinned_links": pinned_payload }),
+        serde_json::json!({ "item_code": item.item_code, "revision": item.revision, "pinned_links": pinned_payload, "via": action }),
     )
     .await?;
-
-    tx.commit().await?;
-    Ok(Json(fetch_hydrated(&pool, id).await?))
+    Ok(())
 }
 
 /// Create the next Draft revision of a Released item. Unpinned inbound links

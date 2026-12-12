@@ -89,6 +89,8 @@ async fn test_write_records_acting_user(pool: PgPool) {
     assert_eq!(created_by_id.map(|u| u.to_string()).as_deref(), Some(PRIYA));
 
     // Release by a different user is stamped with that user
+    let (status, _) = send(&app, Method::POST, &format!("/api/items/{}/submit", id), Some(SAM), None).await;
+    assert_eq!(status, StatusCode::OK);
     let (status, _) = send(
         &app,
         Method::POST,

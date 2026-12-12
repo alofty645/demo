@@ -62,6 +62,12 @@ pub fn build_router(pool: PgPool) -> Router {
         .route("/api/items/{id}", patch(routes::items::update_item))
         .route("/api/items/{id}/release", post(routes::items::release_item))
         .route("/api/items/{id}/revise", post(routes::items::revise_item))
+        .route("/api/items/{id}/submit", post(routes::items::submit_item))
+        .route("/api/items/{id}/approve", post(routes::items::approve_item))
+        .route("/api/items/{id}/reject", post(routes::items::reject_item))
+        // Approvals and activity
+        .route("/api/approvals", get(routes::items::list_approvals))
+        .route("/api/activity", get(routes::activity::list_activity))
         .route("/api/items/{id}/graph", get(routes::items::get_item_graph))
         .route("/api/items/{id}/audit", get(routes::items::get_item_audit))
         // Links
