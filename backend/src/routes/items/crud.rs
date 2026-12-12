@@ -258,42 +258,10 @@ pub async fn update_item(
     let mut tx = pool.begin().await?;
     let item = load_item_for_update(&mut tx, id).await?;
 
-    if item.lifecycle_state != LIFECYCLE_DRAFT {
-        return Err(AppError::Locked(
-            if item.lifecycle_state == LIFECYCLE_IN_REVIEW {
-                format!(
-                "{} {} is waiting for approval and cannot be edited; an approver must reject it back to Draft first",
-                item.item_code, item.revision
-            )
-            } else {
-                format!(
-                    "{} {} is {} and cannot be edited; create a new revision instead",
-                    item.item_code, item.revision, item.lifecycle_state
-                )
-            },
-        ));
-    }
-
-    // Optimistic concurrency: refuse the edit if anyone changed the row since
-    // the client loaded it. Postgres keeps microseconds, so compare at that precision.
-    if item.updated_at.timestamp_micros() != expected_updated_at.timestamp_micros() {
-        let changed_by: String = sqlx::query_scalar(
-            // The write that bumped updated_at stamps its audit rows with the same time;
-            // suspect flags from linked items add audit rows without touching updated_at.
-            "SELECT changed_by FROM audit_logs WHERE item_id = $1 AND changed_at = $2 ORDER BY id DESC LIMIT 1",
-        )
-        .bind(id)
-        .bind(item.updated_at)
-        .fetch_optional(&mut *tx)
-        .await?
-        .unwrap_or_else(|| item.created_by.clone());
-        let changed_at = item.updated_at;
+    check_editable(&item)?;
+    if let Err(conflict) = check_not_stale(&mut tx, &pool, &item, expected_updated_at).await {
         tx.rollback().await?;
-        return Err(AppError::EditConflict {
-            current: Box::new(fetch_hydrated(&pool, id).await?),
-            changed_by,
-            changed_at,
-        });
+        return Err(conflict);
     }
 
     let fields = get_fields_for_type(&pool, item.item_type_id).await?;
@@ -364,6 +332,134 @@ pub async fn update_item(
 
     tx.commit().await?;
     Ok(Json(fetch_hydrated(&pool, id).await?))
+}
+
+/// Only Drafts can be edited; In Review, Released and Obsolete are locked.
+pub(crate) fn check_editable(item: &Item) -> AppResult<()> {
+    if item.lifecycle_state == LIFECYCLE_DRAFT {
+        return Ok(());
+    }
+    Err(AppError::Locked(
+        if item.lifecycle_state == LIFECYCLE_IN_REVIEW {
+            format!(
+                "{} {} is waiting for approval and cannot be edited; an approver must reject it back to Draft first",
+                item.item_code, item.revision
+            )
+        } else {
+            format!(
+                "{} {} is {} and cannot be edited; create a new revision instead",
+                item.item_code, item.revision, item.lifecycle_state
+            )
+        },
+    ))
+}
+
+/// Optimistic concurrency: refuse the edit if anyone changed the row since
+/// the client loaded it. Postgres keeps microseconds, so compare at that precision.
+pub(crate) async fn check_not_stale(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    pool: &PgPool,
+    item: &Item,
+    expected_updated_at: chrono::DateTime<chrono::Utc>,
+) -> AppResult<()> {
+    if item.updated_at.timestamp_micros() == expected_updated_at.timestamp_micros() {
+        return Ok(());
+    }
+    let changed_by: String = sqlx::query_scalar(
+        // The write that bumped updated_at stamps its audit rows with the same time;
+        // suspect flags from linked items add audit rows without touching updated_at.
+        "SELECT changed_by FROM audit_logs WHERE item_id = $1 AND changed_at = $2 ORDER BY id DESC LIMIT 1",
+    )
+    .bind(item.id)
+    .bind(item.updated_at)
+    .fetch_optional(&mut **tx)
+    .await?
+    .unwrap_or_else(|| item.created_by.clone());
+    Err(AppError::EditConflict {
+        current: Box::new(fetch_hydrated(pool, item.id).await?),
+        changed_by,
+        changed_at: item.updated_at,
+    })
+}
+
+/// `PATCH /api/item-types/{slug}/items/bulk`: a block pasted from Excel.
+/// All rows save together or none do; errors are keyed `"{row}.{field}"`.
+pub async fn bulk_update_items(
+    State(pool): State<PgPool>,
+    Path(slug): Path<String>,
+    actor: Actor,
+    Json(input): Json<BulkUpdate>,
+) -> AppResult<Json<Vec<HydratedItem>>> {
+    let item_type = get_item_type_by_slug(&pool, &slug).await?;
+    let fields = get_fields_for_type(&pool, item_type.id).await?;
+    let now = chrono::Utc::now();
+    let mut errors = std::collections::HashMap::new();
+
+    let mut tx = pool.begin().await?;
+    for (index, row) in input.updates.iter().enumerate() {
+        let Some(expected) = row.expected_updated_at else {
+            errors.insert(
+                format!("{}.expected_updated_at", index),
+                "Required: send back the updated_at you loaded".to_string(),
+            );
+            continue;
+        };
+        let item = load_item_for_update(&mut tx, row.id).await?;
+        if item.item_type_id != item_type.id {
+            return Err(AppError::NotFound(format!(
+                "Item {} is not in this table",
+                row.id
+            )));
+        }
+        check_editable(&item)?;
+        if let Err(conflict) = check_not_stale(&mut tx, &pool, &item, expected).await {
+            tx.rollback().await?;
+            return Err(conflict);
+        }
+        match merge_properties(&mut tx, &item, &fields, &row.properties).await {
+            Ok(edit) => {
+                if edit.changes.is_empty() {
+                    continue;
+                }
+                for (key, old_value, new_value) in edit.changes {
+                    insert_audit(
+                        &mut tx,
+                        &actor,
+                        item.id,
+                        "UPDATE_FIELD",
+                        Some(&key),
+                        old_value,
+                        new_value,
+                        now,
+                    )
+                    .await?;
+                }
+                save_item_properties(
+                    &mut tx,
+                    &item,
+                    &serde_json::Value::Object(edit.merged),
+                    &item.classification,
+                    now,
+                )
+                .await?;
+            }
+            Err(AppError::Validation(e)) => {
+                errors.extend(e.into_iter().map(|(k, v)| (format!("{}.{}", index, k), v)));
+            }
+            Err(e) => return Err(e),
+        }
+    }
+    if !errors.is_empty() {
+        tx.rollback().await?;
+        return Err(AppError::Validation(errors));
+    }
+    tx.commit().await?;
+
+    let mut items = Vec::with_capacity(input.updates.len());
+    for row in &input.updates {
+        items.push(fetch_hydrated(&pool, row.id).await?);
+    }
+    Ok(Json(items))
 }
 
 /// The outcome of merging an edit into a record's properties.

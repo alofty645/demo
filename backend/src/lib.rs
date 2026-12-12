@@ -67,6 +67,10 @@ pub fn build_router(pool: PgPool) -> Router {
             "/api/item-types/{slug}/items",
             post(routes::items::create_item),
         )
+        .route(
+            "/api/item-types/{slug}/items/bulk",
+            patch(routes::items::bulk_update_items),
+        )
         // Items by ID
         .route("/api/items/{id}", get(routes::items::get_item))
         .route("/api/items/{id}", patch(routes::items::update_item))

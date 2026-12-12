@@ -493,3 +493,113 @@ async fn test_problems_csv_has_error_column(pool: PgPool) {
     assert!(lines[1].starts_with("P-2,,1,S2,,,note,"), "{}", lines[1]);
     assert!(lines[1].contains("Name: "), "{}", lines[1]);
 }
+
+// ---------------------------------------------------------------- bulk paste
+
+async fn bulk(app: &axum::Router, updates: Value) -> (StatusCode, Value) {
+    send(
+        app,
+        Method::PATCH,
+        "/api/item-types/parts/items/bulk",
+        None,
+        Some(json!({ "updates": updates })),
+    )
+    .await
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn test_bulk_patch_all_or_nothing(pool: PgPool) {
+    let app = import_fixture(pool).await;
+    let a = create_record(
+        &app,
+        "parts",
+        json!({ "item_code": "P-1", "properties": { "name": "A" } }),
+    )
+    .await;
+    let b = create_record(
+        &app,
+        "parts",
+        json!({ "item_code": "P-2", "properties": { "name": "B" } }),
+    )
+    .await;
+    let c = create_record(
+        &app,
+        "parts",
+        json!({ "item_code": "P-3", "properties": { "name": "C" } }),
+    )
+    .await;
+    let upd = |item: &Value, props: Value| json!({ "id": item["id"], "expected_updated_at": item["updated_at"], "properties": props });
+
+    // One bad cell: nothing is saved, the error names row index and field
+    let (status, body) = bulk(
+        &app,
+        json!([
+            upd(&a, json!({ "weight": 5 })),
+            upd(&b, json!({ "weight": 900 }))
+        ]),
+    )
+    .await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{}", body);
+    assert_eq!(body["error"]["details"]["1.weight"], "Must be at most 500");
+    assert!(get_item(&app, id(&a)).await["properties"]["weight"].is_null());
+
+    // Two pasted rows giving the same unique value clash with each other
+    let (status, body) = bulk(
+        &app,
+        json!([
+            upd(&a, json!({ "serial": "S1" })),
+            upd(&b, json!({ "serial": "S1" }))
+        ]),
+    )
+    .await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{}", body);
+    assert_eq!(body["error"]["details"]["1.serial"], "Already used by P-1");
+
+    // All good: saved together and returned hydrated, with audit rows
+    let (status, body) = bulk(
+        &app,
+        json!([
+            upd(&a, json!({ "weight": 5, "serial": "S1" })),
+            upd(&b, json!({ "weight": 6 }))
+        ]),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{}", body);
+    assert_eq!(body.as_array().unwrap().len(), 2);
+    assert_eq!(body[0]["properties"]["weight"], 5.0);
+    assert_eq!(body[1]["properties"]["weight"], 6.0);
+    let audit = get(&app, &format!("/api/items/{}/audit", id(&a))).await;
+    assert!(audit
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|e| e["action"] == "UPDATE_FIELD" && e["field_key"] == "weight"));
+
+    // A stale row refuses the whole paste
+    let (status, body) = bulk(
+        &app,
+        json!([
+            upd(&c, json!({ "weight": 1 })),
+            upd(&a, json!({ "weight": 7 }))
+        ]),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CONFLICT, "{}", body);
+    assert!(get_item(&app, id(&c)).await["properties"]["weight"].is_null());
+
+    // A locked row refuses it too
+    let fresh_c = get_item(&app, id(&c)).await;
+    let (s, b2) = submit_and_release(&app, id(&b)).await;
+    assert_eq!(s, StatusCode::OK, "{}", b2);
+    let fresh_b = get_item(&app, id(&b)).await;
+    let (status, body) = bulk(
+        &app,
+        json!([
+            upd(&fresh_c, json!({ "weight": 1 })),
+            upd(&fresh_b, json!({ "weight": 2 }))
+        ]),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CONFLICT, "{}", body);
+    assert_eq!(body["error"]["code"], "RECORD_LOCKED");
+}

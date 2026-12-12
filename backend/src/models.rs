@@ -170,6 +170,20 @@ pub struct CreateItem {
     pub links: serde_json::Value,
 }
 
+/// One row of a bulk (pasted) edit.
+#[derive(Debug, Deserialize)]
+pub struct BulkUpdateRow {
+    pub id: Uuid,
+    pub expected_updated_at: Option<DateTime<Utc>>,
+    #[serde(default)]
+    pub properties: serde_json::Value,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct BulkUpdate {
+    pub updates: Vec<BulkUpdateRow>,
+}
+
 #[derive(Debug, Deserialize)]
 pub struct UpdateItem {
     pub properties: Option<serde_json::Value>,
