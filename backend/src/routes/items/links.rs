@@ -29,8 +29,8 @@ pub async fn get_item_graph(
     // Get outbound links
     let outbound_links = sqlx::query_as::<_, ItemLink>(
         r#"SELECT id, source_item_id, source_field_key, target_item_id,
-                  pinned_target_revision, is_suspect, metadata, created_at
-           FROM item_links WHERE source_item_id = $1"#,
+                  pinned_target_revision, is_suspect, metadata, created_at, position
+           FROM item_links WHERE source_item_id = $1 ORDER BY source_field_key, position"#,
     )
     .bind(id)
     .fetch_all(&pool)
@@ -50,7 +50,7 @@ pub async fn get_item_graph(
 
         let target_type = sqlx::query_as::<_, ItemType>(
             r#"SELECT id, name, slug, code_prefix, description, icon, label_field_key,
-                      next_item_number, is_external, external_source, created_at
+                      next_item_number, is_external, external_source, created_at, id_mode
                FROM item_types WHERE id = $1"#,
         )
         .bind(target.item_type_id)
@@ -88,7 +88,7 @@ pub async fn get_item_graph(
     for rev_id in all_revisions {
         let inbound_links = sqlx::query_as::<_, ItemLink>(
             r#"SELECT id, source_item_id, source_field_key, target_item_id,
-                      pinned_target_revision, is_suspect, metadata, created_at
+                      pinned_target_revision, is_suspect, metadata, created_at, position
                FROM item_links WHERE target_item_id = $1"#,
         )
         .bind(rev_id)
@@ -108,7 +108,7 @@ pub async fn get_item_graph(
 
             let source_type = sqlx::query_as::<_, ItemType>(
                 r#"SELECT id, name, slug, code_prefix, description, icon, label_field_key,
-                          next_item_number, is_external, external_source, created_at
+                          next_item_number, is_external, external_source, created_at, id_mode
                    FROM item_types WHERE id = $1"#,
             )
             .bind(source.item_type_id)

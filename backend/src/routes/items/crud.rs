@@ -7,6 +7,7 @@ use uuid::Uuid;
 
 use crate::actor::Actor;
 use crate::audit::{insert_audit, insert_outbox};
+use crate::data_quality;
 use crate::error::{AppError, AppResult};
 use crate::graph_engine;
 use crate::models::*;
@@ -61,7 +62,7 @@ pub async fn get_item(
 
     let item_type = sqlx::query_as::<_, ItemType>(
         r#"SELECT id, name, slug, code_prefix, description, icon, label_field_key,
-                  next_item_number, is_external, external_source, created_at
+                  next_item_number, is_external, external_source, created_at, id_mode
            FROM item_types WHERE id = $1"#,
     )
     .bind(item.item_type_id)
@@ -106,17 +107,70 @@ pub async fn create_item(
     // Validate properties
     let properties = schema_validator::validate_properties(&input.properties, &fields, true)?;
 
+    // Parse links up front so a bad payload fails before any write
+    let mut link_sets = Vec::new();
+    if let Some(links_obj) = input.links.as_object() {
+        for (field_key, value) in links_obj {
+            let field = graph_engine::link_field(&fields, field_key)?;
+            link_sets.push((field, graph_engine::parse_link_targets(field, value)?));
+        }
+    }
+
     let mut tx = pool.begin().await?;
 
-    // Generate item code atomically
-    let next_number: i32 = sqlx::query_scalar(
-        "UPDATE item_types SET next_item_number = next_item_number + 1 WHERE id = $1 RETURNING next_item_number - 1"
-    )
-    .bind(item_type.id)
-    .fetch_one(&mut *tx)
-    .await?;
+    // Serialize writes to this table so unique checks and new IDs can't race
+    data_quality::lock_item_type(&mut tx, item_type.id).await?;
 
-    let item_code = format!("{}-{:03}", item_type.code_prefix, next_number);
+    let item_code = match item_type.id_mode.as_str() {
+        ID_MODE_USER => {
+            let code = input
+                .item_code
+                .as_deref()
+                .map(str::trim)
+                .unwrap_or_default();
+            validate_user_item_code(code)?;
+            let used: bool = sqlx::query_scalar(
+                "SELECT EXISTS(SELECT 1 FROM items WHERE item_type_id = $1 AND item_code = $2)",
+            )
+            .bind(item_type.id)
+            .bind(code)
+            .fetch_one(&mut *tx)
+            .await?;
+            if used {
+                return Err(item_code_error(format!("Already used by {}", code)));
+            }
+            code.to_string()
+        }
+        _ => {
+            if input.item_code.is_some() {
+                return Err(item_code_error(
+                    "This table generates its own IDs; leave the ID out".to_string(),
+                ));
+            }
+            // Generate item code atomically
+            let next_number: i32 = sqlx::query_scalar(
+                "UPDATE item_types SET next_item_number = next_item_number + 1 WHERE id = $1 RETURNING next_item_number - 1"
+            )
+            .bind(item_type.id)
+            .fetch_one(&mut *tx)
+            .await?;
+            format!("{}-{:03}", item_type.code_prefix, next_number)
+        }
+    };
+
+    let property_keys: Vec<String> = properties
+        .as_object()
+        .map(|o| o.keys().cloned().collect())
+        .unwrap_or_default();
+    data_quality::check_unique_fields(
+        &mut tx,
+        item_type.id,
+        &fields,
+        properties.as_object().unwrap_or(&serde_json::Map::new()),
+        &property_keys,
+        None,
+    )
+    .await?;
 
     // Build search text
     let search_text = build_search_text(&item_code, "A", &properties);
@@ -153,28 +207,9 @@ pub async fn create_item(
     )
     .await?;
 
-    // Process links
-    if let Some(links_obj) = input.links.as_object() {
-        for (field_key, target_id_val) in links_obj {
-            if let Some(target_id_str) = target_id_val.as_str() {
-                let target_id = graph_engine::parse_target_id(field_key, target_id_str)?;
-
-                graph_engine::create_link(&mut tx, &pool, id, field_key, target_id, &fields)
-                    .await?;
-
-                insert_audit(
-                    &mut tx,
-                    &actor,
-                    id,
-                    "ADD_LINK",
-                    Some(field_key),
-                    None,
-                    Some(serde_json::json!(target_id_str)),
-                    now,
-                )
-                .await?;
-            }
-        }
+    // Links: one ADD_LINK audit row per target
+    for (field, targets) in &link_sets {
+        graph_engine::create_links_for_field(&mut tx, &actor, id, field, targets, now).await?;
     }
 
     // Create outbox event
@@ -301,6 +336,28 @@ pub async fn update_item(
             .await?;
         }
     }
+    // A unique rule only blocks values this edit introduces, so legacy
+    // duplicates can still have their other fields edited
+    let changed_keys: Vec<String> = merged
+        .iter()
+        .filter(|(k, v)| old_props.get(*k) != Some(*v))
+        .map(|(k, _)| k.clone())
+        .collect();
+    if fields
+        .iter()
+        .any(|f| data_quality::is_unique(f) && changed_keys.contains(&f.key))
+    {
+        data_quality::lock_item_type(&mut tx, item.item_type_id).await?;
+        data_quality::check_unique_fields(
+            &mut tx,
+            item.item_type_id,
+            &fields,
+            &merged,
+            &changed_keys,
+            Some(&item.item_code),
+        )
+        .await?;
+    }
     let new_properties = serde_json::Value::Object(merged);
 
     // Classification
@@ -323,14 +380,14 @@ pub async fn update_item(
         }
     }
 
-    // Links: null removes, a UUID sets/replaces
+    // Links: null clears; a UUID (or, on multi-record fields, a list of
+    // UUIDs) replaces the field's targets
     if let Some(links_map) = input.links.as_ref().and_then(|l| l.as_object()) {
-        for (field_key, target_val) in links_map {
-            let new_target = graph_engine::parse_link_value(field_key, target_val)?;
-            if graph_engine::set_link(
-                &mut tx, &actor, &pool, id, field_key, new_target, &fields, now,
-            )
-            .await?
+        for (field_key, value) in links_map {
+            let field = graph_engine::link_field(&fields, field_key)?;
+            let targets = graph_engine::parse_link_targets(field, value)?;
+            if graph_engine::create_links_for_field(&mut tx, &actor, id, field, &targets, now)
+                .await?
             {
                 changed = true;
             }
@@ -362,4 +419,26 @@ pub async fn update_item(
 
     tx.commit().await?;
     Ok(Json(fetch_hydrated(&pool, id).await?))
+}
+
+fn item_code_error(message: String) -> AppError {
+    AppError::Validation(std::collections::HashMap::from([(
+        "item_code".to_string(),
+        message,
+    )]))
+}
+
+/// A team-chosen ID: 1-64 letters, digits, `.`, `_`, `/` or `-`, starting
+/// with a letter or digit.
+fn validate_user_item_code(code: &str) -> AppResult<()> {
+    if code.is_empty() {
+        return Err(item_code_error("Enter the record's ID".to_string()));
+    }
+    let re = regex::Regex::new(r"^[A-Za-z0-9][A-Za-z0-9._/-]{0,63}$").unwrap();
+    if !re.is_match(code) {
+        return Err(item_code_error(
+            "IDs use letters, numbers, '.', '_', '/' or '-' (up to 64), starting with a letter or number".to_string(),
+        ));
+    }
+    Ok(())
 }

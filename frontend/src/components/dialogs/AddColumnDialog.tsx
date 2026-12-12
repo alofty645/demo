@@ -2,8 +2,14 @@ import { useState, useEffect } from 'react'
 import { useMutation, useQueryClient, useQuery } from '@tanstack/react-query'
 import { toast } from 'sonner'
 import { X } from 'lucide-react'
-import { createField, listItemTypes } from '@/api/client'
-import type { CreateFieldDefinition, ItemTypeWithFields, FieldConfig } from '@/api/types'
+import { createField, updateField, listItemTypes } from '@/api/client'
+import type {
+  CreateFieldDefinition,
+  FieldDefinition,
+  FieldWithViolations,
+  ItemTypeWithFields,
+  FieldConfig,
+} from '@/api/types'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
@@ -29,6 +35,31 @@ interface AddColumnDialogProps {
   open: boolean
   onOpenChange: (open: boolean) => void
   itemType: ItemTypeWithFields
+  /** When set, the dialog edits this column's rules instead of adding a column. */
+  field?: FieldDefinition | null
+}
+
+/** Rule controls shown for each data type. */
+const RULES_FOR_TYPE: Record<string, { unique?: boolean; range?: boolean; pattern?: boolean; multiple?: boolean }> = {
+  text: { unique: true, pattern: true },
+  number: { unique: true, range: true },
+  unit_number: { range: true },
+  record_link: { multiple: true },
+}
+
+function numberOrNull(s: string): number | null {
+  if (s.trim() === '') return null
+  const n = Number(s)
+  return Number.isFinite(n) ? n : null
+}
+
+function reportViolations(result: FieldWithViolations) {
+  if (result.violations > 0) {
+    const n = result.violations
+    toast.warning(
+      `${n} existing record${n === 1 ? '' : 's'} break${n === 1 ? 's' : ''} this rule. See Data quality.`
+    )
+  }
 }
 
 const DATA_TYPES = [
@@ -40,7 +71,8 @@ const DATA_TYPES = [
   { value: 'record_link', label: 'Link to Table' },
 ]
 
-export function AddColumnDialog({ open, onOpenChange, itemType }: AddColumnDialogProps) {
+export function AddColumnDialog({ open, onOpenChange, itemType, field }: AddColumnDialogProps) {
+  const editing = !!field
   const queryClient = useQueryClient()
   const [name, setName] = useState('')
   const [dataType, setDataType] = useState('text')
@@ -48,6 +80,12 @@ export function AddColumnDialog({ open, onOpenChange, itemType }: AddColumnDialo
   const [config, setConfig] = useState<FieldConfig>({})
   const [enumOptions, setEnumOptions] = useState<string[]>([])
   const [newOption, setNewOption] = useState('')
+  const [unique, setUnique] = useState(false)
+  const [min, setMin] = useState('')
+  const [max, setMax] = useState('')
+  const [pattern, setPattern] = useState('')
+  const [patternHint, setPatternHint] = useState('')
+  const [allowMultiple, setAllowMultiple] = useState(false)
 
   const { data: allItemTypes = [] } = useQuery({
     queryKey: ['itemTypes'],
@@ -57,31 +95,42 @@ export function AddColumnDialog({ open, onOpenChange, itemType }: AddColumnDialo
   // Reset form when dialog opens/closes
   useEffect(() => {
     if (open) {
-      setName('')
-      setDataType('text')
-      setIsRequired(false)
-      setConfig({})
-      setEnumOptions([])
+      setName(field?.name ?? '')
+      setDataType(field?.data_type ?? 'text')
+      setIsRequired(field?.is_required ?? false)
+      setConfig(field?.config ?? {})
+      setEnumOptions(field?.config.options ?? [])
       setNewOption('')
+      setUnique(!!field?.config.unique)
+      setMin(field?.config.min != null ? String(field.config.min) : '')
+      setMax(field?.config.max != null ? String(field.config.max) : '')
+      setPattern(field?.config.pattern ?? '')
+      setPatternHint(field?.config.pattern_hint ?? '')
+      setAllowMultiple(!!field?.config.allow_multiple)
     }
-  }, [open])
+  }, [open, field])
 
   // Auto-populate name when target table is selected for record_link
   useEffect(() => {
-    if (dataType === 'record_link' && config.target_item_type_id) {
+    if (!editing && dataType === 'record_link' && config.target_item_type_id) {
       const targetType = allItemTypes.find((t) => t.id === config.target_item_type_id)
       if (targetType) {
         setName(targetType.name)
       }
     }
-  }, [dataType, config.target_item_type_id, allItemTypes])
+  }, [editing, dataType, config.target_item_type_id, allItemTypes])
 
   const mutation = useMutation({
-    mutationFn: (data: CreateFieldDefinition) => createField(itemType.slug, data),
-    onSuccess: () => {
+    mutationFn: (data: CreateFieldDefinition) =>
+      field
+        ? updateField(itemType.slug, field.id, { config: data.config, is_required: data.is_required })
+        : createField(itemType.slug, data),
+    onSuccess: (result) => {
       queryClient.invalidateQueries({ queryKey: ['itemType', itemType.slug] })
+      queryClient.invalidateQueries({ queryKey: ['itemTypes'] })
       queryClient.invalidateQueries({ queryKey: ['items', itemType.slug] })
-      toast.success(`Added field "${name}"`)
+      toast.success(editing ? `Updated rules for "${name}"` : `Added field "${name}"`)
+      reportViolations(result)
       onOpenChange(false)
     },
     onError: (error: Error) => {
@@ -116,6 +165,19 @@ export function AddColumnDialog({ open, onOpenChange, itemType }: AddColumnDialo
         break
     }
 
+    // Rules: send every rule the type supports so turning one off clears it
+    const rules = RULES_FOR_TYPE[dataType] ?? {}
+    if (rules.unique) fieldConfig.unique = unique
+    if (rules.range) {
+      fieldConfig.min = numberOrNull(min)
+      fieldConfig.max = numberOrNull(max)
+    }
+    if (rules.pattern) {
+      fieldConfig.pattern = pattern.trim() || null
+      fieldConfig.pattern_hint = patternHint.trim() || null
+    }
+    if (rules.multiple) fieldConfig.allow_multiple = allowMultiple
+
     mutation.mutate({
       name,
       data_type: dataType,
@@ -131,8 +193,20 @@ export function AddColumnDialog({ open, onOpenChange, itemType }: AddColumnDialo
     .replace(/_+/g, '_')
     .replace(/^_|_$/g, '')
 
+  const rules = RULES_FOR_TYPE[dataType] ?? {}
+  const minN = numberOrNull(min)
+  const maxN = numberOrNull(max)
+  const rangeError =
+    (min.trim() && minN == null) || (max.trim() && maxN == null)
+      ? 'Min and max must be numbers'
+      : minN != null && maxN != null && minN > maxN
+        ? 'Min cannot be greater than max'
+        : null
+
   const isValid = () => {
     if (!name.trim()) return false
+    if (rangeError) return false
+    if (editing) return true
     switch (dataType) {
       case 'enum':
         return enumOptions.length > 0
@@ -153,11 +227,17 @@ export function AddColumnDialog({ open, onOpenChange, itemType }: AddColumnDialo
     <Dialog open={open} onOpenChange={onOpenChange}>
       <DialogContent className="max-w-md">
         <DialogHeader>
-          <DialogTitle>Add Column</DialogTitle>
-          <DialogDescription>Add a new field to {itemType.name}</DialogDescription>
+          <DialogTitle>{editing ? `${field?.name} rules` : 'Add Column'}</DialogTitle>
+          <DialogDescription>
+            {editing
+              ? 'Rules apply to every new change. Existing records that break them are counted, not changed.'
+              : `Add a new field to ${itemType.name}`}
+          </DialogDescription>
         </DialogHeader>
 
         <div className="space-y-4 py-4">
+          {!editing && (
+            <>
           <div className="grid gap-2">
             <Label htmlFor="data-type">Data Type</Label>
             <Select value={dataType} onValueChange={setDataType}>
@@ -296,6 +376,79 @@ export function AddColumnDialog({ open, onOpenChange, itemType }: AddColumnDialo
             </div>
           )}
 
+            </>
+          )}
+
+          {/* Column rules */}
+          {(rules.unique || rules.range || rules.pattern || rules.multiple) && (
+            <div className="space-y-3 rounded-md border p-3">
+              <p className="text-sm font-medium">Rules</p>
+              {rules.unique && (
+                <div className="flex items-center justify-between gap-4">
+                  <div>
+                    <Label htmlFor="rule-unique">Unique</Label>
+                    <p className="text-xs text-muted-foreground">No two records may share a value</p>
+                  </div>
+                  <Switch id="rule-unique" checked={unique} onCheckedChange={setUnique} />
+                </div>
+              )}
+              {rules.range && (
+                <div className="grid gap-2">
+                  <div className="grid grid-cols-2 gap-2">
+                    <div className="grid gap-1">
+                      <Label htmlFor="rule-min">Min</Label>
+                      <Input id="rule-min" inputMode="decimal" placeholder="No minimum" value={min} onChange={(e) => setMin(e.target.value)} />
+                    </div>
+                    <div className="grid gap-1">
+                      <Label htmlFor="rule-max">Max</Label>
+                      <Input id="rule-max" inputMode="decimal" placeholder="No maximum" value={max} onChange={(e) => setMax(e.target.value)} />
+                    </div>
+                  </div>
+                  {rangeError && <p className="text-xs text-destructive">{rangeError}</p>}
+                </div>
+              )}
+              {rules.pattern && (
+                <div className="grid gap-2">
+                  <div className="grid gap-1">
+                    <Label htmlFor="rule-pattern">Pattern</Label>
+                    <Input
+                      id="rule-pattern"
+                      className="font-mono"
+                      placeholder="e.g. BRK-\d{4}"
+                      value={pattern}
+                      onChange={(e) => setPattern(e.target.value)}
+                    />
+                    <p className="text-xs text-muted-foreground">
+                      A regular expression the whole value must match
+                    </p>
+                  </div>
+                  {pattern.trim() && (
+                    <div className="grid gap-1">
+                      <Label htmlFor="rule-hint">Hint shown to users</Label>
+                      <Input
+                        id="rule-hint"
+                        placeholder="e.g. Use BRK- and four digits"
+                        value={patternHint}
+                        onChange={(e) => setPatternHint(e.target.value)}
+                      />
+                    </div>
+                  )}
+                </div>
+              )}
+              {rules.multiple && (
+                <div className="flex items-center justify-between gap-4">
+                  <div>
+                    <Label htmlFor="rule-multiple">Allow multiple</Label>
+                    <p className="text-xs text-muted-foreground">
+                      Link each record to several, e.g. approved suppliers
+                    </p>
+                  </div>
+                  <Switch id="rule-multiple" checked={allowMultiple} onCheckedChange={setAllowMultiple} />
+                </div>
+              )}
+            </div>
+          )}
+
           {dataType !== 'record_link' && (
             <div className="flex items-center justify-between">
               <Label htmlFor="required">Required</Label>
@@ -313,7 +466,7 @@ export function AddColumnDialog({ open, onOpenChange, itemType }: AddColumnDialo
             Cancel
           </Button>
           <Button onClick={handleSubmit} disabled={!isValid() || mutation.isPending}>
-            {mutation.isPending ? 'Adding...' : 'Add Column'}
+            {mutation.isPending ? 'Saving...' : editing ? 'Save rules' : 'Add Column'}
           </Button>
         </DialogFooter>
       </DialogContent>

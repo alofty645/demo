@@ -5,14 +5,18 @@ import { AgGridReact } from 'ag-grid-react'
 import type { ColDef, CellValueChangedEvent, GridReadyEvent, GridApi } from 'ag-grid-community'
 import { themeQuartz } from 'ag-grid-community'
 import { toast } from 'sonner'
-import { Eye, Plus, AlertTriangle, Link, Lock } from 'lucide-react'
-import { getItemType, listItems, createItem, updateItem } from '@/api/client'
-import type { HydratedItem, FieldDefinition, HydratedLink } from '@/api/types'
+import { Eye, Plus, Lock, SlidersHorizontal } from 'lucide-react'
+import { getItemType, listItems, listItemTypes, createItem, updateItem, ApiRequestError } from '@/api/client'
+import type { HydratedItem, FieldDefinition, ItemTypeWithFields, LinkValue, UpdateItem } from '@/api/types'
 import { Button } from '@/components/ui/button'
 import { Badge } from '@/components/ui/badge'
 import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip'
 import { AddColumnDialog } from '@/components/dialogs/AddColumnDialog'
 import { RecordInspectorSheet } from '@/components/dialogs/RecordInspectorSheet'
+import { NewRecordDialog } from '@/components/dialogs/NewRecordDialog'
+import { LinkCellEditor } from '@/components/grid/LinkCellEditor'
+import { LinkCellRenderer } from '@/components/grid/LinkCellRenderer'
+import { firstDetail, linkList, linkText } from '@/lib/links'
 import { cn, stringToColor } from '@/lib/utils'
 import { isLocked, lifecycleLabel, lockReason } from '@/lib/lifecycle'
 import { notifySaveRefused } from '@/lib/editConflict'
@@ -41,12 +45,19 @@ export function TableView() {
   const queryClient = useQueryClient()
 
   const [addColumnOpen, setAddColumnOpen] = useState(false)
+  const [rulesField, setRulesField] = useState<FieldDefinition | null>(null)
+  const [newRecordOpen, setNewRecordOpen] = useState(false)
   const [gridApi, setGridApi] = useState<GridApi | null>(null)
 
   const { data: itemType, isLoading: typeLoading } = useQuery({
     queryKey: ['itemType', slug],
     queryFn: () => getItemType(slug!),
     enabled: !!slug,
+  })
+
+  const { data: allItemTypes = [] } = useQuery({
+    queryKey: ['itemTypes'],
+    queryFn: listItemTypes,
   })
 
   const { data: items = [], isLoading: itemsLoading } = useQuery({
@@ -60,13 +71,18 @@ export function TableView() {
   const rowSaveQueue = useRef(new Map<string, Promise<void>>())
   const savedUpdatedAt = useRef(new Map<string, string>())
 
+  // Bumped after a refused save: rebuilding the row objects makes the grid drop
+  // the rejected value even when the refetched data is unchanged.
+  const [rowDataVersion, setRowDataVersion] = useState(0)
+
   const reloadItems = useCallback(() => {
+    setRowDataVersion((v) => v + 1)
     queryClient.invalidateQueries({ queryKey: ['items', slug] })
     queryClient.invalidateQueries({ queryKey: ['item'] })
   }, [queryClient, slug])
 
   const saveRowEdit = useCallback(
-    (id: string, properties: Record<string, unknown>) => {
+    (id: string, change: Pick<UpdateItem, 'properties' | 'links'>) => {
       const run = async () => {
         // Latest known updated_at: from our last save, else from the loaded rows
         // (read by id, so a user column named updated_at can't shadow it).
@@ -75,17 +91,20 @@ export function TableView() {
           savedUpdatedAt.current.get(id) ?? rows?.find((row) => row.id === id)?.updated_at
         if (!expected) return
         try {
-          const updated = await updateItem(id, { properties, expected_updated_at: expected })
+          const updated = await updateItem(id, { ...change, expected_updated_at: expected })
           savedUpdatedAt.current.set(id, updated.updated_at)
           queryClient.setQueryData<HydratedItem[]>(['items', slug], (old) =>
             old?.map((row) => (row.id === updated.id ? updated : row))
           )
           queryClient.invalidateQueries({ queryKey: ['items', slug] })
           queryClient.invalidateQueries({ queryKey: ['item', updated.id] })
+          queryClient.invalidateQueries({ queryKey: ['itemGraph'] })
         } catch (error) {
           savedUpdatedAt.current.delete(id)
           if (!notifySaveRefused(error, reloadItems)) {
-            toast.error((error as Error).message)
+            // Rule failures carry the reason per field, e.g. "Already used by BRK-1042"
+            const detail = error instanceof ApiRequestError ? firstDetail(error.details) : null
+            toast.error(detail ?? (error as Error).message)
           }
           // Put the grid back to the saved values; nothing unsaved stays on screen
           reloadItems()
@@ -104,8 +123,16 @@ export function TableView() {
     [queryClient, slug, reloadItems]
   )
 
+  const saveLinks = useCallback(
+    (id: string, fieldKey: string, value: LinkValue) => {
+      saveRowEdit(id, { links: { [fieldKey]: value } })
+    },
+    [saveRowEdit]
+  )
+
   const createMutation = useMutation({
-    mutationFn: () => createItem(slug!, {}),
+    mutationFn: (itemCode?: string) =>
+      createItem(slug!, itemCode ? { item_code: itemCode } : {}),
     onSuccess: (newItem) => {
       queryClient.invalidateQueries({ queryKey: ['items', slug] })
       queryClient.invalidateQueries({ queryKey: ['itemTypes'] })
@@ -117,9 +144,7 @@ export function TableView() {
             gridApi.ensureNodeVisible(rowNode, 'middle')
             gridApi.setNodesSelected({ nodes: [rowNode], newValue: true })
             // Start editing the first editable field
-            const firstEditableField = itemType?.fields.find(
-              (f) => f.data_type !== 'record_link' && f.data_type !== 'lookup'
-            )
+            const firstEditableField = itemType?.fields.find((f) => f.data_type !== 'lookup')
             if (firstEditableField) {
               gridApi.startEditingCell({
                 rowIndex: rowNode.rowIndex!,
@@ -131,9 +156,18 @@ export function TableView() {
       }, 100)
     },
     onError: (error: Error) => {
-      toast.error(error.message)
+      // The ID dialog shows its own errors inline
+      if (itemType?.id_mode !== 'user') toast.error(error.message)
     },
   })
+
+  const handleAddRow = () => {
+    if (itemType?.id_mode === 'user') {
+      setNewRecordOpen(true)
+    } else {
+      createMutation.mutate(undefined)
+    }
+  }
 
   const handleCellValueChanged = useCallback(
     (event: CellValueChangedEvent) => {
@@ -153,7 +187,7 @@ export function TableView() {
         formattedValue = { value: newValue, unit: field.config.unit }
       }
 
-      saveRowEdit((data as HydratedItem).id, { [fieldKey]: formattedValue })
+      saveRowEdit((data as HydratedItem).id, { properties: { [fieldKey]: formattedValue } })
     },
     [itemType, saveRowEdit]
   )
@@ -205,9 +239,9 @@ export function TableView() {
       },
       {
         field: 'item_code',
-        headerName: 'Code',
+        headerName: itemType.id_mode === 'user' ? 'ID' : 'Code',
         pinned: 'left',
-        width: 100,
+        width: 120,
         editable: false,
         cellRenderer: CodeCellRenderer,
       },
@@ -223,7 +257,13 @@ export function TableView() {
 
     // Add field columns
     for (const field of itemType.fields) {
-      cols.push(createColumnDef(field))
+      cols.push(
+        createColumnDef(field, {
+          itemTypes: allItemTypes,
+          onSaveLinks: saveLinks,
+          onEditRules: setRulesField,
+        })
+      )
     }
 
     // Add inspect button on the right
@@ -240,7 +280,7 @@ export function TableView() {
     })
 
     return cols
-  }, [itemType, handleInspect])
+  }, [itemType, allItemTypes, handleInspect, saveLinks])
 
   const rowData = useMemo(() => {
     return items.map((item) => ({
@@ -248,7 +288,8 @@ export function TableView() {
       ...item.properties,
       _links: item.links,
     }))
-  }, [items])
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [items, rowDataVersion])
 
   const getRowId = useCallback((params: { data: HydratedItem }) => params.data.id, [])
 
@@ -283,7 +324,7 @@ export function TableView() {
             <Plus className="h-4 w-4 mr-1" />
             Add Column
           </Button>
-          <Button size="sm" onClick={() => createMutation.mutate()}>
+          <Button size="sm" onClick={handleAddRow}>
             <Plus className="h-4 w-4 mr-1" />
             Add Row
           </Button>
@@ -321,6 +362,22 @@ export function TableView() {
         itemType={itemType}
       />
 
+      {/* Edit an existing column's rules */}
+      <AddColumnDialog
+        open={!!rulesField}
+        onOpenChange={(open) => !open && setRulesField(null)}
+        itemType={itemType}
+        field={rulesField}
+      />
+
+      {/* Tables using the team's own IDs ask for the ID first */}
+      <NewRecordDialog
+        open={newRecordOpen}
+        onOpenChange={setNewRecordOpen}
+        itemType={itemType}
+        onCreate={(code) => createMutation.mutateAsync(code)}
+      />
+
       {/* Record Inspector */}
       <RecordInspectorSheet
         itemId={selectedItemId}
@@ -330,10 +387,23 @@ export function TableView() {
   )
 }
 
-function createColumnDef(field: FieldDefinition): ColDef {
+interface ColumnContext {
+  itemTypes: ItemTypeWithFields[]
+  onSaveLinks: (itemId: string, fieldKey: string, value: LinkValue) => void
+  onEditRules: (field: FieldDefinition) => void
+}
+
+/** Keys the grid hands to the link picker instead of moving between cells. */
+const PICKER_KEYS = ['Enter', 'ArrowUp', 'ArrowDown', 'Home', 'End']
+
+function createColumnDef(field: FieldDefinition, ctx: ColumnContext): ColDef {
   const base: ColDef = {
     field: field.key,
     headerName: field.name,
+    headerComponentParams: {
+      innerHeaderComponent: ColumnHeader,
+      innerHeaderComponentParams: { field, onEditRules: ctx.onEditRules },
+    },
   }
 
   switch (field.data_type) {
@@ -378,13 +448,44 @@ function createColumnDef(field: FieldDefinition): ColDef {
         cellRendererParams: { unit: field.config.unit },
       }
 
-    case 'record_link':
+    case 'record_link': {
+      const target = ctx.itemTypes.find((t) => t.id === field.config.target_item_type_id)
       return {
         ...base,
-        editable: false, // Links edited via inspector
-        cellRenderer: RecordLinkCellRenderer,
-        cellRendererParams: { fieldKey: field.key, displayFieldKey: field.config.display_field_key },
-        headerName: `${field.name} / ${field.config.display_field_key || 'id'}`,
+        // Text used for sorting and filtering: the linked records' display values
+        valueGetter: (params) =>
+          linkList((params.data as HydratedItem | undefined)?.links?.[field.key])
+            .map(linkText)
+            .join(', '),
+        cellRenderer: LinkCellRenderer,
+        cellRendererParams: { fieldKey: field.key },
+        cellEditor: LinkCellEditor,
+        cellEditorPopup: true,
+        cellEditorParams: {
+          field,
+          targetSlug: target?.slug,
+          targetName: target?.name,
+          onSaveLinks: ctx.onSaveLinks,
+        },
+        suppressKeyboardEvent: (params) =>
+          params.editing && PICKER_KEYS.includes(params.event.key),
+      }
+    }
+
+    case 'lookup':
+      return {
+        ...base,
+        editable: false,
+        valueGetter: (params) => {
+          const v = (params.data as HydratedItem | undefined)?.lookups?.[field.key]
+          if (v == null) return ''
+          if (typeof v === 'object' && 'value' in (v as object)) {
+            const u = v as { value: number; unit?: string }
+            return `${u.value} ${u.unit ?? ''}`.trim()
+          }
+          return String(v)
+        },
+        cellClass: 'text-muted-foreground',
       }
 
     default:
@@ -478,39 +579,38 @@ function UnitNumberCellRenderer(props: { value: number | { value: number; unit: 
   )
 }
 
-function RecordLinkCellRenderer(props: { data: { _links: Record<string, HydratedLink> }; fieldKey: string }) {
-  const link = props.data._links?.[props.fieldKey]
-  if (!link) return <span className="text-muted-foreground italic">-</span>
-
-  // Format display value
-  const displayValue = link.display_value != null ? String(link.display_value) : link.target_label
-
+/** Column header label with a button to edit the column's rules. */
+function ColumnHeader(props: {
+  displayName: string
+  field: FieldDefinition
+  onEditRules: (field: FieldDefinition) => void
+}) {
+  const { field } = props
+  const c = field.config
+  const hasRules =
+    !!c.unique || c.min != null || c.max != null || !!c.pattern || !!c.allow_multiple
+  const editable = field.data_type !== 'lookup' && field.data_type !== 'boolean' && field.data_type !== 'enum'
   return (
-    <Tooltip>
-      <TooltipTrigger asChild>
-        <div
+    <span className="inline-flex items-center gap-1 group/header">
+      <span>{props.displayName}</span>
+      {field.is_required && <span className="text-destructive">*</span>}
+      {editable && (
+        <button
+          type="button"
           className={cn(
-            'inline-flex items-center gap-1 px-2 py-0.5 rounded text-sm cursor-pointer',
-            'hover:bg-secondary/80',
-            link.is_suspect && 'ring-2 ring-warning'
+            'p-0.5 rounded hover:bg-accent text-muted-foreground',
+            !hasRules && 'opacity-0 group-hover/header:opacity-100 focus:opacity-100'
           )}
+          title={hasRules ? 'Column rules (set)' : 'Column rules'}
+          aria-label={`${field.name} rules`}
+          onClick={(e) => {
+            e.stopPropagation()
+            props.onEditRules(field)
+          }}
         >
-          <Link className="h-3 w-3 text-muted-foreground" />
-          {link.is_suspect && <AlertTriangle className="h-3 w-3 text-warning" />}
-          <span className="truncate max-w-[200px]">{displayValue}</span>
-        </div>
-      </TooltipTrigger>
-      <TooltipContent>
-        <div className="text-xs">
-          <div>{link.target_item_code} Rev {link.target_revision}</div>
-          {link.is_suspect && <div className="text-warning mt-1">Suspect link - review required</div>}
-          {link.pinned_target_revision && (
-            <div className="text-muted-foreground mt-1">
-              Pinned to Rev {link.pinned_target_revision}
-            </div>
-          )}
-        </div>
-      </TooltipContent>
-    </Tooltip>
+          <SlidersHorizontal className={cn('h-3 w-3', hasRules && 'text-primary')} />
+        </button>
+      )}
+    </span>
   )
 }

@@ -21,10 +21,11 @@ import {
   getItemAudit,
   updateItem,
   clearSuspect,
-  listItems,
   reviseItem,
 } from '@/api/client'
-import type { FieldDefinition, HydratedLink, LifecycleState, UpdateItem } from '@/api/types'
+import type { FieldDefinition, HydratedLink, LifecycleState, LinkValue, UpdateItem } from '@/api/types'
+import { LinkPicker } from '@/components/grid/LinkPicker'
+import { linkList, pickedFromLink, type PickedRecord } from '@/lib/links'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
@@ -71,7 +72,9 @@ export function RecordInspectorSheet({ itemId, onClose }: RecordInspectorSheetPr
   const navigate = useNavigate()
   const queryClient = useQueryClient()
   const [pendingChanges, setPendingChanges] = useState<Record<string, unknown>>({})
-  const [pendingLinks, setPendingLinks] = useState<Record<string, string | null>>({})
+  const [pendingLinks, setPendingLinks] = useState<Record<string, LinkValue>>({})
+  // The records behind pendingLinks, so the picker can show codes and names before saving
+  const [pendingPicked, setPendingPicked] = useState<Record<string, PickedRecord[]>>({})
   const [confirmAction, setConfirmAction] = useState<'revise' | null>(null)
   const [decisionDialog, setDecisionDialog] = useState<'submit' | 'reject' | null>(null)
   const currentUser = useCurrentUser()
@@ -98,6 +101,7 @@ export function RecordInspectorSheet({ itemId, onClose }: RecordInspectorSheetPr
   useEffect(() => {
     setPendingChanges({})
     setPendingLinks({})
+    setPendingPicked({})
     setConfirmAction(null)
     setDecisionDialog(null)
   }, [itemId])
@@ -119,6 +123,7 @@ export function RecordInspectorSheet({ itemId, onClose }: RecordInspectorSheetPr
       queryClient.invalidateQueries({ queryKey: ['itemAudit', itemId] })
       setPendingChanges({})
       setPendingLinks({})
+      setPendingPicked({})
       toast.success('Item updated')
     },
     onError: (error: Error) => {
@@ -126,6 +131,7 @@ export function RecordInspectorSheet({ itemId, onClose }: RecordInspectorSheetPr
       const reload = () => {
         setPendingChanges({})
         setPendingLinks({})
+        setPendingPicked({})
         invalidateItemQueries()
       }
       if (!notifySaveRefused(error, reload)) {
@@ -151,6 +157,7 @@ export function RecordInspectorSheet({ itemId, onClose }: RecordInspectorSheetPr
     setDecisionDialog(null)
     setPendingChanges({})
     setPendingLinks({})
+    setPendingPicked({})
   }
   const submitMutation = useSubmitForApproval(closeDecision)
   const approveMutation = useApprove(closeDecision)
@@ -190,8 +197,10 @@ export function RecordInspectorSheet({ itemId, onClose }: RecordInspectorSheetPr
     setPendingChanges((prev) => ({ ...prev, [key]: value }))
   }
 
-  const handleLinkChange = (key: string, value: string | null) => {
+  const handleLinkChange = (key: string, picked: PickedRecord[], multiple: boolean) => {
+    const value: LinkValue = multiple ? picked.map((p) => p.id) : (picked[0]?.id ?? null)
     setPendingLinks((prev) => ({ ...prev, [key]: value }))
+    setPendingPicked((prev) => ({ ...prev, [key]: picked }))
   }
 
   const hasSuspectLinks = graph?.outbound.some((l) => l.is_suspect) ?? false
@@ -356,7 +365,7 @@ export function RecordInspectorSheet({ itemId, onClose }: RecordInspectorSheetPr
                       readOnly={!isEditable}
                       item={item}
                       pendingChanges={pendingChanges}
-                      pendingLinks={pendingLinks}
+                      pendingPicked={pendingPicked}
                       onFieldChange={handleFieldChange}
                       onLinkChange={handleLinkChange}
                     />
@@ -643,16 +652,16 @@ function FieldEditor({
   readOnly,
   item,
   pendingChanges,
-  pendingLinks,
+  pendingPicked,
   onFieldChange,
   onLinkChange,
 }: {
   readOnly: boolean
   item: NonNullable<Awaited<ReturnType<typeof getItem>>>
   pendingChanges: Record<string, unknown>
-  pendingLinks: Record<string, string | null>
+  pendingPicked: Record<string, PickedRecord[]>
   onFieldChange: (key: string, value: unknown) => void
-  onLinkChange: (key: string, value: string | null) => void
+  onLinkChange: (key: string, picked: PickedRecord[], multiple: boolean) => void
 }) {
   const queryClient = useQueryClient()
 
@@ -671,10 +680,10 @@ function FieldEditor({
           field={field}
           disabled={readOnly}
           value={pendingChanges[field.key] ?? item.properties[field.key]}
-          linkValue={item.links[field.key]}
-          pendingLink={pendingLinks[field.key]}
+          links={linkList(item.links[field.key])}
+          pendingPicked={pendingPicked[field.key]}
           onChange={(v) => onFieldChange(field.key, v)}
-          onLinkChange={(v) => onLinkChange(field.key, v)}
+          onLinkChange={(picked) => onLinkChange(field.key, picked, !!field.config.allow_multiple)}
         />
       ))}
     </div>
@@ -685,19 +694,20 @@ function FieldInput({
   field,
   disabled,
   value,
-  linkValue,
-  pendingLink,
+  links,
+  pendingPicked,
   onChange,
   onLinkChange,
 }: {
   field: FieldDefinition
   disabled: boolean
   value: unknown
-  linkValue?: HydratedLink
-  pendingLink?: string | null
+  links: HydratedLink[]
+  pendingPicked?: PickedRecord[]
   onChange: (value: unknown) => void
-  onLinkChange: (value: string | null) => void
+  onLinkChange: (picked: PickedRecord[]) => void
 }) {
+  const [pickerOpen, setPickerOpen] = useState(false)
   const queryClient = useQueryClient()
 
   // Get target items for record_link
@@ -705,12 +715,6 @@ function FieldInput({
     'itemTypes',
   ])
   const targetType = itemTypes?.find((t) => t.id === field.config.target_item_type_id)
-
-  const { data: targetItems = [] } = useQuery({
-    queryKey: ['items', targetType?.slug],
-    queryFn: () => listItems(targetType!.slug),
-    enabled: field.data_type === 'record_link' && !!targetType,
-  })
 
   switch (field.data_type) {
     case 'text':
@@ -798,40 +802,63 @@ function FieldInput({
     }
 
     case 'record_link': {
-      const currentTarget = pendingLink !== undefined ? pendingLink : linkValue?.target_id
+      const multiple = !!field.config.allow_multiple
+      const picked = pendingPicked ?? links.map(pickedFromLink)
+      const suspect = links.some((l) => l.is_suspect)
       return (
         <div className="grid gap-2">
           <Label className="flex items-center gap-2">
             <LinkIcon className="h-3 w-3 text-muted-foreground" />
             {field.name}
-            <span className="text-xs text-muted-foreground">(Link to {targetType?.name})</span>
-            {linkValue?.is_suspect && (
+            <span className="text-xs text-muted-foreground">
+              (Link to {multiple ? 'several ' : ''}
+              {targetType?.name})
+            </span>
+            {suspect && (
               <Badge variant="warning" className="text-xs">
                 <AlertTriangle className="h-3 w-3 mr-1" />
                 Suspect
               </Badge>
             )}
           </Label>
-          <Select
-            disabled={disabled}
-            value={currentTarget || ''}
-            onValueChange={(v) => onLinkChange(v || null)}
-          >
-            <SelectTrigger>
-              <SelectValue placeholder="Select item..." />
-            </SelectTrigger>
-            <SelectContent>
-              <SelectItem value="">
-                <span className="text-muted-foreground">None</span>
-              </SelectItem>
-              {targetItems.map((ti) => (
-                <SelectItem key={ti.id} value={ti.id}>
-                  <span className="font-mono">{ti.item_code}</span>
-                  <span className="ml-2 text-muted-foreground">{ti.label}</span>
-                </SelectItem>
-              ))}
-            </SelectContent>
-          </Select>
+          {!pickerOpen && (
+            <div className="flex items-center gap-2">
+              <div className="flex flex-1 flex-wrap gap-1 min-h-9 items-center rounded-md border px-2 py-1">
+                {picked.length === 0 && <span className="text-sm text-muted-foreground">None</span>}
+                {picked.map((p) => (
+                  <span key={p.id} className="inline-flex items-center gap-1 rounded bg-secondary px-2 py-0.5 text-xs">
+                    <span className="font-mono">{p.item_code}</span>
+                    <span className="text-muted-foreground truncate max-w-[160px]">{p.label}</span>
+                  </span>
+                ))}
+              </div>
+              {!disabled && targetType && (
+                <Button variant="outline" size="sm" onClick={() => setPickerOpen(true)}>
+                  {picked.length === 0 ? 'Choose' : multiple ? 'Edit' : 'Change'}
+                </Button>
+              )}
+            </div>
+          )}
+          {pickerOpen && targetType && (
+            <div className="grid gap-2">
+              <LinkPicker
+                targetSlug={targetType.slug}
+                targetName={targetType.name}
+                multiple={multiple}
+                selected={picked}
+                autoFocus
+                onChange={(next) => {
+                  onLinkChange(next)
+                  if (!multiple) setPickerOpen(false)
+                }}
+              />
+              {multiple && (
+                <Button variant="outline" size="sm" className="justify-self-end" onClick={() => setPickerOpen(false)}>
+                  Done
+                </Button>
+              )}
+            </div>
+          )}
         </div>
       )
     }

@@ -6,6 +6,8 @@ use sqlx::PgPool;
 use uuid::Uuid;
 
 use crate::actor::Actor;
+use crate::audit::insert_outbox;
+use crate::data_quality;
 use crate::error::{AppError, AppResult};
 use crate::models::*;
 use crate::schema_validator;
@@ -15,7 +17,7 @@ pub async fn list_item_types(
 ) -> AppResult<Json<Vec<ItemTypeWithFields>>> {
     let item_types = sqlx::query_as::<_, ItemType>(
         r#"SELECT id, name, slug, code_prefix, description, icon, label_field_key,
-                  next_item_number, is_external, external_source, created_at
+                  next_item_number, is_external, external_source, created_at, id_mode
            FROM item_types ORDER BY name"#,
     )
     .fetch_all(&pool)
@@ -54,7 +56,7 @@ pub async fn get_item_type(
 ) -> AppResult<Json<ItemTypeWithFields>> {
     let item_type = sqlx::query_as::<_, ItemType>(
         r#"SELECT id, name, slug, code_prefix, description, icon, label_field_key,
-                  next_item_number, is_external, external_source, created_at
+                  next_item_number, is_external, external_source, created_at, id_mode
            FROM item_types WHERE slug = $1"#,
     )
     .bind(&slug)
@@ -89,18 +91,15 @@ pub async fn create_item_type(
     _actor: Actor,
     Json(input): Json<CreateItemType>,
 ) -> AppResult<Json<ItemTypeWithFields>> {
-    // Validate code_prefix format
-    if !input
-        .code_prefix
-        .chars()
-        .next()
-        .map(|c| c.is_ascii_uppercase())
-        .unwrap_or(false)
-    {
+    let id_mode = input
+        .id_mode
+        .clone()
+        .unwrap_or_else(|| ID_MODE_AUTO.to_string());
+    if id_mode != ID_MODE_AUTO && id_mode != ID_MODE_USER {
         return Err(AppError::Validation(
             [(
-                "code_prefix".to_string(),
-                "Must start with an uppercase letter".to_string(),
+                "id_mode".to_string(),
+                "Must be 'auto' or 'user'".to_string(),
             )]
             .into_iter()
             .collect(),
@@ -108,16 +107,55 @@ pub async fn create_item_type(
     }
 
     let prefix_regex = regex::Regex::new(r"^[A-Z][A-Z0-9]{1,9}$").unwrap();
-    if !prefix_regex.is_match(&input.code_prefix) {
-        return Err(AppError::Validation(
-            [(
-                "code_prefix".to_string(),
-                "Must be 2-10 uppercase letters/numbers, starting with a letter".to_string(),
-            )]
-            .into_iter()
-            .collect(),
-        ));
-    }
+    let code_prefix = match input
+        .code_prefix
+        .as_deref()
+        .map(str::trim)
+        .filter(|p| !p.is_empty())
+    {
+        Some(prefix) => {
+            // Validate code_prefix format
+            if !prefix
+                .chars()
+                .next()
+                .map(|c| c.is_ascii_uppercase())
+                .unwrap_or(false)
+            {
+                return Err(AppError::Validation(
+                    [(
+                        "code_prefix".to_string(),
+                        "Must start with an uppercase letter".to_string(),
+                    )]
+                    .into_iter()
+                    .collect(),
+                ));
+            }
+            if !prefix_regex.is_match(prefix) {
+                return Err(AppError::Validation(
+                    [(
+                        "code_prefix".to_string(),
+                        "Must be 2-10 uppercase letters/numbers, starting with a letter"
+                            .to_string(),
+                    )]
+                    .into_iter()
+                    .collect(),
+                ));
+            }
+            prefix.to_string()
+        }
+        // Tables using the team's own IDs never show the prefix, so pick a free one
+        None if id_mode == ID_MODE_USER => derive_code_prefix(&pool, &input.name).await?,
+        None => {
+            return Err(AppError::Validation(
+                [(
+                    "code_prefix".to_string(),
+                    "Required when the table generates its own IDs".to_string(),
+                )]
+                .into_iter()
+                .collect(),
+            ))
+        }
+    };
 
     let slug = to_slug(&input.name);
     let id = Uuid::now_v7();
@@ -127,15 +165,16 @@ pub async fn create_item_type(
 
     // Create the item type
     sqlx::query(
-        r#"INSERT INTO item_types (id, name, slug, code_prefix, description, icon)
-           VALUES ($1, $2, $3, $4, $5, $6)"#,
+        r#"INSERT INTO item_types (id, name, slug, code_prefix, description, icon, id_mode)
+           VALUES ($1, $2, $3, $4, $5, $6, $7)"#,
     )
     .bind(id)
     .bind(&input.name)
     .bind(&slug)
-    .bind(&input.code_prefix)
+    .bind(&code_prefix)
     .bind(&input.description)
     .bind(&icon)
+    .bind(&id_mode)
     .execute(&mut *tx)
     .await
     .map_err(|e| {
@@ -179,7 +218,7 @@ pub async fn create_item_type(
     )
     .bind(event_id)
     .bind(id)
-    .bind(serde_json::json!({ "name": input.name, "slug": slug }))
+    .bind(serde_json::json!({ "name": input.name, "slug": slug, "id_mode": id_mode }))
     .execute(&mut *tx)
     .await?;
 
@@ -215,7 +254,7 @@ pub async fn create_item_type(
         id,
         name: input.name,
         slug,
-        code_prefix: input.code_prefix,
+        code_prefix,
         description: input.description,
         icon,
         label_field_key,
@@ -223,6 +262,7 @@ pub async fn create_item_type(
         is_external: false,
         external_source: None,
         created_at: chrono::Utc::now(),
+        id_mode,
     };
 
     Ok(Json(ItemTypeWithFields {
@@ -237,10 +277,10 @@ pub async fn create_field(
     Path(slug): Path<String>,
     _actor: Actor,
     Json(input): Json<CreateFieldDefinition>,
-) -> AppResult<Json<FieldDefinition>> {
+) -> AppResult<Json<FieldWithViolations>> {
     let item_type = sqlx::query_as::<_, ItemType>(
         r#"SELECT id, name, slug, code_prefix, description, icon, label_field_key,
-                  next_item_number, is_external, external_source, created_at
+                  next_item_number, is_external, external_source, created_at, id_mode
            FROM item_types WHERE slug = $1"#,
     )
     .bind(&slug)
@@ -274,7 +314,139 @@ pub async fn create_field(
 
     tx.commit().await?;
 
-    Ok(Json(field))
+    // A new column has no data yet unless it is a required one; report anyway
+    let violations = data_quality::count_field_violations(&pool, item_type.id, &field.key).await?;
+    Ok(Json(FieldWithViolations { field, violations }))
+}
+
+/// Change a field's rules or required flag. Rules may be added over data
+/// that breaks them (the response counts the violations); turning off
+/// "allow multiple" while records hold several links is a 409.
+pub async fn update_field(
+    State(pool): State<PgPool>,
+    Path((slug, field_id)): Path<(String, Uuid)>,
+    _actor: Actor,
+    Json(input): Json<UpdateFieldDefinition>,
+) -> AppResult<Json<FieldWithViolations>> {
+    let item_type = sqlx::query_as::<_, ItemType>(
+        r#"SELECT id, name, slug, code_prefix, description, icon, label_field_key,
+                  next_item_number, is_external, external_source, created_at, id_mode
+           FROM item_types WHERE slug = $1"#,
+    )
+    .bind(&slug)
+    .fetch_optional(&pool)
+    .await?
+    .ok_or_else(|| AppError::NotFound(format!("Item type '{}' not found", slug)))?;
+
+    let mut tx = pool.begin().await?;
+    let field = sqlx::query_as::<_, FieldDefinition>(
+        r#"SELECT id, item_type_id, name, key, data_type, config, is_required, display_order
+           FROM field_definitions WHERE id = $1 AND item_type_id = $2 FOR UPDATE"#,
+    )
+    .bind(field_id)
+    .bind(item_type.id)
+    .fetch_optional(&mut *tx)
+    .await?
+    .ok_or_else(|| AppError::NotFound("Field not found".to_string()))?;
+
+    if field.data_type == "lookup" && input.is_required == Some(true) {
+        return Err(AppError::Validation(
+            [(
+                "is_required".to_string(),
+                "Lookup fields cannot be required".to_string(),
+            )]
+            .into_iter()
+            .collect(),
+        ));
+    }
+
+    let config = match input.config {
+        Some(ref new_config) => {
+            // Keep type settings (target table, unit, options) unless the caller sends them
+            let mut merged = field.config.as_object().cloned().unwrap_or_default();
+            if let Some(obj) = new_config.as_object() {
+                for (k, v) in obj {
+                    merged.insert(k.clone(), v.clone());
+                }
+            }
+            schema_validator::validate_field_config(
+                &field.data_type,
+                &serde_json::Value::Object(merged),
+                item_type.id,
+                &mut tx,
+            )
+            .await?
+        }
+        None => field.config.clone(),
+    };
+    if field.data_type == "record_link"
+        && config.get("target_item_type_id") != field.config.get("target_item_type_id")
+    {
+        return Err(AppError::Validation(
+            [(
+                "config".to_string(),
+                "A link column's target table cannot be changed".to_string(),
+            )]
+            .into_iter()
+            .collect(),
+        ));
+    }
+
+    let was_multi = field
+        .config
+        .get("allow_multiple")
+        .and_then(|v| v.as_bool())
+        .unwrap_or(false);
+    let is_multi = config
+        .get("allow_multiple")
+        .and_then(|v| v.as_bool())
+        .unwrap_or(false);
+    if was_multi && !is_multi {
+        let crowded: Option<String> = sqlx::query_scalar(
+            r#"SELECT i.item_code FROM item_links l JOIN items i ON i.id = l.source_item_id
+               WHERE i.item_type_id = $1 AND l.source_field_key = $2
+               GROUP BY l.source_item_id, i.item_code HAVING COUNT(*) > 1
+               ORDER BY i.item_code LIMIT 1"#,
+        )
+        .bind(item_type.id)
+        .bind(&field.key)
+        .fetch_optional(&mut *tx)
+        .await?;
+        if let Some(code) = crowded {
+            return Err(AppError::Conflict(format!(
+                "Cannot allow only one record: {} and possibly others link to several. Remove the extra links first",
+                code
+            )));
+        }
+    }
+
+    let is_required = input.is_required.unwrap_or(field.is_required);
+    sqlx::query("UPDATE field_definitions SET config = $1, is_required = $2 WHERE id = $3")
+        .bind(&config)
+        .bind(is_required)
+        .bind(field.id)
+        .execute(&mut *tx)
+        .await?;
+
+    insert_outbox(
+        &mut tx,
+        "item_type",
+        item_type.id,
+        "FIELD_UPDATED",
+        serde_json::json!({ "field_key": field.key, "config": config, "is_required": is_required }),
+    )
+    .await?;
+    tx.commit().await?;
+
+    let violations = data_quality::count_field_violations(&pool, item_type.id, &field.key).await?;
+    Ok(Json(FieldWithViolations {
+        field: FieldDefinition {
+            config,
+            is_required,
+            ..field
+        },
+        violations,
+    }))
 }
 
 async fn create_field_internal(
@@ -422,7 +594,7 @@ pub async fn delete_field(
 ) -> AppResult<axum::http::StatusCode> {
     let item_type = sqlx::query_as::<_, ItemType>(
         r#"SELECT id, name, slug, code_prefix, description, icon, label_field_key,
-                  next_item_number, is_external, external_source, created_at
+                  next_item_number, is_external, external_source, created_at, id_mode
            FROM item_types WHERE slug = $1"#,
     )
     .bind(&slug)
@@ -546,4 +718,37 @@ fn to_key(name: &str) -> String {
         .filter(|s| !s.is_empty())
         .collect::<Vec<_>>()
         .join("_")
+}
+
+/// A free code prefix for a table that uses its own IDs: the name's leading
+/// letters and digits, uppercased, with a number added if already taken.
+async fn derive_code_prefix(pool: &PgPool, name: &str) -> AppResult<String> {
+    let mut base: String = name
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric())
+        .map(|c| c.to_ascii_uppercase())
+        .skip_while(|c| !c.is_ascii_alphabetic())
+        .take(6)
+        .collect();
+    if base.len() < 2 {
+        base = format!("{}TBL", base).chars().take(6).collect();
+    }
+    for n in 0..1000 {
+        let candidate = if n == 0 {
+            base.clone()
+        } else {
+            format!("{}{}", base, n)
+        };
+        let taken: bool =
+            sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM item_types WHERE code_prefix = $1)")
+                .bind(&candidate)
+                .fetch_one(pool)
+                .await?;
+        if !taken {
+            return Ok(candidate);
+        }
+    }
+    Err(AppError::Conflict(
+        "Could not pick a code prefix for this table".to_string(),
+    ))
 }

@@ -12,7 +12,11 @@ export interface ItemType {
   is_external: boolean
   external_source: string | null
   created_at: string
+  id_mode: IdMode
 }
+
+/** `auto` = generated codes (PRT-001); `user` = the team's own numbers. */
+export type IdMode = 'auto' | 'user'
 
 export interface FieldDefinition {
   id: string
@@ -30,6 +34,23 @@ export interface FieldConfig {
   unit?: string
   target_item_type_id?: string
   display_field_key?: string
+  // Column rules
+  unique?: boolean
+  min?: number | null
+  max?: number | null
+  pattern?: string | null
+  pattern_hint?: string | null
+  allow_multiple?: boolean
+}
+
+/** A field as returned by create/update, with how many records break its rules. */
+export interface FieldWithViolations extends FieldDefinition {
+  violations: number
+}
+
+export interface UpdateFieldDefinition {
+  config?: FieldConfig
+  is_required?: boolean
 }
 
 export interface ItemTypeWithFields {
@@ -44,6 +65,7 @@ export interface ItemTypeWithFields {
   is_external: boolean
   external_source: string | null
   created_at: string
+  id_mode: IdMode
   fields: FieldDefinition[]
   item_count: number
 }
@@ -71,7 +93,8 @@ export interface HydratedItem {
   lifecycle_state?: LifecycleState
   label: string
   properties: Record<string, unknown>
-  links: Record<string, HydratedLink>
+  /** One link for single-record fields, an ordered array for allow_multiple fields. */
+  links: Record<string, HydratedLink | HydratedLink[]>
   /** Resolved lookup values keyed by lookup field key (newer backends only). */
   lookups?: Record<string, unknown>
   created_at: string
@@ -143,7 +166,9 @@ export interface SearchResult {
 
 export interface CreateItemType {
   name: string
-  code_prefix: string
+  /** Required for auto tables; derived from the name for user-ID tables. */
+  code_prefix?: string
+  id_mode?: IdMode
   description?: string
   icon?: string
   fields?: CreateFieldDefinition[]
@@ -157,14 +182,19 @@ export interface CreateFieldDefinition {
   display_order?: number
 }
 
+/** A links payload value: one ID, a list of IDs (multi fields), or null to clear. */
+export type LinkValue = string | string[] | null
+
 export interface CreateItem {
+  /** Required when the table's id_mode is `user`. */
+  item_code?: string
   properties?: Record<string, unknown>
-  links?: Record<string, string>
+  links?: Record<string, LinkValue>
 }
 
 export interface UpdateItem {
   properties?: Record<string, unknown>
-  links?: Record<string, string | null>
+  links?: Record<string, LinkValue>
   /** The updated_at the client last saw; a mismatch is a 409 EDIT_CONFLICT. */
   expected_updated_at: string
 }

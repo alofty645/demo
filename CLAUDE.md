@@ -14,13 +14,15 @@ A graph-native, low-code Product Lifecycle Management platform for engineers to 
 │   ├── migrations/
 │   │   ├── 0001_initial_schema.sql
 │   │   ├── 0002_lifecycle_and_lookups.sql
-│   │   └── 0003_users_and_concurrency.sql
+│   │   ├── 0003_users_and_concurrency.sql
+│   │   └── 0004_rules_ids_multilinks.sql
 │   ├── src/
 │   │   ├── main.rs           # Thin entrypoint
 │   │   ├── lib.rs            # Router builder, app state
 │   │   ├── error.rs          # Error types with IntoResponse
 │   │   ├── models.rs         # Domain models with FromRow
-│   │   ├── schema_validator.rs # Property validation
+│   │   ├── schema_validator.rs # Property validation and column rules
+│   │   ├── data_quality.rs   # Unique checks and rule-violation scan
 │   │   ├── graph_engine.rs   # Links, lookups, suspect propagation
 │   │   ├── audit.rs          # audit_logs / outbox_events row helpers
 │   │   ├── actor.rs          # X-Acting-As demo identity extractor
@@ -130,24 +132,29 @@ docker run --rm -v "$PWD/frontend:/app" -w /app node:22-alpine sh -c "npm ci && 
 
 ### Health & Search
 - `GET /api/health` → `{ status, db }`
-- `GET /api/search?q=<query>&limit=20` → array of matching items
+- `GET /api/search?q=<query>&limit=20&type=<slug>` → array of matching items; with `type`, an empty `q` lists that table
 
 ### Item Types (Tables)
 - `GET /api/item-types` → all types with item counts and fields
-- `POST /api/item-types` → create type with optional initial fields
+- `POST /api/item-types` → create type with optional initial fields; `id_mode` `auto` (default, needs `code_prefix`) or `user` (team's own IDs, prefix derived)
 - `GET /api/item-types/{slug}` → type with ordered fields
-- `POST /api/item-types/{slug}/fields` → add field
+- `POST /api/item-types/{slug}/fields` → add field; response includes `violations` (records breaking its rules)
+- `PATCH /api/item-types/{slug}/fields/{field_id}` → change `config` rules / `is_required`; returns `violations`; 409 when turning off `allow_multiple` while records hold several links
 - `DELETE /api/item-types/{slug}/fields/{field_id}` → remove field (409 if in use)
 
 ### Items (Records)
 - `GET /api/item-types/{slug}/items` → hydrated latest-revision rows
-- `POST /api/item-types/{slug}/items` → create item with properties and links
+- `POST /api/item-types/{slug}/items` → create item with properties and links; `item_code` required for `user` tables, rejected for `auto`
 - `GET /api/items/{id}` → hydrated item with type info and revision list
 - `PATCH /api/items/{id}` → update properties/links/classification; body must include `expected_updated_at` (422 if missing, 409 `EDIT_CONFLICT` with `details: { current, changed_by, changed_at }` if stale)
 - `POST /api/items/{id}/release` → release item (pins links, 409 if suspects exist)
 - `POST /api/items/{id}/revise` → create new revision from released item
 - `GET /api/items/{id}/graph` → outbound and inbound links
 - `GET /api/items/{id}/audit` → audit trail across all revisions
+
+### Column rules (in `field_definitions.config`)
+- `unique` (text, number), `min`/`max` (number, unit_number), `pattern` + `pattern_hint` (text, whole value must match), `allow_multiple` (record_link)
+- Links payload: single field → UUID string or null; multi field → array of UUIDs in order. Hydrated `links[key]` is an object for single fields and an array for multi fields; lookups through a multi link join values with ", "
 
 ### Links
 - `POST /api/links/{id}/clear-suspect` → clear suspect flag on link
@@ -182,3 +189,7 @@ Status codes: 400 (malformed), 404 (not found), 409 (conflict), 422 (validation)
 | 2026-12-12 | Link, pinning, suspect and lookup logic lives in `graph_engine.rs`; route handlers own validation, lifecycle checks and the transaction | Keeps graph rules in one place; engine functions take the caller's transaction so invariant 3 holds |
 | 2026-12-12 | Demo identity via `X-Acting-As` header resolved to a `users` row; missing header = Sam Lee, unknown id = 400 | No sign-in in the POC; keeps scripts and old clients working while every write is attributed |
 | 2026-12-12 | Optimistic concurrency on PATCH via `expected_updated_at`, compared at microsecond precision; lifecycle lock is checked first | Refuses silent overwrites; a locked record reports the lock reason rather than a conflict |
+| 2026-12-12 | `unique` counts latest non-Obsolete revisions and only blocks values a write introduces; writes that check it lock the `item_types` row | Legacy duplicates stay editable; concurrent creates can't both pass |
+| 2026-12-12 | Rules can be added over data that breaks them; the field response reports `violations` | Lets teams tighten rules on imported spreadsheets |
+| 2026-12-12 | Tables have `id_mode` `auto`/`user`; user IDs match `^[A-Za-z0-9][A-Za-z0-9._/-]{0,63}$` and are unique per table | Teams keep their existing part numbers |
+| 2026-12-12 | Multi-record links are one `item_links` row per target with `position`; unique on (source, field, target) | Each link keeps its own pin and suspect flag |

@@ -125,3 +125,70 @@ pub async fn get(app: &axum::Router, uri: &str) -> Value {
     assert_eq!(status, StatusCode::OK, "{}", body);
     body
 }
+
+// Helpers for the rules, identity and multi-link tests
+
+/// POST and assert 200, returning the body.
+pub async fn post_ok(app: &axum::Router, uri: &str, body: Value) -> Value {
+    let (status, json) = send(app, Method::POST, uri, None, Some(body)).await;
+    assert_eq!(status, StatusCode::OK, "POST {} -> {}", uri, json);
+    json
+}
+
+pub async fn create_table(app: &axum::Router, body: Value) -> Value {
+    post_ok(app, "/api/item-types", body).await
+}
+
+pub async fn create_record(app: &axum::Router, slug: &str, body: Value) -> Value {
+    post_ok(app, &format!("/api/item-types/{}/items", slug), body).await
+}
+
+pub async fn patch_item(app: &axum::Router, item: &Value, body: Value) -> (StatusCode, Value) {
+    let mut body = body;
+    body["expected_updated_at"] = item["updated_at"].clone();
+    send(
+        app,
+        Method::PATCH,
+        &format!("/api/items/{}", item["id"].as_str().unwrap()),
+        None,
+        Some(body),
+    )
+    .await
+}
+
+pub async fn get_item(app: &axum::Router, id: &str) -> Value {
+    let (status, json) = send(app, Method::GET, &format!("/api/items/{}", id), None, None).await;
+    assert_eq!(status, StatusCode::OK);
+    json
+}
+
+pub fn id(v: &Value) -> &str {
+    v["id"].as_str().unwrap()
+}
+
+pub fn empty() -> Value {
+    json!({})
+}
+
+/// Submit for review, then release. Returns the first refusal, if any.
+pub async fn submit_and_release(app: &axum::Router, item_id: &str) -> (StatusCode, Value) {
+    let (status, body) = send(
+        app,
+        Method::POST,
+        &format!("/api/items/{}/submit", item_id),
+        None,
+        None,
+    )
+    .await;
+    if status != StatusCode::OK {
+        return (status, body);
+    }
+    send(
+        app,
+        Method::POST,
+        &format!("/api/items/{}/release", item_id),
+        None,
+        None,
+    )
+    .await
+}

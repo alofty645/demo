@@ -11,6 +11,164 @@ pub async fn validate_field_config(
     item_type_id: Uuid,
     tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
 ) -> AppResult<Value> {
+    let rules = validate_rules(data_type, config)?;
+    let mut result = validate_type_config(data_type, config, item_type_id, tx).await?;
+    if let Some(obj) = result.as_object_mut() {
+        obj.extend(rules);
+    }
+    Ok(result)
+}
+
+/// Rule keys and the data types each applies to.
+const RULES: &[(&str, &[&str])] = &[
+    ("unique", &["text", "number"]),
+    ("min", &["number", "unit_number"]),
+    ("max", &["number", "unit_number"]),
+    ("pattern", &["text"]),
+    ("pattern_hint", &["text"]),
+    ("allow_multiple", &["record_link"]),
+];
+
+/// Check the column-rule keys in `config` and return the normalized rules.
+/// Rules that are off (false, null, empty) are dropped.
+fn validate_rules(data_type: &str, config: &Value) -> AppResult<serde_json::Map<String, Value>> {
+    let mut rules = serde_json::Map::new();
+    let Some(obj) = config.as_object() else {
+        return Ok(rules);
+    };
+
+    for (key, types) in RULES {
+        let Some(value) = obj.get(*key).filter(|v| !v.is_null()) else {
+            continue;
+        };
+        if !types.contains(&data_type) {
+            return Err(config_error(format!(
+                "'{}' does not apply to {} columns",
+                key, data_type
+            )));
+        }
+        match *key {
+            "unique" | "allow_multiple" => {
+                let on = value
+                    .as_bool()
+                    .ok_or_else(|| config_error(format!("'{}' must be true or false", key)))?;
+                if on {
+                    rules.insert(key.to_string(), Value::Bool(true));
+                }
+            }
+            "min" | "max" => {
+                value
+                    .as_f64()
+                    .filter(|n| n.is_finite())
+                    .ok_or_else(|| config_error(format!("'{}' must be a number", key)))?;
+                rules.insert(key.to_string(), value.clone());
+            }
+            "pattern" | "pattern_hint" => {
+                let s = value
+                    .as_str()
+                    .ok_or_else(|| config_error(format!("'{}' must be text", key)))?
+                    .trim();
+                if s.is_empty() {
+                    continue;
+                }
+                if *key == "pattern" && compile_pattern(s).is_err() {
+                    return Err(config_error(
+                        "Pattern is not a valid regular expression".to_string(),
+                    ));
+                }
+                rules.insert(key.to_string(), Value::String(s.to_string()));
+            }
+            _ => {}
+        }
+    }
+
+    if let (Some(min), Some(max)) = (
+        rules.get("min").and_then(|v| v.as_f64()),
+        rules.get("max").and_then(|v| v.as_f64()),
+    ) {
+        if min > max {
+            return Err(config_error("Min cannot be greater than max".to_string()));
+        }
+    }
+    if rules.contains_key("pattern_hint") && !rules.contains_key("pattern") {
+        rules.remove("pattern_hint");
+    }
+
+    Ok(rules)
+}
+
+/// Compile a column pattern. The whole value must match, so `BRK-\d{4}`
+/// accepts "BRK-1042" but not "XBRK-10420".
+pub fn compile_pattern(pattern: &str) -> Result<regex::Regex, regex::Error> {
+    regex::RegexBuilder::new(&format!("^(?:{})$", pattern))
+        .size_limit(1 << 20)
+        .build()
+}
+
+/// The message shown when a value doesn't match the column's pattern.
+pub fn pattern_message(field: &FieldDefinition) -> String {
+    field
+        .config
+        .get("pattern_hint")
+        .and_then(|v| v.as_str())
+        .filter(|s| !s.is_empty())
+        .unwrap_or("Doesn't match the required format")
+        .to_string()
+}
+
+fn format_bound(v: &Value) -> String {
+    match v.as_f64() {
+        Some(f) if f.fract() == 0.0 && f.abs() < 1e15 => format!("{}", f as i64),
+        _ => v.to_string(),
+    }
+}
+
+/// Check a validated number or unit_number value against the field's min/max.
+pub fn check_range(value: &Value, field: &FieldDefinition) -> Result<(), String> {
+    let n = match value {
+        Value::Number(n) => n.as_f64(),
+        Value::Object(o) => o.get("value").and_then(|v| v.as_f64()),
+        _ => None,
+    };
+    let Some(n) = n else {
+        return Ok(());
+    };
+    if let Some(min) = field.config.get("min") {
+        if min.as_f64().is_some_and(|m| n < m) {
+            return Err(format!("Must be at least {}", format_bound(min)));
+        }
+    }
+    if let Some(max) = field.config.get("max") {
+        if max.as_f64().is_some_and(|m| n > m) {
+            return Err(format!("Must be at most {}", format_bound(max)));
+        }
+    }
+    Ok(())
+}
+
+/// Check a validated text value against the field's pattern.
+fn check_pattern(value: &Value, field: &FieldDefinition) -> Result<(), String> {
+    let (Some(pattern), Some(s)) = (
+        field.config.get("pattern").and_then(|v| v.as_str()),
+        value.as_str(),
+    ) else {
+        return Ok(());
+    };
+    let re = compile_pattern(pattern).map_err(|_| "Invalid field configuration".to_string())?;
+    if re.is_match(s) {
+        Ok(())
+    } else {
+        Err(pattern_message(field))
+    }
+}
+
+/// Validate the type-specific (non-rule) part of a field's config.
+async fn validate_type_config(
+    data_type: &str,
+    config: &Value,
+    item_type_id: Uuid,
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+) -> AppResult<Value> {
     match data_type {
         "text" | "number" | "boolean" => {
             // No config needed
@@ -319,8 +477,11 @@ pub fn validate_properties(
             continue;
         }
 
-        // Validate based on type
-        match validate_value(value, field) {
+        // Validate based on type, then the column's rules
+        match validate_value(value, field)
+            .and_then(|v| check_range(&v, field).map(|_| v))
+            .and_then(|v| check_pattern(&v, field).map(|_| v))
+        {
             Ok(validated) => {
                 result.insert(key.clone(), validated);
             }

@@ -9,7 +9,8 @@ import type {
   CreateFieldDefinition,
   CreateItem,
   UpdateItem,
-  FieldDefinition,
+  FieldWithViolations,
+  UpdateFieldDefinition,
   ApiError,
   User,
   EditConflictDetails,
@@ -85,9 +86,11 @@ export async function listUsers(): Promise<User[]> {
 }
 
 // Search
-export async function search(query: string, limit = 20): Promise<SearchResult[]> {
+/** Search latest records. With `typeSlug`, only that table, and an empty query lists it. */
+export async function search(query: string, limit = 20, typeSlug?: string): Promise<SearchResult[]> {
+  const typeParam = typeSlug ? `&type=${encodeURIComponent(typeSlug)}` : ''
   const response = await apiFetch(
-    `${API_BASE}/search?q=${encodeURIComponent(query)}&limit=${limit}`
+    `${API_BASE}/search?q=${encodeURIComponent(query)}&limit=${limit}${typeParam}`
   )
   return handleResponse(response)
 }
@@ -115,9 +118,23 @@ export async function createItemType(data: CreateItemType): Promise<ItemTypeWith
 export async function createField(
   slug: string,
   data: CreateFieldDefinition
-): Promise<FieldDefinition> {
+): Promise<FieldWithViolations> {
   const response = await apiFetch(`${API_BASE}/item-types/${slug}/fields`, {
     method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(data),
+  })
+  return handleResponse(response)
+}
+
+/** Change a column's rules or required flag. */
+export async function updateField(
+  slug: string,
+  fieldId: string,
+  data: UpdateFieldDefinition
+): Promise<FieldWithViolations> {
+  const response = await apiFetch(`${API_BASE}/item-types/${slug}/fields/${fieldId}`, {
+    method: 'PATCH',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(data),
   })
