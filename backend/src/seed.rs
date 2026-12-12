@@ -1,6 +1,6 @@
 use sqlx::PgPool;
-use uuid::Uuid;
 use tracing::info;
+use uuid::Uuid;
 
 use crate::error::AppResult;
 
@@ -129,7 +129,8 @@ pub async fn run_seeder(pool: &PgPool) -> AppResult<()> {
         "fire_rating": "A-60",
         "max_weight_budget": { "value": 85.0, "unit": "tonnes" }
     });
-    let zone_002_search = "zone-002 1.a combat information center 01 deck a-60 85 tonnes".to_string();
+    let zone_002_search =
+        "zone-002 1.a combat information center 01 deck a-60 85 tonnes".to_string();
 
     sqlx::query(
         r#"INSERT INTO items (id, item_type_id, item_code, revision, is_latest,

@@ -18,7 +18,8 @@ pub async fn search(
     let limit = params.limit.unwrap_or(20).min(100);
 
     // Escape special characters for ILIKE
-    let query = params.q
+    let query = params
+        .q
         .replace('\\', "\\\\")
         .replace('%', "\\%")
         .replace('_', "\\_");

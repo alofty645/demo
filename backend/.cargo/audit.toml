@@ -1,0 +1,12 @@
+# cargo-audit configuration.
+#
+# The advisories below are for crates that appear in Cargo.lock only because
+# sqlx lists its MySQL and SQLite drivers as optional dependencies. We enable
+# only the Postgres driver, so neither crate is compiled into plm-api
+# (`cargo tree -i rsa` and `cargo tree -i libsqlite3-sys` print nothing).
+# Re-check both commands before removing or extending this list.
+[advisories]
+ignore = [
+    "RUSTSEC-2023-0071", # rsa (sqlx-mysql only)
+    "RUSTSEC-2026-0459", # libsqlite3-sys (sqlx-sqlite only)
+]

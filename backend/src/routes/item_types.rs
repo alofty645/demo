@@ -10,7 +10,9 @@ use crate::error::{AppError, AppResult};
 use crate::models::*;
 use crate::schema_validator;
 
-pub async fn list_item_types(State(pool): State<PgPool>) -> AppResult<Json<Vec<ItemTypeWithFields>>> {
+pub async fn list_item_types(
+    State(pool): State<PgPool>,
+) -> AppResult<Json<Vec<ItemTypeWithFields>>> {
     let item_types = sqlx::query_as::<_, ItemType>(
         r#"SELECT id, name, slug, code_prefix, description, icon, label_field_key,
                   next_item_number, is_external, external_source, created_at
@@ -88,20 +90,32 @@ pub async fn create_item_type(
     Json(input): Json<CreateItemType>,
 ) -> AppResult<Json<ItemTypeWithFields>> {
     // Validate code_prefix format
-    if !input.code_prefix.chars().next().map(|c| c.is_ascii_uppercase()).unwrap_or(false) {
+    if !input
+        .code_prefix
+        .chars()
+        .next()
+        .map(|c| c.is_ascii_uppercase())
+        .unwrap_or(false)
+    {
         return Err(AppError::Validation(
-            [("code_prefix".to_string(), "Must start with an uppercase letter".to_string())]
-                .into_iter()
-                .collect(),
+            [(
+                "code_prefix".to_string(),
+                "Must start with an uppercase letter".to_string(),
+            )]
+            .into_iter()
+            .collect(),
         ));
     }
 
     let prefix_regex = regex::Regex::new(r"^[A-Z][A-Z0-9]{1,9}$").unwrap();
     if !prefix_regex.is_match(&input.code_prefix) {
         return Err(AppError::Validation(
-            [("code_prefix".to_string(), "Must be 2-10 uppercase letters/numbers, starting with a letter".to_string())]
-                .into_iter()
-                .collect(),
+            [(
+                "code_prefix".to_string(),
+                "Must be 2-10 uppercase letters/numbers, starting with a letter".to_string(),
+            )]
+            .into_iter()
+            .collect(),
         ));
     }
 
@@ -135,16 +149,22 @@ pub async fn create_item_type(
             }
             if db_err.constraint() == Some("item_types_code_prefix_key") {
                 return AppError::Validation(
-                    [("code_prefix".to_string(), "Code prefix already exists".to_string())]
-                        .into_iter()
-                        .collect(),
+                    [(
+                        "code_prefix".to_string(),
+                        "Code prefix already exists".to_string(),
+                    )]
+                    .into_iter()
+                    .collect(),
                 );
             }
             if db_err.constraint() == Some("item_types_slug_key") {
                 return AppError::Validation(
-                    [("name".to_string(), "A similar name already exists".to_string())]
-                        .into_iter()
-                        .collect(),
+                    [(
+                        "name".to_string(),
+                        "A similar name already exists".to_string(),
+                    )]
+                    .into_iter()
+                    .collect(),
                 );
             }
         }
@@ -231,13 +251,15 @@ pub async fn create_field(
     let mut tx = pool.begin().await?;
 
     let max_order: Option<i32> = sqlx::query_scalar(
-        "SELECT MAX(display_order) FROM field_definitions WHERE item_type_id = $1"
+        "SELECT MAX(display_order) FROM field_definitions WHERE item_type_id = $1",
     )
     .bind(item_type.id)
     .fetch_one(&mut *tx)
     .await?;
 
-    let display_order = input.display_order.unwrap_or_else(|| max_order.unwrap_or(-1) + 1);
+    let display_order = input
+        .display_order
+        .unwrap_or_else(|| max_order.unwrap_or(-1) + 1);
 
     let field = create_field_internal(&mut tx, item_type.id, input, display_order).await?;
 
@@ -264,12 +286,25 @@ async fn create_field_internal(
     let key = to_key(&input.name);
 
     // Validate key format and reserved names
-    let reserved_keys = ["id", "item_code", "revision", "lifecycle_state", "classification", "links", "lookups", "created_at", "updated_at"];
+    let reserved_keys = [
+        "id",
+        "item_code",
+        "revision",
+        "lifecycle_state",
+        "classification",
+        "links",
+        "lookups",
+        "created_at",
+        "updated_at",
+    ];
     if reserved_keys.contains(&key.as_str()) {
         return Err(AppError::Validation(
-            [("name".to_string(), format!("'{}' is a reserved field name", key))]
-                .into_iter()
-                .collect(),
+            [(
+                "name".to_string(),
+                format!("'{}' is a reserved field name", key),
+            )]
+            .into_iter()
+            .collect(),
         ));
     }
 
@@ -283,26 +318,49 @@ async fn create_field_internal(
     }
 
     // Validate data_type
-    let valid_types = ["text", "number", "boolean", "enum", "unit_number", "record_link", "lookup"];
+    let valid_types = [
+        "text",
+        "number",
+        "boolean",
+        "enum",
+        "unit_number",
+        "record_link",
+        "lookup",
+    ];
     if !valid_types.contains(&input.data_type.as_str()) {
         return Err(AppError::Validation(
-            [("data_type".to_string(), format!("Invalid data type. Must be one of: {}", valid_types.join(", ")))]
-                .into_iter()
-                .collect(),
+            [(
+                "data_type".to_string(),
+                format!(
+                    "Invalid data type. Must be one of: {}",
+                    valid_types.join(", ")
+                ),
+            )]
+            .into_iter()
+            .collect(),
         ));
     }
 
     // Validate is_required not allowed on lookup
     if input.data_type == "lookup" && input.is_required {
         return Err(AppError::Validation(
-            [("is_required".to_string(), "Lookup fields cannot be required".to_string())]
-                .into_iter()
-                .collect(),
+            [(
+                "is_required".to_string(),
+                "Lookup fields cannot be required".to_string(),
+            )]
+            .into_iter()
+            .collect(),
         ));
     }
 
     // Validate config based on data_type
-    let config = schema_validator::validate_field_config(&input.data_type, &input.config, item_type_id, &mut *tx).await?;
+    let config = schema_validator::validate_field_config(
+        &input.data_type,
+        &input.config,
+        item_type_id,
+        &mut *tx,
+    )
+    .await?;
 
     let id = Uuid::now_v7();
 

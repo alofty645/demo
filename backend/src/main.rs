@@ -16,10 +16,8 @@ async fn main() -> anyhow::Result<()> {
         .init();
 
     // Read configuration
-    let database_url = env::var("DATABASE_URL")
-        .expect("DATABASE_URL must be set");
-    let bind_addr = env::var("BIND_ADDR")
-        .unwrap_or_else(|_| "0.0.0.0:8080".to_string());
+    let database_url = env::var("DATABASE_URL").expect("DATABASE_URL must be set");
+    let bind_addr = env::var("BIND_ADDR").unwrap_or_else(|_| "0.0.0.0:8080".to_string());
 
     info!("Connecting to database...");
 
@@ -32,9 +30,7 @@ async fn main() -> anyhow::Result<()> {
     info!("Running migrations...");
 
     // Run migrations
-    sqlx::migrate!("./migrations")
-        .run(&pool)
-        .await?;
+    sqlx::migrate!("./migrations").run(&pool).await?;
 
     info!("Migrations complete");
 

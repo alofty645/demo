@@ -22,17 +22,23 @@ pub async fn validate_field_config(
                 .and_then(|v| v.as_array())
                 .ok_or_else(|| {
                     AppError::Validation(
-                        [("config".to_string(), "Enum requires 'options' array".to_string())]
-                            .into_iter()
-                            .collect(),
+                        [(
+                            "config".to_string(),
+                            "Enum requires 'options' array".to_string(),
+                        )]
+                        .into_iter()
+                        .collect(),
                     )
                 })?;
 
             if options.is_empty() {
                 return Err(AppError::Validation(
-                    [("config".to_string(), "Enum options cannot be empty".to_string())]
-                        .into_iter()
-                        .collect(),
+                    [(
+                        "config".to_string(),
+                        "Enum options cannot be empty".to_string(),
+                    )]
+                    .into_iter()
+                    .collect(),
                 ));
             }
 
@@ -41,16 +47,22 @@ pub async fn validate_field_config(
             for opt in options {
                 let s = opt.as_str().ok_or_else(|| {
                     AppError::Validation(
-                        [("config".to_string(), "Enum options must be strings".to_string())]
-                            .into_iter()
-                            .collect(),
+                        [(
+                            "config".to_string(),
+                            "Enum options must be strings".to_string(),
+                        )]
+                        .into_iter()
+                        .collect(),
                     )
                 })?;
                 if !seen.insert(s) {
                     return Err(AppError::Validation(
-                        [("config".to_string(), format!("Duplicate enum option: {}", s))]
-                            .into_iter()
-                            .collect(),
+                        [(
+                            "config".to_string(),
+                            format!("Duplicate enum option: {}", s),
+                        )]
+                        .into_iter()
+                        .collect(),
                     ));
                 }
             }
@@ -58,16 +70,16 @@ pub async fn validate_field_config(
             Ok(serde_json::json!({ "options": options }))
         }
         "unit_number" => {
-            let unit = config
-                .get("unit")
-                .and_then(|v| v.as_str())
-                .ok_or_else(|| {
-                    AppError::Validation(
-                        [("config".to_string(), "unit_number requires 'unit' string".to_string())]
-                            .into_iter()
-                            .collect(),
-                    )
-                })?;
+            let unit = config.get("unit").and_then(|v| v.as_str()).ok_or_else(|| {
+                AppError::Validation(
+                    [(
+                        "config".to_string(),
+                        "unit_number requires 'unit' string".to_string(),
+                    )]
+                    .into_iter()
+                    .collect(),
+                )
+            })?;
 
             Ok(serde_json::json!({ "unit": unit }))
         }
@@ -77,37 +89,49 @@ pub async fn validate_field_config(
                 .and_then(|v| v.as_str())
                 .ok_or_else(|| {
                     AppError::Validation(
-                        [("config".to_string(), "record_link requires 'target_item_type_id'".to_string())]
-                            .into_iter()
-                            .collect(),
+                        [(
+                            "config".to_string(),
+                            "record_link requires 'target_item_type_id'".to_string(),
+                        )]
+                        .into_iter()
+                        .collect(),
                     )
                 })?;
 
             let target_uuid = Uuid::parse_str(target_type_id).map_err(|_| {
                 AppError::Validation(
-                    [("config".to_string(), "Invalid target_item_type_id UUID".to_string())]
-                        .into_iter()
-                        .collect(),
+                    [(
+                        "config".to_string(),
+                        "Invalid target_item_type_id UUID".to_string(),
+                    )]
+                    .into_iter()
+                    .collect(),
                 )
             })?;
 
             // Verify target type exists
-            let exists: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM item_types WHERE id = $1)")
-                .bind(target_uuid)
-                .fetch_one(&mut **tx)
-                .await?;
+            let exists: bool =
+                sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM item_types WHERE id = $1)")
+                    .bind(target_uuid)
+                    .fetch_one(&mut **tx)
+                    .await?;
 
             if !exists {
                 return Err(AppError::Validation(
-                    [("config".to_string(), "Target item type does not exist".to_string())]
-                        .into_iter()
-                        .collect(),
+                    [(
+                        "config".to_string(),
+                        "Target item type does not exist".to_string(),
+                    )]
+                    .into_iter()
+                    .collect(),
                 ));
             }
 
             // display_field_key is optional; when given it must exist on the target type
             let mut result = serde_json::json!({ "target_item_type_id": target_type_id });
-            if let Some(display_field_key) = config.get("display_field_key").and_then(|v| v.as_str()) {
+            if let Some(display_field_key) =
+                config.get("display_field_key").and_then(|v| v.as_str())
+            {
                 let field_exists: bool = sqlx::query_scalar(
                     "SELECT EXISTS(SELECT 1 FROM field_definitions WHERE item_type_id = $1 AND key = $2)",
                 )
@@ -146,7 +170,10 @@ pub async fn validate_field_config(
             .fetch_optional(&mut **tx)
             .await?;
             let link_config = link_config.ok_or_else(|| {
-                config_error(format!("'{}' is not a record_link field on this table", link_field_key))
+                config_error(format!(
+                    "'{}' is not a record_link field on this table",
+                    link_field_key
+                ))
             })?;
             let target_type_id = link_config
                 .get("target_item_type_id")
@@ -170,7 +197,9 @@ pub async fn validate_field_config(
                     )))
                 }
                 Some("record_link") => {
-                    return Err(config_error("A lookup cannot target a record_link field".to_string()))
+                    return Err(config_error(
+                        "A lookup cannot target a record_link field".to_string(),
+                    ))
                 }
                 _ => {}
             }
@@ -231,10 +260,21 @@ pub fn validate_properties(
     let mut result = serde_json::Map::new();
 
     // Build field lookup
-    let field_map: HashMap<&str, &FieldDefinition> = fields.iter().map(|f| (f.key.as_str(), f)).collect();
+    let field_map: HashMap<&str, &FieldDefinition> =
+        fields.iter().map(|f| (f.key.as_str(), f)).collect();
 
     // Reserved keys that cannot appear in properties
-    let reserved = ["id", "item_code", "revision", "lifecycle_state", "classification", "links", "lookups", "created_at", "updated_at"];
+    let reserved = [
+        "id",
+        "item_code",
+        "revision",
+        "lifecycle_state",
+        "classification",
+        "links",
+        "lookups",
+        "created_at",
+        "updated_at",
+    ];
 
     for (key, value) in obj {
         // Reject reserved keys
@@ -254,13 +294,19 @@ pub fn validate_properties(
 
         // Reject record_link in properties (links travel via the links object)
         if field.data_type == "record_link" {
-            errors.insert(key.clone(), "record_link values must be passed in the 'links' object".to_string());
+            errors.insert(
+                key.clone(),
+                "record_link values must be passed in the 'links' object".to_string(),
+            );
             continue;
         }
 
         // Lookup values are computed from linked records
         if field.data_type == "lookup" {
-            errors.insert(key.clone(), "Lookup fields are computed and cannot be set".to_string());
+            errors.insert(
+                key.clone(),
+                "Lookup fields are computed and cannot be set".to_string(),
+            );
             continue;
         }
 
@@ -296,12 +342,10 @@ pub fn validate_properties(
 
 fn validate_value(value: &Value, field: &FieldDefinition) -> Result<Value, String> {
     match field.data_type.as_str() {
-        "text" => {
-            value
-                .as_str()
-                .map(|s| Value::String(s.to_string()))
-                .ok_or_else(|| "Must be a string".to_string())
-        }
+        "text" => value
+            .as_str()
+            .map(|s| Value::String(s.to_string()))
+            .ok_or_else(|| "Must be a string".to_string()),
         "number" => {
             if let Some(n) = value.as_f64() {
                 if n.is_finite() {
@@ -313,15 +357,16 @@ fn validate_value(value: &Value, field: &FieldDefinition) -> Result<Value, Strin
                 Err("Must be a number".to_string())
             }
         }
-        "boolean" => {
-            value
-                .as_bool()
-                .map(Value::Bool)
-                .ok_or_else(|| "Must be a boolean".to_string())
-        }
+        "boolean" => value
+            .as_bool()
+            .map(Value::Bool)
+            .ok_or_else(|| "Must be a boolean".to_string()),
         "enum" => {
-            let s = value.as_str().ok_or_else(|| "Must be a string".to_string())?;
-            let options = field.config
+            let s = value
+                .as_str()
+                .ok_or_else(|| "Must be a string".to_string())?;
+            let options = field
+                .config
                 .get("options")
                 .and_then(|v| v.as_array())
                 .ok_or_else(|| "Invalid field configuration".to_string())?;
@@ -335,7 +380,8 @@ fn validate_value(value: &Value, field: &FieldDefinition) -> Result<Value, Strin
             }
         }
         "unit_number" => {
-            let configured_unit = field.config
+            let configured_unit = field
+                .config
                 .get("unit")
                 .and_then(|v| v.as_str())
                 .ok_or_else(|| "Invalid field configuration".to_string())?;
@@ -349,12 +395,20 @@ fn validate_value(value: &Value, field: &FieldDefinition) -> Result<Value, Strin
             }
 
             // Accept object with value and unit
-            let obj = value.as_object().ok_or_else(|| "Must be a number or {value, unit} object".to_string())?;
-            let v = obj.get("value").and_then(|v| v.as_f64()).ok_or_else(|| "Missing 'value' number".to_string())?;
+            let obj = value
+                .as_object()
+                .ok_or_else(|| "Must be a number or {value, unit} object".to_string())?;
+            let v = obj
+                .get("value")
+                .and_then(|v| v.as_f64())
+                .ok_or_else(|| "Missing 'value' number".to_string())?;
             if !v.is_finite() {
                 return Err("Number must be finite".to_string());
             }
-            let unit = obj.get("unit").and_then(|v| v.as_str()).ok_or_else(|| "Missing 'unit' string".to_string())?;
+            let unit = obj
+                .get("unit")
+                .and_then(|v| v.as_str())
+                .ok_or_else(|| "Missing 'unit' string".to_string())?;
             if unit != configured_unit {
                 return Err(format!("Unit must be '{}'", configured_unit));
             }

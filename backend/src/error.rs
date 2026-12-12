@@ -48,7 +48,11 @@ impl IntoResponse for AppError {
                 "Validation failed".to_string(),
                 Some(json!(errors)),
             ),
-            AppError::EditConflict { current, changed_by, changed_at } => (
+            AppError::EditConflict {
+                current,
+                changed_by,
+                changed_at,
+            } => (
                 StatusCode::CONFLICT,
                 "EDIT_CONFLICT",
                 format!(
@@ -61,7 +65,9 @@ impl IntoResponse for AppError {
                     "changed_at": changed_at,
                 })),
             ),
-            AppError::BadRequest(msg) => (StatusCode::BAD_REQUEST, "BAD_REQUEST", msg.clone(), None),
+            AppError::BadRequest(msg) => {
+                (StatusCode::BAD_REQUEST, "BAD_REQUEST", msg.clone(), None)
+            }
             AppError::Internal(e) => {
                 tracing::error!("Internal error: {:?}", e);
                 (
