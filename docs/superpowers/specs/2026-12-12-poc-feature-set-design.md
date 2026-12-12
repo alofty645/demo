@@ -229,7 +229,8 @@ Ordered by build priority. Each one names what the executive should see.
 - Single-step approval with one approver, no self-approval.
 - Server-side import parsing with dry run.
 - Data quality computed on request rather than stored.
-- Build order F1 → F11.
+- Build order: foundation, then three parallel workstreams, then import/quality/demo (see `docs/superpowers/plans/2026-12-12-poc-00-overview.md`).
+- Requests without an "acting as" header count as Sam Lee, so scripts keep working.
 
 ## 9. Left to the builder
 - Exact UI layout of new pages within the existing shadcn style.
