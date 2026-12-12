@@ -2,8 +2,9 @@ import type { GridApi, IRowNode } from 'ag-grid-community'
 import type { BulkUpdateRow, FieldDefinition, HydratedItem } from '@/api/types'
 import { isLocked } from '@/lib/lifecycle'
 
-/** Field types a pasted cell can set; links and lookups are skipped. */
-const PASTEABLE = new Set(['text', 'number', 'unit_number', 'boolean', 'enum'])
+/** Field types a pasted, filled or cleared cell can set; links and lookups are skipped. */
+export const FILLABLE = new Set(['text', 'number', 'unit_number', 'boolean', 'enum'])
+const PASTEABLE = FILLABLE
 
 /**
  * Parse text copied from Excel or Sheets: tab-separated, one line per row,

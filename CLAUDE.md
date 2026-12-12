@@ -29,7 +29,9 @@ A graph-native, low-code Product Lifecycle Management platform for engineers to 
 │   │   ├── 0006_import.sql
 │   │   ├── 0007_dashboards.sql
 │   │   ├── 0008_revision_history_baselines.sql
-│   │   └── 0009_approval_flows_notifications.sql
+│   │   ├── 0009_approval_flows_notifications.sql
+│   │   ├── 0010_entra_sign_in.sql
+│   │   └── 0011_saved_views.sql
 │   ├── src/
 │   │   ├── main.rs           # Thin entrypoint
 │   │   ├── lib.rs            # Router builder, app state
@@ -57,6 +59,7 @@ A graph-native, low-code Product Lifecycle Management platform for engineers to 
 │   │   │   ├── approval_flows.rs # per-table approval flow builder
 │   │   │   ├── notifications.rs  # the acting user's notifications
 │   │   │   ├── users.rs
+│   │   │   ├── views.rs      # each person's saved grid views per table
 │   │   │   └── search.rs
 │   │   └── seed.rs           # Demo data seeder
 │   └── tests/
@@ -76,7 +79,7 @@ A graph-native, low-code Product Lifecycle Management platform for engineers to 
         ├── components/
         │   ├── ui/           # shadcn/ui components
         │   ├── layout/       # Sidebar, header
-        │   ├── grid/         # AG Grid configuration
+        │   ├── grid/         # AG Grid config, Excel-style selection/fill/undo, views, status bar
         │   ├── dashboard/    # Table dashboard, chart builder, SVG charts
         │   ├── approvals/    # Diff view, flow steps
         │   └── dialogs/      # AddColumn, NewTable, etc.
@@ -207,6 +210,12 @@ docker run --rm -v "$PWD/frontend:/app" -w /app node:22-alpine sh -c "npm ci && 
 ### Bulk edit (paste from Excel)
 - `PATCH /api/item-types/{slug}/items/bulk` `{ updates: [{ id, expected_updated_at, properties }] }` → hydrated items; all or nothing: 422 details keyed `"{row}.{field}"`, 409 if any row is stale or locked
 
+### Saved grid views (per person, per table)
+- `GET /api/item-types/{slug}/views` → the acting user's views by name: `[{ id, name, state, created_at, updated_at }]`
+- `POST /api/item-types/{slug}/views` `{ name, state }`; `PATCH .../views/{id}` `{ name?, state? }`; `DELETE .../views/{id}`
+- `state` is opaque to the server (JSON object, max 64 KB): the browser stores `{ version: 1, columns: <AG Grid column state>, filter: <filter model> }`
+- 422 empty/long name or non-object state, 409 a name the person already uses on that table (case-insensitive) or more than 50 views, 404 for another person's view
+
 ### Table dashboards (each table opens on its Dashboard tab; the grid is the Table tab, `?view=table`)
 - `GET /api/item-types/{slug}/dashboard?tz=<IANA>` → `{ summary: { records, draft, in_review, released, clean_pct }, charts: [{ id, title, kind, config, position, data }] }`
 - `POST /api/item-types/{slug}/dashboard/charts` `{ title, kind, config }`; `PATCH|DELETE .../charts/{id}`; `PUT .../dashboard/order` `{ chart_ids }` (409 unless it names every chart once)
@@ -297,4 +306,7 @@ Status codes: 400 (malformed), 401 (`UNAUTHORIZED`, entra mode), 403 (`FORBIDDEN
 | 2026-12-12 | Sign-in mode via `AUTH_MODE` (`demo` default, `entra`); bad Entra settings fail startup | IT registers the app later; the demo keeps working until then and a typo can't leave the app open |
 | 2026-12-12 | Entra: one SPA app registration exposing `access_as_user`, auth code + PKCE in the browser (oidc-client-ts), no client secret | Simplest registration for IT; nothing secret to store or rotate |
 | 2026-12-12 | API checks tokens itself (jsonwebtoken + JWKS via reqwest, aws-lc-rs backend), requires the `scp` scope so ID tokens are refused, accepts v1 and v2 issuers/audiences | No auth proxy to run; works whichever token version IT leaves set |
+| 2026-12-12 | Excel-style grid (range selection, fill handle, undo/redo, Ctrl+arrows, status bar, copy) is built on AG Grid Community in `components/grid/`, not Enterprise | No licence needed for the POC; Enterprise's cell selection, fill handle, clipboard, undo and status bar would replace most of `useCellRange`/`useCellHistory` |
+| 2026-12-12 | Undo/redo replays the person's own grid edits through the normal PATCH/bulk endpoints, and refuses a step when a cell no longer holds the value it expects | Locks, column rules, edit conflicts and the audit trail apply to undo too; it never overwrites someone else's later change |
+| 2026-12-12 | Saved views are personal settings (`saved_views`), with no audit or outbox rows; the last view used per table is remembered in the browser | They change how one person sees data, not the data; nothing for Windchill sync |
 | 2026-12-12 | Entra users matched by `oid`, created on first sign-in; role from app roles (`PLM.Engineer`/`PLM.Approver`) on every request | IT stays the source of truth for roles; no user admin screen needed |

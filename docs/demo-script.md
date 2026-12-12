@@ -1,4 +1,4 @@
-# Executive demo script (18 minutes)
+# Executive demo script (20 minutes)
 
 The story: **engineering data lives in spreadsheets today. Here it lives in linked
 tables that check themselves, record who changed what, and cannot be changed
@@ -22,7 +22,7 @@ Draft, In Review and Released, with a week of activity from four people.
 
 ---
 
-## Act 1: Time saved and data quality (7 min)
+## Act 1: Time saved and data quality (9 min)
 
 **Say:** "Every team here keeps a parts list in Excel. Nobody can tell you how
 good that data is. This page can."
@@ -44,6 +44,29 @@ good that data is. This page can."
    *Optional, to show the guard rail:* paste `DWG-1300` and `DWG 1301` instead.
    Nothing is saved, the bad cell is outlined in red and the toast explains the
    format. **Say:** "Paste from Excel works, but bad data can't come in with it."
+   Press **Undo** (the arrow left of *Default view*, or Ctrl/Cmd+Z): both drawing
+   numbers go back and the duplicates return. Press **Redo** (Ctrl/Cmd+Y) to fix
+   them again. **Say:** "Undo is a normal save: the rules, the locks and the audit
+   trail all still apply."
+4b. **It works like Excel (2 min).** Click **Show all records**.
+   - Click the **Weight kg** cell of BRK-1001 and drag down to BRK-1012 (or
+     Shift+click). The strip under the grid shows the count, sum, average, min
+     and max of the selection in kg. Ctrl/Cmd+C copies the block as Excel-ready
+     text.
+   - Click the **Drawing No.** of BRK-1008 (`DWG-1049`). Drag the small square on
+     the cell's bottom-right corner down two rows: BRK-1009 and BRK-1010 become
+     `DWG-1050` and `DWG-1051`, saved in one go. **Say:** "Fill handle, like
+     Excel: copies a value, or carries on a sequence." Press Ctrl/Cmd+Z to put
+     them back.
+   - Keyboard: type into a Draft cell and press Enter to save and move down, Tab
+     moves right, Delete clears the selected cells, Ctrl/Cmd+↓ jumps to the last
+     part. Released rows stay locked whatever the keyboard does.
+   - **Columns**: untick *Drawing No.*, click the **Weight kg** header twice to
+     sort heaviest first. Then **Default view → Save current layout as a new
+     view…**, name it `Heavy parts`. Switch *Acting as* to Priya Shah: her Parts
+     table opens on the default layout. Switch back to Sam: *Heavy parts* is
+     still his. **Say:** "Everyone keeps their own views of the same data,
+     instead of their own copy of the spreadsheet."
 5. **Import the old spreadsheet.** Open **Parts** (it opens on its **Dashboard**),
    click the **Table** tab, then **Import**, and choose
    `messy-parts-list.xlsx`.
@@ -189,5 +212,10 @@ can quietly change, and a record of who did what."
   next to the name has the grid. Links from Data quality and Activity open the grid.
 - **Baseline shows no differences:** it was saved after the demo changes, or not
   at all. Save `Design review 2` now, make one change (Act 2 step 3) and compare.
-- **Paste does nothing:** click a cell first (paste starts at the focused cell)
-  and make sure the cell isn't being edited.
+- **Paste does nothing:** click a cell first (paste starts at the top-left cell
+  of the selection) and make sure the cell isn't being edited.
+- **The grid is missing columns or sorted oddly:** a saved view is open. Pick
+  **Default view** from the views button above the grid.
+- **Ctrl+Z does nothing:** click a grid cell first so the keys go to the grid,
+  or use the Undo button above it. Undo only covers your own edits on this page
+  since it was opened, and refuses a cell someone else has changed since.

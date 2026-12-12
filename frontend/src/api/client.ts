@@ -37,6 +37,8 @@ import type {
   ApprovalFlowStepInput,
   ItemApproval,
   NotificationList,
+  GridViewState,
+  SavedView,
 } from './types'
 import { getActorId } from '@/lib/actor'
 import { accessToken, authMode, signIn } from '@/lib/auth'
@@ -558,4 +560,42 @@ export async function getRelationshipGraph(
   const query = params.toString()
   const response = await apiFetch(`${API_BASE}/graph${query ? `?${query}` : ''}`)
   return handleResponse(response)
+}
+
+// Saved grid views: the acting person's named layouts of one table
+export async function listViews(slug: string): Promise<SavedView[]> {
+  const response = await apiFetch(`${API_BASE}/item-types/${slug}/views`)
+  return handleResponse(response)
+}
+
+export async function createView(
+  slug: string,
+  data: { name: string; state: GridViewState }
+): Promise<SavedView> {
+  const response = await apiFetch(`${API_BASE}/item-types/${slug}/views`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(data),
+  })
+  return handleResponse(response)
+}
+
+export async function updateView(
+  slug: string,
+  id: string,
+  data: { name?: string; state?: GridViewState }
+): Promise<SavedView> {
+  const response = await apiFetch(`${API_BASE}/item-types/${slug}/views/${id}`, {
+    method: 'PATCH',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(data),
+  })
+  return handleResponse(response)
+}
+
+export async function deleteView(slug: string, id: string): Promise<void> {
+  const response = await apiFetch(`${API_BASE}/item-types/${slug}/views/${id}`, {
+    method: 'DELETE',
+  })
+  await handleResponse(response)
 }

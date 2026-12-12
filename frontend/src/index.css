@@ -49,3 +49,44 @@ body {
   outline: 2px solid oklch(0.65 0.22 25);
   outline-offset: -2px;
 }
+
+/* Excel-style cell selection (the grid's own range selection is Enterprise-only) */
+.ag-cell.cell-range {
+  background-color: oklch(0.623 0.214 259.815 / 0.16);
+}
+.ag-cell.cell-range-top {
+  border-top: 1px solid var(--color-info);
+}
+.ag-cell.cell-range-bottom {
+  border-bottom: 1px solid var(--color-info);
+}
+.ag-cell.cell-range-left {
+  border-left: 1px solid var(--color-info);
+}
+.ag-cell.cell-range-right {
+  border-right: 1px solid var(--color-info);
+}
+.ag-cell.cell-fill-preview {
+  background-color: oklch(0.623 0.214 259.815 / 0.08);
+  outline: 1px dashed var(--color-info);
+  outline-offset: -1px;
+}
+
+/* Fill handle: drag the square on the selection's corner down to copy or continue it */
+.ag-cell.cell-fill-handle::after {
+  content: '';
+  position: absolute;
+  right: 0;
+  bottom: 0;
+  width: 7px;
+  height: 7px;
+  background: var(--color-info);
+  outline: 1px solid var(--color-background);
+  cursor: crosshair;
+  z-index: 1;
+}
+
+/* Cells are never text-selected while dragging a selection */
+.excel-grid .ag-cell {
+  user-select: none;
+}

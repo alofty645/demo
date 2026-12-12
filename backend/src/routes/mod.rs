@@ -11,3 +11,4 @@ pub mod notifications;
 pub mod quality;
 pub mod search;
 pub mod users;
+pub mod views;
