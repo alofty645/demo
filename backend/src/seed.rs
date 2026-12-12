@@ -172,8 +172,10 @@ const SUPPLIERS: [(&str, &str, &str, f64, &str); 8] = [
     ("HYDROFIT", "Hydro Fittings Ltd", "Italy", 30.0, "Probation"),
 ];
 
-/// Part families: (ID prefix, start number, material, supplier indexes, names)
-const PART_FAMILIES: [(&str, u32, &str, [usize; 2], [&str; 12]); 5] = [
+/// A part family: (ID prefix, start number, material, supplier indexes, names)
+type PartFamily = (&'static str, u32, &'static str, [usize; 2], [&'static str; 12]);
+
+const PART_FAMILIES: [PartFamily; 5] = [
     (
         "BRK",
         1001,
