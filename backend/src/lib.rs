@@ -181,7 +181,10 @@ pub fn build_router_with(
             "/api/item-types/{slug}/baselines",
             post(routes::baselines::create_baseline),
         )
-        .route("/api/baselines", get(routes::baselines::list_baselines))
+        .route(
+            "/api/baselines",
+            get(routes::baselines::list_baselines).post(routes::baselines::create_multi_baseline),
+        )
         .route("/api/baselines/{id}", get(routes::baselines::get_baseline))
         .route(
             "/api/baselines/{id}/compare",

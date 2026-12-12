@@ -576,15 +576,25 @@ export interface RevisionCompare {
   changes: FieldChange[]
 }
 
+export interface BaselineTable {
+  slug: string
+  name: string
+  icon: string
+  record_count: number
+}
+
 export interface BaselineSummary {
   id: string
   name: string
   description: string | null
-  /** table: every record in the table; selection: the records picked */
-  scope: 'table' | 'selection'
-  type_slug: string
-  type_name: string
-  type_icon: string
+  /** table: one whole table; selection: records picked from one table; tables: several whole tables */
+  scope: 'table' | 'selection' | 'tables'
+  /** The one table; null for a multi-table baseline */
+  type_slug: string | null
+  type_name: string | null
+  type_icon: string | null
+  /** Every table in the baseline, by name */
+  tables: BaselineTable[]
   record_count: number
   created_by: string
   created_by_id: string | null
@@ -593,6 +603,7 @@ export interface BaselineSummary {
 
 export interface BaselineEntry {
   item_id: string
+  type_slug: string
   item_code: string
   revision: string
   lifecycle_state: LifecycleState
@@ -602,7 +613,8 @@ export interface BaselineEntry {
 }
 
 export interface BaselineDetail extends BaselineSummary {
-  fields: FieldDefinition[]
+  /** Each table's columns today */
+  columns: { slug: string; fields: FieldDefinition[] }[]
   entries: BaselineEntry[]
 }
 
@@ -615,6 +627,8 @@ export interface BaselineRecordRef {
 }
 
 export interface BaselineCompareRow {
+  type_slug: string
+  type_name: string
   item_code: string
   label: string
   status: BaselineRowStatus
@@ -626,6 +640,8 @@ export interface BaselineCompareRow {
 export interface BaselineCompare {
   baseline: BaselineSummary
   counts: Record<BaselineRowStatus, number>
+  /** Per table, in the order rows are grouped */
+  tables: { slug: string; name: string; icon: string; counts: Record<BaselineRowStatus, number> }[]
   rows: BaselineCompareRow[]
 }
 
@@ -634,6 +650,13 @@ export interface CreateBaseline {
   description?: string
   /** Omit for the whole table at its latest revisions */
   item_ids?: string[]
+}
+
+export interface CreateMultiBaseline {
+  name: string
+  description?: string
+  /** Table slugs, each frozen whole */
+  tables: string[]
 }
 
 // Relationship map (GET /api/graph)

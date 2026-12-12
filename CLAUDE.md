@@ -33,6 +33,7 @@ A graph-native, low-code Product Lifecycle Management platform for engineers to 
 │   │   ├── 0009_approval_flows_notifications.sql
 │   │   ├── 0010_entra_sign_in.sql
 │   │   ├── 0011_saved_views.sql
+│   │   ├── 0012_multi_table_baselines.sql
 │   │   └── 0013_windchill.sql
 │   ├── src/
 │   │   ├── main.rs           # Thin entrypoint
@@ -233,9 +234,10 @@ docker run --rm -v "$PWD/frontend:/app" -w /app node:22-alpine sh -c "npm ci && 
 
 ### Baselines
 - `POST /api/item-types/{slug}/baselines` `{ name, description?, item_ids? }` → summary; no `item_ids` = whole table at latest revisions (`scope: table`), else those records (`scope: selection`); 422 for empty name/ids or ids from another table, 409 for a name the table already uses (case-insensitive)
-- `GET /api/baselines?type=<slug>` → summaries newest first: `{ id, name, description, scope, type_slug, type_name, type_icon, record_count, created_by, created_at }`
-- `GET /api/baselines/{id}` → summary + `fields` + `entries: [{ item_id, item_code, revision, lifecycle_state, label, properties, links }]`
-- `GET /api/baselines/{id}/compare` → `{ baseline, counts: { changed, added, removed, unchanged }, rows: [{ item_code, label, status, baseline, current, changes }] }`; each record against its latest revision; `added` only for `table` scope
+- `POST /api/baselines` `{ name, description?, tables: [slug] }` → several whole tables (`scope: tables`, `type_*` null); one table = an ordinary `table` baseline; 422 no/unknown tables, 409 a name another multi-table baseline uses
+- `GET /api/baselines?type=<slug>` → summaries newest first (with `type`, those that include that table): `{ id, name, description, scope, type_slug, type_name, type_icon, tables: [{ slug, name, icon, record_count }], record_count, created_by, created_at }`
+- `GET /api/baselines/{id}` → summary + `columns: [{ slug, fields }]` + `entries: [{ item_id, type_slug, item_code, revision, lifecycle_state, label, properties, links }]`
+- `GET /api/baselines/{id}/compare` → `{ baseline, counts: { changed, added, removed, unchanged }, tables: [{ slug, name, icon, counts }], rows: [{ type_slug, type_name, item_code, label, status, baseline, current, changes }] }`; rows grouped by table (by name); each record against its latest revision; `added` for `table` and `tables` scope
 - Saving writes one `BASELINE` audit row per record (comment = baseline name) and one `BASELINE_CREATED` outbox event
 
 ### Approvals, approval flows, notifications
@@ -330,6 +332,7 @@ Status codes: 400 (malformed), 401 (`UNAUTHORIZED`, entra mode), 403 (`FORBIDDEN
 | 2026-12-12 | Undo/redo replays the person's own grid edits through the normal PATCH/bulk endpoints, and refuses a step when a cell no longer holds the value it expects | Locks, column rules, edit conflicts and the audit trail apply to undo too; it never overwrites someone else's later change |
 | 2026-12-12 | Saved views are personal settings (`saved_views`), with no audit or outbox rows; the last view used per table is remembered in the browser | They change how one person sees data, not the data; nothing for Windchill sync |
 | 2026-12-12 | Entra users matched by `oid`, created on first sign-in; role from app roles (`PLM.Engineer`/`PLM.Approver`) on every request | IT stays the source of truth for roles; no user admin screen needed |
+| 2026-12-12 | Multi-table baselines list their tables in `baseline_tables` and have no owning `item_type_id`; single-table baselines keep theirs | Existing per-table name uniqueness and API stay as they were; a product baseline reports records added to any of its tables |
 | 2026-12-12 | Windchill objects are mirrored as read-only records in per-kind Windchill tables; app records refer to them with ordinary `record_link` columns | Lookups, dashboards, baselines, the map and suspect links work on Windchill data unchanged; invariant 2 holds |
 | 2026-12-12 | Windchill sync is read-only (GET via WRS OData, basic auth service account), scheduled plus on demand, one run at a time via `windchill_sync_lease` | Windchill stays the master; no write access to request from IT |
 | 2026-12-12 | A Windchill revision or state change marks inbound links suspect through `graph_engine::mark_suspect_for_external_change`; other field changes only update the copy | Reuses the existing review/clear flow; name or owner edits don't need engineering review |
