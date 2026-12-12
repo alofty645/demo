@@ -261,6 +261,121 @@ export interface PendingApproval {
   submitted_by_id: string | null
   submitted_at: string
   note: string | null
+  /** Current step of the record's approval flow (1-based) */
+  step_number: number
+  step_count: number
+  step_name: string
+  /** Who still has to approve the current step */
+  waiting_on: string[]
+  /** The acting user can approve or reject it now */
+  can_decide: boolean
+}
+
+// Approval flows
+
+export type StepRule = 'any' | 'all'
+
+export interface Person {
+  id: string
+  name: string
+}
+
+export interface ApprovalFlowStep {
+  name: string
+  rule: StepRule
+  /** Named approvers; empty = anyone with the Approver role */
+  approver_ids: string[]
+  /** The named approvers, or every Approver when none are named */
+  approvers: Person[]
+}
+
+export interface ApprovalFlow {
+  type_slug: string
+  type_name: string
+  type_icon: string
+  /** No steps configured: one step, any approver */
+  is_default: boolean
+  steps: ApprovalFlowStep[]
+  /** Records waiting now; they keep the flow they were submitted with */
+  in_review: number
+  updated_at: string | null
+  updated_by: string | null
+}
+
+export interface ApprovalFlowStepInput {
+  name: string
+  rule: StepRule
+  approver_ids: string[]
+}
+
+export type StepStatus = 'approved' | 'current' | 'rejected' | 'waiting' | 'not_reached'
+
+export interface ApprovalDecision {
+  step: number
+  user_id: string
+  user_name: string
+  decision: 'approve' | 'reject'
+  comment: string | null
+  decided_at: string
+}
+
+export interface ApprovalStepView {
+  name: string
+  rule: StepRule
+  anyone_with_role: boolean
+  approvers: Person[]
+  status: StepStatus
+  decisions: ApprovalDecision[]
+}
+
+export interface ApprovalRequestView {
+  id: string
+  status: 'pending' | 'approved' | 'rejected'
+  submitted_by: string
+  submitted_by_id: string | null
+  submitted_at: string
+  note: string | null
+  closed_at: string | null
+  current_step: number
+  steps: ApprovalStepView[]
+}
+
+export interface ItemApproval {
+  item: RevisionRef
+  type_slug: string
+  type_name: string
+  /** Newest first */
+  requests: ApprovalRequestView[]
+  can_decide: boolean
+  decide_blocker: string | null
+  diff: {
+    /** The previous revision; null for a first revision (everything is new) */
+    against: RevisionRef | null
+    changes: FieldChange[]
+    column_count: number
+  }
+}
+
+// Notifications
+
+export type NotificationKind =
+  'approval_waiting' | 'approval_progress' | 'approved' | 'rejected' | 'suspect'
+
+export interface AppNotification {
+  id: string
+  kind: NotificationKind
+  title: string
+  body: string | null
+  actor_name: string | null
+  item_id: string | null
+  type_slug: string | null
+  created_at: string
+  read_at: string | null
+}
+
+export interface NotificationList {
+  unread_count: number
+  notifications: AppNotification[]
 }
 
 // Spreadsheet import

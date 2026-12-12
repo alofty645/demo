@@ -1,5 +1,6 @@
 mod common;
 
+use axum::http::Method;
 use common::*;
 use plm_api::{build_router, seed::run_seeder};
 use serde_json::Value;
@@ -50,6 +51,23 @@ async fn test_seed_builds_the_demo_dataset_once(pool: PgPool) {
     assert_eq!(users, 4);
     let approvals = get(&app, "/api/approvals").await;
     assert!(approvals.as_array().unwrap().len() >= 3, "{}", approvals);
+    // An assembly is part-way through its two-step flow, waiting on Alex
+    let assembly = approvals
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|a| a["type_slug"] == "assemblies")
+        .expect("an assembly in review");
+    assert_eq!(assembly["step_number"], 2, "{}", assembly);
+    assert_eq!(assembly["waiting_on"], serde_json::json!(["Alex Chen"]));
+    let flow = get(&app, "/api/item-types/assemblies/approval-flow").await;
+    assert_eq!(flow["steps"].as_array().unwrap().len(), 2);
+    // Fresh notifications for the story, the older history already read
+    for (user, at_least) in [(SAM, 2), (ALEX, 2)] {
+        let (_, list) = send(&app, Method::GET, "/api/notifications", Some(user), None).await;
+        let unread = list["unread_count"].as_i64().unwrap();
+        assert!((at_least..=8).contains(&unread), "{}: {}", user, list);
+    }
     // A revised part leaves a suspect link on a Draft assembly
     let suspects: i64 = sqlx::query_scalar("SELECT count(*) FROM item_links WHERE is_suspect")
         .fetch_one(&pool)

@@ -1,4 +1,5 @@
 pub mod actor;
+pub mod approvals;
 pub mod audit;
 pub mod data_quality;
 pub mod error;
@@ -52,7 +53,13 @@ fn cors_layer() -> CorsLayer {
     CorsLayer::new()
         // A list (not `exact`) so other origins get no allow-origin header at all.
         .allow_origin(AllowOrigin::list([origin]))
-        .allow_methods([Method::GET, Method::POST, Method::PATCH, Method::DELETE])
+        .allow_methods([
+            Method::GET,
+            Method::POST,
+            Method::PATCH,
+            Method::PUT,
+            Method::DELETE,
+        ])
         .allow_headers([
             header::CONTENT_TYPE,
             HeaderName::from_static(actor::ACTING_AS_HEADER),
@@ -132,6 +139,10 @@ pub fn build_router(pool: PgPool) -> Router {
         .route("/api/items/{id}/submit", post(routes::items::submit_item))
         .route("/api/items/{id}/approve", post(routes::items::approve_item))
         .route("/api/items/{id}/reject", post(routes::items::reject_item))
+        .route(
+            "/api/items/{id}/approval",
+            get(routes::items::get_item_approval),
+        )
         // Baselines
         .route(
             "/api/item-types/{slug}/baselines",
@@ -146,6 +157,27 @@ pub fn build_router(pool: PgPool) -> Router {
         // Approvals and activity
         .route("/api/approvals", get(routes::items::list_approvals))
         .route("/api/activity", get(routes::activity::list_activity))
+        .route(
+            "/api/approval-flows",
+            get(routes::approval_flows::list_flows),
+        )
+        .route(
+            "/api/item-types/{slug}/approval-flow",
+            get(routes::approval_flows::get_flow).put(routes::approval_flows::put_flow),
+        )
+        // Notifications for the acting user
+        .route(
+            "/api/notifications",
+            get(routes::notifications::list_notifications),
+        )
+        .route(
+            "/api/notifications/read-all",
+            post(routes::notifications::mark_all_read),
+        )
+        .route(
+            "/api/notifications/{id}/read",
+            post(routes::notifications::mark_read),
+        )
         // Data quality
         .route("/api/quality", get(routes::quality::get_quality))
         .route(

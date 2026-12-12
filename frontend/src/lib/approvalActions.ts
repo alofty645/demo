@@ -17,6 +17,9 @@ function useInvalidateAfterDecision() {
       'itemTypes',
       'approvals',
       'activity',
+      'itemApproval',
+      'notifications',
+      'approvalFlows',
     ]) {
       queryClient.invalidateQueries({ queryKey: [key] })
     }
@@ -47,10 +50,14 @@ export function useSubmitForApproval(onDone?: () => void) {
 export function useApprove(onDone?: () => void) {
   const invalidate = useInvalidateAfterDecision()
   return useMutation({
-    mutationFn: (id: string) => approveItem(id),
+    mutationFn: ({ id, comment }: { id: string; comment?: string }) => approveItem(id, comment),
     onSuccess: (item: HydratedItem) => {
       invalidate()
-      toast.success(`${item.item_code} Rev ${item.revision} approved and released`)
+      toast.success(
+        item.lifecycle_state === 'Released'
+          ? `${item.item_code} Rev ${item.revision} approved and released`
+          : `${item.item_code} Rev ${item.revision} approved, on to the next step`
+      )
       onDone?.()
     },
     onError: (error: Error) => {

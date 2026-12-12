@@ -5,6 +5,8 @@ import { Layout } from '@/components/layout/Layout'
 import { TableView } from '@/routes/TableView'
 import { ActivityView } from '@/routes/ActivityView'
 import { ApprovalsView } from '@/routes/ApprovalsView'
+import { ApprovalFlowsView } from '@/routes/ApprovalFlowsView'
+import { ApprovalReviewView } from '@/routes/ApprovalReviewView'
 import { QualityView } from '@/routes/QualityView'
 import { BaselinesView } from '@/routes/BaselinesView'
 import { BaselineView } from '@/routes/BaselineView'
@@ -19,6 +21,8 @@ function App() {
           <Route path="/t/:slug" element={<TableView />} />
           <Route path="/activity" element={<ActivityView />} />
           <Route path="/approvals" element={<ApprovalsView />} />
+          <Route path="/approvals/flows" element={<ApprovalFlowsView />} />
+          <Route path="/approvals/review/:itemId" element={<ApprovalReviewView />} />
           <Route path="/quality" element={<QualityView />} />
           <Route path="/baselines" element={<BaselinesView />} />
           <Route path="/baselines/:id" element={<BaselineView />} />

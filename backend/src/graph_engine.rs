@@ -384,7 +384,7 @@ pub async fn propagate_suspects(
     old_target_id: Uuid,
     new_target_id: Uuid,
     now: DateTime<Utc>,
-) -> AppResult<usize> {
+) -> AppResult<Vec<Uuid>> {
     let moved: Vec<(Uuid, Uuid, String)> = sqlx::query_as(
         r#"UPDATE item_links SET target_item_id = $1, is_suspect = true
            WHERE target_item_id = $2 AND pinned_target_revision IS NULL
@@ -417,7 +417,7 @@ pub async fn propagate_suspects(
         .await?;
     }
 
-    Ok(moved.len())
+    Ok(moved.iter().map(|(_, source_id, _)| *source_id).collect())
 }
 
 /// Clear the suspect flag on a link, with a CLEAR_SUSPECT audit row on its

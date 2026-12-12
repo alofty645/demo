@@ -18,6 +18,7 @@ import {
 import { NewTableDialog } from '@/components/dialogs/NewTableDialog'
 import { ImportDialog } from '@/components/dialogs/ImportDialog'
 import { ActingAsPicker } from '@/components/layout/ActingAsPicker'
+import { NotificationBell } from '@/components/layout/NotificationBell'
 import { cn } from '@/lib/utils'
 import { tableIcon } from '@/lib/tableIcons'
 
@@ -44,6 +45,8 @@ export function Layout({ children }: LayoutProps) {
     queryFn: listApprovals,
     refetchInterval: 30_000,
   })
+  // What the acting user can decide now
+  const waitingOnMe = pending.filter((p) => p.can_decide).length
 
   // Global keyboard shortcut for search
   useEffect(() => {
@@ -101,9 +104,9 @@ export function Layout({ children }: LayoutProps) {
           <NavLink
             icon={<Inbox className="h-4 w-4" />}
             label="Approvals"
-            isActive={pathname === '/approvals'}
+            isActive={pathname.startsWith('/approvals')}
             onClick={() => navigate('/approvals')}
-            badge={pending.length > 0 ? pending.length : undefined}
+            badge={waitingOnMe > 0 ? waitingOnMe : undefined}
           />
           <NavLink
             icon={<History className="h-4 w-4" />}
@@ -171,7 +174,10 @@ export function Layout({ children }: LayoutProps) {
               <span className="text-xs">⌘</span>K
             </kbd>
           </Button>
-          <ActingAsPicker />
+          <div className="ml-auto flex items-center gap-3">
+            <NotificationBell />
+            <ActingAsPicker />
+          </div>
         </header>
 
         {/* Page content */}

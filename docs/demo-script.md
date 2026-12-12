@@ -104,7 +104,7 @@ good that data is. This page can."
    change the Weight too: the save is refused with *Sam Lee changed this just now.
    Reload to see their changes.* Nothing is silently overwritten.
 4. **Automated checks.** Show the repository's README: the green **CI** badge.
-   **Say:** "Every change to this software runs 100 automated tests,
+   **Say:** "Every change to this software runs over 120 automated tests,
    including the import you just saw, before it can ship."
 5. **Backups.** Show `docs/restore-drill.md` (from the hardening work): nightly
    backups and a restore that has been practised, not just configured.
@@ -116,7 +116,7 @@ for one part or for the whole list."
 
 1. **Revision history.** Open **Parts**, tab **Table**, eye on **BRK-1003**, tab **Revisions**.
    Rev A was started by Sam Lee and released by its approver; Rev B was started
-   by Jordan Taylor and is still a Draft. The compare underneath shows exactly
+   by Jordan Taylor and is waiting for approval. The compare underneath shows exactly
    what Rev B changes: **Material** Steel S355 → Stainless 316, **Weight kg**
    7.9 → 8.3. Click **Open** on Rev A to show it is still there, read-only.
    **Say:** "Every revision is kept, with who started it and who signed it off,
@@ -131,7 +131,7 @@ for one part or for the whole list."
 3. Click **Records in the baseline**: the frozen list, every part at the revision
    and values it had, even the Drafts that have been edited since.
 
-## Act 4: Security and control (4 min)
+## Act 4: Security and control (6 min)
 
 **Say:** "Every change is attributed, and nobody signs off their own work."
 
@@ -140,17 +140,34 @@ for one part or for the whole list."
    with *"Weight doesn't match the drawing"*. Click **Export CSV**.
    **Say:** "One audit trail across every table, filterable, exportable for an
    auditor."
-2. **Approvals** (sidebar, badge shows 4). Switch **Acting as** to
-   **Priya Shah, Engineering Manager**. Open one waiting part, click **Approve**.
-   It becomes Released and locks.
-3. **No self-approval.** Still as Priya, open **Parts**, **Table** tab, eye on a Draft
-   part (e.g. **BRK-1008**), click **Submit for approval**, then **Submit**. There is
-   no Approve button: *You submitted this, so another approver must decide.*
-   (The server refuses it too, so a script can't get round the screen.)
-4. Switch back to **Sam Lee** and open **Approvals**: the list is there but
-   without Approve or Reject, and the page says *You're acting as Sam Lee
-   (Engineer). Switch to an approver to decide.*
-5. Close on `SECURITY.md` (from the hardening work): secrets out of the code,
+2. **Approval flows.** Switch **Acting as** to **Priya Shah, Engineering Manager**.
+   **Approvals** (sidebar) → **Approval flows**. Parts use the default (one step,
+   any approver); **Assemblies** go *Engineering review (Priya)* → *Quality
+   sign-off (Alex)*; **Tests** need Alex. Click **Edit flow** on Assemblies to show
+   the builder: steps in order, who approves each, *any one* or *all of them*.
+   Cancel. **Say:** "Each team sets its own sign-off route, without a developer."
+3. **The notification bell.** Switch to **Alex Chen, Quality Lead**. The bell
+   (top right) shows 2: *BRK-1003 Rev B is waiting for your approval* and
+   *ASM-109 is waiting for your approval, step 2 of 2*. The sidebar badge counts
+   what is waiting on Alex.
+4. **Review like a code diff.** Click the BRK-1003 notification. The review page
+   shows exactly what Rev B changes against the released Rev A, red for the old
+   value and green for the new: **Material** Steel S355 → Stainless 316,
+   **Weight kg** 7.9 → 8.3. On the right, the flow: submitted by Jordan with his
+   note, waiting on Alex or Priya. Type *Checked against REQ-011* and click
+   **Approve and release**.
+   **Say:** "The approver sees the change itself, not a spreadsheet to compare by
+   eye."
+5. **Two-step approval.** **Approvals** → **Review** on **ASM-109**: Priya has
+   already approved *Engineering review* with her comment; Alex is on *Quality
+   sign-off*. Click **Approve and release**. Switch to **Sam Lee**: his bell has
+   *ASM-109 was approved and released*, plus *ASM-103 has a suspect link* from
+   the BRK-1003 revision and the earlier rejection of VLV-4006.
+6. **No self-approval.** As Sam, on **Approvals** the *Waiting on me* tab is
+   empty and every review says who decides. Open any record you submitted: *You
+   submitted this, so another approver must decide.* The server refuses it too,
+   so a script can't get round the screen.
+7. Close on `SECURITY.md` (from the hardening work): secrets out of the code,
    non-root containers, request limits. **Say:** "Sign-in is the next step; the
    identity on every action is already in place for it."
 

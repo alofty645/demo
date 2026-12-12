@@ -26,7 +26,8 @@ A graph-native, low-code Product Lifecycle Management platform for engineers to 
 │   │   ├── 0005_activity_approvals.sql
 │   │   ├── 0006_import.sql
 │   │   ├── 0007_dashboards.sql
-│   │   └── 0008_revision_history_baselines.sql
+│   │   ├── 0008_revision_history_baselines.sql
+│   │   └── 0009_approval_flows_notifications.sql
 │   ├── src/
 │   │   ├── main.rs           # Thin entrypoint
 │   │   ├── lib.rs            # Router builder, app state
@@ -36,6 +37,7 @@ A graph-native, low-code Product Lifecycle Management platform for engineers to 
 │   │   ├── data_quality.rs   # Unique checks and rule-violation scan
 │   │   ├── graph_engine.rs   # Links, lookups, suspect propagation
 │   │   ├── snapshot.rs       # Record snapshots and field/link diff (revisions, baselines)
+│   │   ├── approvals.rs      # Approval flow steps, deciders, notifications
 │   │   ├── import/           # parse (xlsx/csv) and run (dry run/commit)
 │   │   ├── audit.rs          # audit_logs / outbox_events row helpers
 │   │   ├── actor.rs          # X-Acting-As demo identity extractor
@@ -43,12 +45,14 @@ A graph-native, low-code Product Lifecycle Management platform for engineers to 
 │   │   │   ├── mod.rs
 │   │   │   ├── health.rs
 │   │   │   ├── item_types.rs
-│   │   │   ├── items/        # crud, lifecycle, hydrate, links, audit, revisions
+│   │   │   ├── items/        # crud, lifecycle, hydrate, links, audit, revisions, approval
 │   │   │   ├── baselines.rs  # save, view, compare with today
 │   │   │   ├── imports.rs    # preview and import
 │   │   │   ├── quality.rs    # data quality dashboard
 │   │   │   ├── dashboards.rs # per-table dashboard charts and their data
 │   │   │   ├── graph.rs      # relationship map (records + links across tables)
+│   │   │   ├── approval_flows.rs # per-table approval flow builder
+│   │   │   ├── notifications.rs  # the acting user's notifications
 │   │   │   ├── users.rs
 │   │   │   └── search.rs
 │   │   └── seed.rs           # Demo data seeder
@@ -71,6 +75,7 @@ A graph-native, low-code Product Lifecycle Management platform for engineers to 
         │   ├── layout/       # Sidebar, header
         │   ├── grid/         # AG Grid configuration
         │   ├── dashboard/    # Table dashboard, chart builder, SVG charts
+        │   ├── approvals/    # Diff view, flow steps
         │   └── dialogs/      # AddColumn, NewTable, etc.
         └── routes/           # Page components
 ```
@@ -211,6 +216,15 @@ docker run --rm -v "$PWD/frontend:/app" -w /app node:22-alpine sh -c "npm ci && 
 - `GET /api/baselines/{id}/compare` → `{ baseline, counts: { changed, added, removed, unchanged }, rows: [{ item_code, label, status, baseline, current, changes }] }`; each record against its latest revision; `added` only for `table` scope
 - Saving writes one `BASELINE` audit row per record (comment = baseline name) and one `BASELINE_CREATED` outbox event
 
+### Approvals, approval flows, notifications
+- `POST /api/items/{id}/submit` `{ note? }` → opens an approval request with a copy of the table's flow; 409 with suspect links or when a step has nobody but the submitter
+- `POST /api/items/{id}/approve` `{ comment? }` → approves the current step; the last step releases (APPROVE), earlier ones write `APPROVE_STEP`; 403 when the actor isn't a decider of the step, already approved it, or submitted it
+- `POST /api/items/{id}/reject` `{ comment }` → any decider of the current step; ends the request, record back to Draft
+- `GET /api/approvals` → pending, oldest first, with `step_number, step_count, step_name, waiting_on, can_decide` (for the acting user)
+- `GET /api/items/{id}/approval` → `{ item, type_slug, type_name, requests (newest first, steps with status/approvers/decisions), can_decide, decide_blocker, diff: { against, changes, column_count } }`; `against` = previous revision, null for a first revision
+- `GET /api/approval-flows`, `GET|PUT /api/item-types/{slug}/approval-flow` `{ steps: [{ name, rule: any|all, approver_ids }] }`; PUT approvers only, max 6 steps, `all` needs 2+ named approvers, empty `approver_ids` = anyone with the Approver role, `[]` steps = default flow (one step, any approver)
+- `GET /api/notifications?limit=30` → `{ unread_count, notifications: [{ id, kind, title, body, actor_name, item_id, type_slug, created_at, read_at }] }`; kinds `approval_waiting`, `approval_progress`, `approved`, `rejected`, `suspect`; `POST /api/notifications/{id}/read`, `POST /api/notifications/read-all`
+
 ### Links
 - `POST /api/links/{id}/clear-suspect` → clear suspect flag on link
 - `GET /api/graph?focus=<id>&depth=1..6` → relationship map `{ focus, depth, tables, nodes: [{ id, item_code, revision, label, lifecycle_state, type_slug, distance, suspect_links }], edges: [{ id, source, target, field_key, field_name, is_suspect, pinned_target_revision }], suspect_count, truncated }`; nodes are latest revisions, a link to an older revision lands on its record's latest; no `focus` = every record (max 600), with `focus` = records within `depth` links either way (default 2); 400 bad depth, 404 unknown focus
@@ -270,3 +284,7 @@ Status codes: 400 (malformed), 404 (not found), 408 (`TIMEOUT`, over 30 s), 409 
 | 2026-12-12 | Baselines copy each record's values and links into `baseline_items`; revision compare reads the revision rows live | Drafts are edited in place, so a baseline must keep its own copy; released revisions never change |
 | 2026-12-12 | Relationship map is a hand-written force layout in SVG (`lib/graphLayout.ts`), not a graph library; suspect links are amber, so table colours skip the amber palette slot | No new dependency for npm audit; amber already means suspect everywhere else in the app |
 | 2026-12-12 | A baseline compares each record with its latest revision now; a new revision with identical values still counts as changed | "What moved since the review" includes re-revised parts even when nothing in them differs |
+| 2026-12-12 | Approval flows are ordered `approval_steps` per table; submit copies them into `approval_requests.steps` | Editing a flow never changes an approval already in progress |
+| 2026-12-12 | A step's deciders are its named users (any role) or every Approver; the submitter is always left out, and submit is refused if a step would have nobody | Keeps "nobody approves their own work" while letting teams name an engineer for one step |
+| 2026-12-12 | Notifications are rows written in the same transaction as the action; acting on an approval marks its waiting notifications read | No queue or email in the POC; the bell can't show work that's already done |
+| 2026-12-12 | Suspect-link notifications go to whoever created the revision holding the link | There is no owner field yet; the creator is the closest stand-in |

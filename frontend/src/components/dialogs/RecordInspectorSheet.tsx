@@ -15,6 +15,7 @@ import {
   Clock,
   MessageSquareWarning,
   Network,
+  GitCompare,
 } from 'lucide-react'
 import {
   getItem,
@@ -24,6 +25,7 @@ import {
   clearSuspect,
   reviseItem,
   listItemTypes,
+  getItemApproval,
 } from '@/api/client'
 import type {
   FieldDefinition,
@@ -76,8 +78,9 @@ import {
   formatValue,
   shownFieldKey,
 } from '@/lib/activity'
-import { useCurrentUser } from '@/lib/actor'
 import { TextConfirmDialog } from '@/components/dialogs/ApprovalDialogs'
+import { StepDots } from '@/components/approvals/FlowSteps'
+import { approversText } from '@/lib/approvals'
 import { useApprove, useReject, useSubmitForApproval } from '@/lib/approvalActions'
 
 interface RecordInspectorSheetProps {
@@ -94,7 +97,6 @@ export function RecordInspectorSheet({ itemId, onClose }: RecordInspectorSheetPr
   const [pendingPicked, setPendingPicked] = useState<Record<string, PickedRecord[]>>({})
   const [confirmAction, setConfirmAction] = useState<'revise' | null>(null)
   const [decisionDialog, setDecisionDialog] = useState<'submit' | 'reject' | null>(null)
-  const currentUser = useCurrentUser()
 
   const { data: item, isLoading } = useQuery({
     queryKey: ['item', itemId],
@@ -249,10 +251,16 @@ export function RecordInspectorSheet({ itemId, onClose }: RecordInspectorSheetPr
       : undefined
   const rejection =
     lifecycle === 'Draft' && lastApprovalEvent?.action === 'REJECT' ? lastApprovalEvent : undefined
-  const isApprover = currentUser?.role === 'Approver'
-  const isOwnSubmission =
-    !!submission && !!currentUser && submission.changed_by_id === currentUser.id
-  const canDecide = isLatest && lifecycle === 'InReview' && isApprover && !isOwnSubmission
+  const inReview = isLatest && lifecycle === 'InReview'
+  const { data: approval } = useQuery({
+    queryKey: ['itemApproval', itemId],
+    queryFn: () => getItemApproval(itemId!),
+    enabled: !!itemId && inReview,
+  })
+  const openRequest =
+    inReview && approval?.requests[0]?.status === 'pending' ? approval.requests[0] : undefined
+  const openStep = openRequest?.steps[openRequest.current_step]
+  const canDecide = inReview && !!approval?.can_decide
 
   if (!itemId) return null
 
@@ -388,6 +396,22 @@ export function RecordInspectorSheet({ itemId, onClose }: RecordInspectorSheetPr
                           Submitted by {submission.changed_by} {relativeTime(submission.changed_at)}
                         </p>
                         {submission.comment && <p className="italic">“{submission.comment}”</p>}
+                        {openRequest && openStep && (
+                          <p className="flex items-center gap-2">
+                            {openRequest.steps.length > 1 && (
+                              <StepDots
+                                number={openRequest.current_step + 1}
+                                count={openRequest.steps.length}
+                              />
+                            )}
+                            <span>
+                              {openRequest.steps.length > 1
+                                ? `Step ${openRequest.current_step + 1} of ${openRequest.steps.length}: `
+                                : ''}
+                              {openStep.name} ({approversText(openStep)})
+                            </span>
+                          </p>
+                        )}
                       </div>
                     )}
                     {rejection && (
@@ -446,11 +470,22 @@ export function RecordInspectorSheet({ itemId, onClose }: RecordInspectorSheetPr
                           )}
                         </>
                       )}
+                      {inReview && (
+                        <Button
+                          className="w-full"
+                          variant={canDecide ? 'default' : 'outline'}
+                          onClick={() => navigate(`/approvals/review/${item.id}`)}
+                        >
+                          <GitCompare className="h-4 w-4 mr-1" />
+                          Review changes{canDecide ? ' and decide' : ''}
+                        </Button>
+                      )}
                       {canDecide && (
                         <div className="flex gap-2">
                           <Button
                             className="flex-1"
-                            onClick={() => approveMutation.mutate(item.id)}
+                            variant="outline"
+                            onClick={() => approveMutation.mutate({ id: item.id })}
                             disabled={lifecycleBusy}
                           >
                             <Check className="h-4 w-4 mr-1" />
@@ -467,11 +502,11 @@ export function RecordInspectorSheet({ itemId, onClose }: RecordInspectorSheetPr
                           </Button>
                         </div>
                       )}
-                      {isLatest && lifecycle === 'InReview' && !canDecide && currentUser && (
+                      {inReview && !canDecide && approval?.decide_blocker && (
                         <p className="text-xs text-muted-foreground">
-                          {isOwnSubmission
+                          {approval.decide_blocker === "You can't approve your own submission."
                             ? 'You submitted this, so another approver must decide.'
-                            : 'Only approvers can approve or reject. Switch "Acting as" to an approver to decide.'}
+                            : approval.decide_blocker}
                         </p>
                       )}
                       {canRevise && (

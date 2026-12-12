@@ -33,6 +33,10 @@ import type {
   BaselineCompare,
   CreateBaseline,
   RelationshipGraph,
+  ApprovalFlow,
+  ApprovalFlowStepInput,
+  ItemApproval,
+  NotificationList,
 } from './types'
 import { getActorId } from '@/lib/actor'
 
@@ -261,10 +265,58 @@ export async function submitItem(id: string, note?: string): Promise<HydratedIte
   return handleResponse(response)
 }
 
-/** Approve (and release) an In Review item. 403 for engineers or the submitter. */
-export async function approveItem(id: string): Promise<HydratedItem> {
-  const response = await apiFetch(`${API_BASE}/items/${id}/approve`, { method: 'POST' })
+/**
+ * Approve the current step of an In Review item; the last step releases it.
+ * 403 when the acting user isn't a decider of the step, or submitted it.
+ */
+export async function approveItem(id: string, comment?: string): Promise<HydratedItem> {
+  const response = await apiFetch(`${API_BASE}/items/${id}/approve`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ comment: comment || null }),
+  })
   return handleResponse(response)
+}
+
+/** A revision's approval requests step by step, and what changed since the previous one. */
+export async function getItemApproval(id: string): Promise<ItemApproval> {
+  const response = await apiFetch(`${API_BASE}/items/${id}/approval`)
+  return handleResponse(response)
+}
+
+export async function listApprovalFlows(): Promise<ApprovalFlow[]> {
+  const response = await apiFetch(`${API_BASE}/approval-flows`)
+  return handleResponse(response)
+}
+
+/** Replace a table's flow (approvers only). No steps = the default flow. */
+export async function saveApprovalFlow(
+  slug: string,
+  steps: ApprovalFlowStepInput[]
+): Promise<ApprovalFlow> {
+  const response = await apiFetch(`${API_BASE}/item-types/${slug}/approval-flow`, {
+    method: 'PUT',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ steps }),
+  })
+  return handleResponse(response)
+}
+
+// Notifications
+
+export async function listNotifications(): Promise<NotificationList> {
+  const response = await apiFetch(`${API_BASE}/notifications`)
+  return handleResponse(response)
+}
+
+export async function markNotificationRead(id: string): Promise<void> {
+  const response = await apiFetch(`${API_BASE}/notifications/${id}/read`, { method: 'POST' })
+  if (!response.ok) throw await toApiError(response)
+}
+
+export async function markAllNotificationsRead(): Promise<void> {
+  const response = await apiFetch(`${API_BASE}/notifications/read-all`, { method: 'POST' })
+  if (!response.ok) throw await toApiError(response)
 }
 
 /** Reject an In Review item back to Draft; the comment is required. */
