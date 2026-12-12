@@ -117,6 +117,11 @@ pub fn build_router_with(
             "/api/item-types/{slug}/fields/{field_id}",
             patch(routes::item_types::update_field).delete(routes::item_types::delete_field),
         )
+        // Conditional formatting rules of a table
+        .route(
+            "/api/item-types/{slug}/format-rules",
+            get(routes::format_rules::get_format_rules).put(routes::format_rules::put_format_rules),
+        )
         // Each person's saved grid views of a table
         .route(
             "/api/item-types/{slug}/views",

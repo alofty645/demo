@@ -2,6 +2,7 @@ pub mod activity;
 pub mod approval_flows;
 pub mod baselines;
 pub mod dashboards;
+pub mod format_rules;
 pub mod graph;
 pub mod health;
 pub mod imports;
