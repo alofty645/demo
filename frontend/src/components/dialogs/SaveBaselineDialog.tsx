@@ -2,7 +2,7 @@ import { useEffect, useState } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { useNavigate } from 'react-router-dom'
 import { toast } from 'sonner'
-import { ApiRequestError, createBaseline, listItemTypes } from '@/api/client'
+import { ApiRequestError, createBaseline, createMultiBaseline, listItemTypes } from '@/api/client'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
@@ -15,26 +15,24 @@ import {
   DialogHeader,
   DialogTitle,
 } from '@/components/ui/dialog'
-import {
-  Select,
-  SelectContent,
-  SelectItem,
-  SelectTrigger,
-  SelectValue,
-} from '@/components/ui/select'
+import { Check } from 'lucide-react'
+import { tableIcon } from '@/lib/tableIcons'
 import { firstDetail } from '@/lib/links'
 import { cn } from '@/lib/utils'
 
 interface SaveBaselineDialogProps {
   open: boolean
   onOpenChange: (open: boolean) => void
-  /** Table to baseline; when absent the dialog asks for one. */
+  /** Table to baseline; when absent the dialog asks which tables (one or several). */
   typeSlug?: string
   /** Records the grid is showing when it is filtered; null when it shows them all. */
   filteredIds?: string[] | null
 }
 
-/** Name and save a baseline: the table (or the filtered records) at their revisions now. */
+/**
+ * Name and save a baseline: one table (or its filtered records), or from the
+ * Baselines page any set of whole tables, such as a whole product.
+ */
 export function SaveBaselineDialog({
   open,
   onOpenChange,
@@ -44,7 +42,8 @@ export function SaveBaselineDialog({
   const navigate = useNavigate()
   const queryClient = useQueryClient()
   const { data: itemTypes = [] } = useQuery({ queryKey: ['itemTypes'], queryFn: listItemTypes })
-  const [slug, setSlug] = useState(typeSlug ?? '')
+  // Tables picked on the Baselines page; the table's own button fixes typeSlug
+  const [picked, setPicked] = useState<string[]>([])
   const [name, setName] = useState('')
   const [description, setDescription] = useState('')
   const [onlyFiltered, setOnlyFiltered] = useState(false)
@@ -52,7 +51,7 @@ export function SaveBaselineDialog({
 
   useEffect(() => {
     if (open) {
-      setSlug(typeSlug ?? '')
+      setPicked([])
       setName('')
       setDescription('')
       setOnlyFiltered(!!filteredIds)
@@ -60,17 +59,30 @@ export function SaveBaselineDialog({
     }
   }, [open, typeSlug, filteredIds])
 
-  const table = itemTypes.find((t) => t.slug === slug)
+  const table = typeSlug ? itemTypes.find((t) => t.slug === typeSlug) : undefined
   const useFilter = onlyFiltered && !!filteredIds
-  const count = useFilter ? filteredIds!.length : (table?.item_count ?? 0)
+  const count = typeSlug
+    ? useFilter
+      ? filteredIds!.length
+      : (table?.item_count ?? 0)
+    : itemTypes.filter((t) => picked.includes(t.slug)).reduce((n, t) => n + t.item_count, 0)
+  const toggle = (slug: string) =>
+    setPicked((p) => (p.includes(slug) ? p.filter((s) => s !== slug) : [...p, slug]))
+  const allPicked = itemTypes.length > 0 && picked.length === itemTypes.length
 
   const mutation = useMutation({
     mutationFn: () =>
-      createBaseline(slug, {
-        name: name.trim(),
-        description: description.trim() || undefined,
-        item_ids: useFilter ? filteredIds! : undefined,
-      }),
+      typeSlug
+        ? createBaseline(typeSlug, {
+            name: name.trim(),
+            description: description.trim() || undefined,
+            item_ids: useFilter ? filteredIds! : undefined,
+          })
+        : createMultiBaseline({
+            name: name.trim(),
+            description: description.trim() || undefined,
+            tables: picked,
+          }),
     onSuccess: (baseline) => {
       for (const key of ['baselines', 'activity', 'itemAudit']) {
         queryClient.invalidateQueries({ queryKey: [key] })
@@ -86,7 +98,8 @@ export function SaveBaselineDialog({
     },
   })
 
-  const canSave = !!slug && !!name.trim() && count > 0 && !mutation.isPending
+  const canSave =
+    (!!typeSlug || picked.length > 0) && !!name.trim() && count > 0 && !mutation.isPending
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
@@ -99,23 +112,6 @@ export function SaveBaselineDialog({
           </DialogDescription>
         </DialogHeader>
         <div className="grid gap-4 py-2">
-          {!typeSlug && (
-            <div className="grid gap-2">
-              <Label htmlFor="baseline-table">Table</Label>
-              <Select value={slug} onValueChange={setSlug}>
-                <SelectTrigger id="baseline-table">
-                  <SelectValue placeholder="Choose a table" />
-                </SelectTrigger>
-                <SelectContent>
-                  {itemTypes.map((t) => (
-                    <SelectItem key={t.slug} value={t.slug}>
-                      {t.name} ({t.item_count} records)
-                    </SelectItem>
-                  ))}
-                </SelectContent>
-              </Select>
-            </div>
-          )}
           <div className="grid gap-2">
             <Label htmlFor="baseline-name">Name</Label>
             <Input
@@ -139,6 +135,60 @@ export function SaveBaselineDialog({
               onChange={(e) => setDescription(e.target.value)}
             />
           </div>
+          {!typeSlug && (
+            <div className="grid gap-2">
+              <div className="flex items-center justify-between">
+                <Label>Tables</Label>
+                <button
+                  type="button"
+                  className="text-xs text-primary hover:underline"
+                  onClick={() => setPicked(allPicked ? [] : itemTypes.map((t) => t.slug))}
+                >
+                  {allPicked ? 'Clear' : 'All tables (whole product)'}
+                </button>
+              </div>
+              <div className="grid gap-1" role="group" aria-label="Tables">
+                {itemTypes.map((t) => {
+                  const on = picked.includes(t.slug)
+                  const Icon = tableIcon(t.icon)
+                  return (
+                    <button
+                      key={t.slug}
+                      type="button"
+                      role="checkbox"
+                      aria-checked={on}
+                      onClick={() => toggle(t.slug)}
+                      className={cn(
+                        'flex items-center gap-2 rounded-md border px-3 py-1.5 text-left text-sm',
+                        on ? 'border-primary bg-primary/5' : 'hover:bg-muted/50'
+                      )}
+                    >
+                      <span
+                        className={cn(
+                          'h-4 w-4 rounded-sm border flex items-center justify-center',
+                          on ? 'border-primary bg-primary text-primary-foreground' : ''
+                        )}
+                      >
+                        {on && <Check className="h-3 w-3" />}
+                      </span>
+                      <Icon className="h-4 w-4 text-muted-foreground" />
+                      {t.name}
+                      <span className="ml-auto text-xs text-muted-foreground">
+                        {t.item_count} records
+                      </span>
+                    </button>
+                  )
+                })}
+              </div>
+              {picked.length > 0 && (
+                <p className="text-sm text-muted-foreground">
+                  Every record in{' '}
+                  {picked.length === 1 ? 'that table' : `these ${picked.length} tables`}, at their
+                  latest revisions.
+                </p>
+              )}
+            </div>
+          )}
           {filteredIds && table && (
             <div className="grid gap-1.5 text-sm" role="radiogroup" aria-label="Records">
               <ScopeOption

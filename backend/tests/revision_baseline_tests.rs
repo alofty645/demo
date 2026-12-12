@@ -247,7 +247,9 @@ async fn test_table_baseline_freezes_values_and_compares_with_today(pool: PgPool
     assert_eq!(bolt_then["revision"], "A");
     assert_eq!(bolt_then["lifecycle_state"], "Draft");
     assert_eq!(bolt_then["links"]["suppliers"][0]["label"], "Acme");
-    assert!(detail["fields"].as_array().unwrap().len() >= 3);
+    assert_eq!(detail["columns"][0]["slug"], "parts");
+    assert!(detail["columns"][0]["fields"].as_array().unwrap().len() >= 3);
+    assert_eq!(bolt_then["type_slug"], "parts");
 
     let cmp = get(&f.app, &format!("/api/baselines/{bid}/compare")).await;
     assert_eq!(
@@ -383,4 +385,136 @@ async fn test_baseline_writes_audit_and_outbox_in_one_transaction(pool: PgPool) 
     .await
     .unwrap();
     assert_eq!(events, 1);
+}
+
+async fn create_multi(app: &axum::Router, body: Value) -> (StatusCode, Value) {
+    send(app, Method::POST, "/api/baselines", Some(PRIYA), Some(body)).await
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn test_multi_table_baseline_spans_tables_and_compares_each(pool: PgPool) {
+    let f = fixture(pool.clone()).await;
+    let (s, baseline) = create_multi(
+        &f.app,
+        json!({ "name": "HX-200 review", "description": "Whole product", "tables": ["parts", "suppliers"] }),
+    )
+    .await;
+    assert_eq!(s, StatusCode::OK, "{}", baseline);
+    assert_eq!(baseline["scope"], "tables");
+    assert!(baseline["type_slug"].is_null());
+    assert_eq!(baseline["record_count"], 4);
+    let tables: Vec<(&str, i64)> = baseline["tables"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|t| {
+            (
+                t["slug"].as_str().unwrap(),
+                t["record_count"].as_i64().unwrap(),
+            )
+        })
+        .collect();
+    assert_eq!(tables, vec![("parts", 2), ("suppliers", 2)]);
+    let bid = id(&baseline).to_string();
+
+    // A supplier renamed, a part added
+    let acme = get_item(&f.app, id(&f.acme)).await;
+    let (s, _) = patch_item(
+        &f.app,
+        &acme,
+        json!({ "properties": { "name": "Acme Ltd" } }),
+    )
+    .await;
+    assert_eq!(s, StatusCode::OK);
+    create_item(
+        &f.app,
+        "parts",
+        Some(SAM),
+        json!({ "properties": { "name": "Washer" } }),
+    )
+    .await;
+
+    let cmp = get(&f.app, &format!("/api/baselines/{bid}/compare")).await;
+    assert_eq!(
+        cmp["counts"],
+        json!({ "changed": 1, "added": 1, "removed": 0, "unchanged": 3 })
+    );
+    let per_table: Vec<(&str, &Value)> = cmp["tables"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|t| (t["slug"].as_str().unwrap(), &t["counts"]))
+        .collect();
+    assert_eq!(per_table[0].0, "parts");
+    assert_eq!(per_table[0].1["added"], 1);
+    assert_eq!(per_table[1].0, "suppliers");
+    assert_eq!(per_table[1].1["changed"], 1);
+    let rows = cmp["rows"].as_array().unwrap();
+    // Grouped by table: every parts row before every suppliers row
+    let first_supplier = rows
+        .iter()
+        .position(|r| r["type_slug"] == "suppliers")
+        .unwrap();
+    assert!(rows[..first_supplier]
+        .iter()
+        .all(|r| r["type_slug"] == "parts"));
+    let acme_row = rows.iter().find(|r| r["label"] == "Acme Ltd").unwrap();
+    assert_eq!(acme_row["status"], "changed");
+    assert_eq!(acme_row["type_name"], "Suppliers");
+
+    // Snapshot keeps each table's columns and the old supplier name
+    let detail = get(&f.app, &format!("/api/baselines/{bid}")).await;
+    assert_eq!(detail["columns"].as_array().unwrap().len(), 2);
+    assert!(detail["entries"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|e| e["type_slug"] == "suppliers" && e["properties"]["name"] == "Acme"));
+
+    // Listed under either table
+    for slug in ["parts", "suppliers"] {
+        let list = get(&f.app, &format!("/api/baselines?type={slug}")).await;
+        assert!(list
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|b| b["id"] == baseline["id"]));
+    }
+
+    let events: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM audit_logs WHERE action = 'BASELINE' AND comment = 'HX-200 review'",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(events, 4);
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn test_multi_table_baseline_validation(pool: PgPool) {
+    let f = fixture(pool).await;
+    let (s, _) = create_multi(&f.app, json!({ "name": "X", "tables": [] })).await;
+    assert_eq!(s, StatusCode::UNPROCESSABLE_ENTITY);
+    let (s, body) = create_multi(&f.app, json!({ "name": "X", "tables": ["nope"] })).await;
+    assert_eq!(s, StatusCode::UNPROCESSABLE_ENTITY, "{}", body);
+    assert!(body["error"]["details"]["tables"].is_string());
+
+    let (s, _) = create_multi(
+        &f.app,
+        json!({ "name": "Product", "tables": ["parts", "suppliers"] }),
+    )
+    .await;
+    assert_eq!(s, StatusCode::OK);
+    let (s, _) = create_multi(
+        &f.app,
+        json!({ "name": "PRODUCT ", "tables": ["parts", "suppliers"] }),
+    )
+    .await;
+    assert_eq!(s, StatusCode::CONFLICT);
+
+    // One table picked is an ordinary table baseline
+    let (s, one) = create_multi(&f.app, json!({ "name": "Just parts", "tables": ["parts"] })).await;
+    assert_eq!(s, StatusCode::OK);
+    assert_eq!(one["scope"], "table");
+    assert_eq!(one["type_slug"], "parts");
 }

@@ -11,10 +11,11 @@ behind the approver's back.** Three acts, one per executive theme.
 2. Have `demo/messy-parts-list.xlsx` ready in a Downloads folder.
 3. Open a second browser tab on the same address (for Act 2).
 4. Top right should read **Acting as: Sam Lee, Design Engineer**.
-5. Save the baseline Act 3 compares against: open **Parts**, tab
-   **Table**, click **Save baseline**, name it `Design review 1`, *Why:* `Parts list as reviewed
-   with the customer`, click **Save baseline of 60 records**. (Do it before Act 1,
-   so everything the demo changes shows up against it.)
+5. Save the baseline Act 3 compares against: **Baselines** (sidebar) → **Save a
+   baseline** → **All tables (whole product)**, name it `HX-200 design review`,
+   *Why:* `Product as reviewed with the customer`, click **Save baseline of 113
+   records**. (Do it before Act 1, so everything the demo changes shows up
+   against it.)
 
 The demo data is one product, the HX-200 pump skid: 8 Suppliers, 60 Parts,
 10 Assemblies, 15 Requirements and 20 Tests, linked to each other, in a mix of
@@ -144,15 +145,19 @@ for one part or for the whole list."
    7.9 → 8.3. Click **Open** on Rev A to show it is still there, read-only.
    **Say:** "Every revision is kept, with who started it and who signed it off,
    and you can see the difference between any two."
-2. **Baselines** (sidebar) → **Design review 1**, saved before the demo started.
-   *Compare with today* lists everything that moved since: the 100 imported parts
-   under **Added since**, and under **Changed** the two drawing numbers fixed by
-   paste and the weight changed in Act 2, each with the value then and now.
-   **Say:** "This is the parts list as the customer saw it at the review, and
-   every change made since. That question takes days to answer from emailed
-   spreadsheets."
-3. Click **Records in the baseline**: the frozen list, every part at the revision
-   and values it had, even the Drafts that have been edited since.
+2. **Baselines** (sidebar) → **HX-200 design review**, saved before the demo
+   started. It spans all five tables. *Compare with today* opens with one line per
+   table, then the differences grouped by table. Under **Parts**: the 100
+   imported parts under **Added since**, and under **Changed** the two drawing
+   numbers fixed by paste and the weight changed in Act 2, each with the value
+   then and now. Tables nobody touched say *no differences*.
+   **Say:** "This is the whole product as the customer saw it at the review:
+   parts, assemblies, requirements, tests and suppliers, and every change made
+   since. That question takes days to answer from emailed spreadsheets."
+3. Click **Records in the baseline**: the frozen lists, table by table, every
+   record at the revision and values it had, even Drafts edited since.
+   *Optional:* a single table can be baselined on its own from the **Save
+   baseline** button on its **Table** tab, or just the rows a filter shows.
 
 ## Act 4: Security and control (6 min)
 
@@ -211,7 +216,7 @@ can quietly change, and a record of who did what."
 - **A table opens on charts, not rows:** that's its Dashboard; the **Table** tab
   next to the name has the grid. Links from Data quality and Activity open the grid.
 - **Baseline shows no differences:** it was saved after the demo changes, or not
-  at all. Save `Design review 2` now, make one change (Act 2 step 3) and compare.
+  at all. Save `HX-200 design review 2` now, make one change (Act 2 step 3) and compare.
 - **Paste does nothing:** click a cell first (paste starts at the top-left cell
   of the selection) and make sure the cell isn't being edited.
 - **The grid is missing columns or sorted oddly:** a saved view is open. Pick
