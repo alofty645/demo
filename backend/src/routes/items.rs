@@ -21,7 +21,7 @@ pub async fn list_items(
     let items = sqlx::query_as::<_, Item>(
         r#"SELECT id, item_type_id, item_code, revision, is_latest,
                   external_id, external_url, properties, search_text,
-                  created_by, created_at, updated_at
+                  created_by, created_at, updated_at, lifecycle_state, classification
            FROM items WHERE item_type_id = $1 AND is_latest = true
            ORDER BY item_code"#,
     )
@@ -45,7 +45,7 @@ pub async fn get_item(
     let item = sqlx::query_as::<_, Item>(
         r#"SELECT id, item_type_id, item_code, revision, is_latest,
                   external_id, external_url, properties, search_text,
-                  created_by, created_at, updated_at
+                  created_by, created_at, updated_at, lifecycle_state, classification
            FROM items WHERE id = $1"#,
     )
     .bind(id)
@@ -66,7 +66,7 @@ pub async fn get_item(
 
     // Get all revisions for this item_code
     let revisions = sqlx::query_as::<_, RevisionInfo>(
-        r#"SELECT id, revision, is_latest, created_at
+        r#"SELECT id, revision, is_latest, lifecycle_state, created_at
            FROM items WHERE item_type_id = $1 AND item_code = $2
            ORDER BY created_at"#,
     )
@@ -112,7 +112,7 @@ pub async fn create_item(
     let item_code = format!("{}-{:03}", item_type.code_prefix, next_number);
 
     // Build search text
-    let search_text = build_search_text(&item_code, "1.A", &properties);
+    let search_text = build_search_text(&item_code, "A", &properties);
 
     let id = Uuid::now_v7();
     let now = chrono::Utc::now();
@@ -120,7 +120,7 @@ pub async fn create_item(
     sqlx::query(
         r#"INSERT INTO items (id, item_type_id, item_code, revision, is_latest,
                               properties, search_text, created_by, created_at, updated_at)
-           VALUES ($1, $2, $3, '1.A', true, $4, $5, 'engineer', $6, $6)"#,
+           VALUES ($1, $2, $3, 'A', true, $4, $5, 'engineer', $6, $6)"#,
     )
     .bind(id)
     .bind(item_type.id)
@@ -190,7 +190,7 @@ pub async fn create_item(
     let item = sqlx::query_as::<_, Item>(
         r#"SELECT id, item_type_id, item_code, revision, is_latest,
                   external_id, external_url, properties, search_text,
-                  created_by, created_at, updated_at
+                  created_by, created_at, updated_at, lifecycle_state, classification
            FROM items WHERE id = $1"#,
     )
     .bind(id)
@@ -201,177 +201,435 @@ pub async fn create_item(
     Ok(Json(hydrated))
 }
 
+const ITEM_COLUMNS: &str = "id, item_type_id, item_code, revision, is_latest, \
+     external_id, external_url, properties, search_text, \
+     created_by, created_at, updated_at, lifecycle_state, classification";
+
+async fn load_item_for_update(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    id: Uuid,
+) -> AppResult<Item> {
+    sqlx::query_as::<_, Item>(&format!("SELECT {} FROM items WHERE id = $1 FOR UPDATE", ITEM_COLUMNS))
+        .bind(id)
+        .fetch_optional(&mut **tx)
+        .await?
+        .ok_or_else(|| AppError::NotFound("Item not found".to_string()))
+}
+
+async fn load_item_type(pool: &PgPool, item_type_id: Uuid) -> AppResult<ItemType> {
+    Ok(sqlx::query_as::<_, ItemType>(
+        r#"SELECT id, name, slug, code_prefix, description, icon, label_field_key,
+                  next_item_number, is_external, external_source, created_at
+           FROM item_types WHERE id = $1"#,
+    )
+    .bind(item_type_id)
+    .fetch_one(pool)
+    .await?)
+}
+
+async fn insert_audit(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    item_id: Uuid,
+    action: &str,
+    field_key: Option<&str>,
+    old_value: Option<serde_json::Value>,
+    new_value: Option<serde_json::Value>,
+    now: chrono::DateTime<chrono::Utc>,
+) -> AppResult<()> {
+    sqlx::query(
+        r#"INSERT INTO audit_logs (id, item_id, action, field_key, old_value, new_value, changed_by, changed_at)
+           VALUES ($1, $2, $3, $4, $5, $6, 'engineer', $7)"#,
+    )
+    .bind(Uuid::now_v7())
+    .bind(item_id)
+    .bind(action)
+    .bind(field_key)
+    .bind(old_value)
+    .bind(new_value)
+    .bind(now)
+    .execute(&mut **tx)
+    .await?;
+    Ok(())
+}
+
+async fn insert_outbox(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    aggregate_type: &str,
+    aggregate_id: Uuid,
+    event_type: &str,
+    payload: serde_json::Value,
+) -> AppResult<()> {
+    sqlx::query(
+        r#"INSERT INTO outbox_events (id, aggregate_type, aggregate_id, event_type, payload)
+           VALUES ($1, $2, $3, $4, $5)"#,
+    )
+    .bind(Uuid::now_v7())
+    .bind(aggregate_type)
+    .bind(aggregate_id)
+    .bind(event_type)
+    .bind(payload)
+    .execute(&mut **tx)
+    .await?;
+    Ok(())
+}
+
+async fn fetch_hydrated(pool: &PgPool, id: Uuid) -> AppResult<HydratedItem> {
+    let item = sqlx::query_as::<_, Item>(&format!("SELECT {} FROM items WHERE id = $1", ITEM_COLUMNS))
+        .bind(id)
+        .fetch_one(pool)
+        .await?;
+    let item_type = load_item_type(pool, item.item_type_id).await?;
+    let fields = get_fields_for_type(pool, item_type.id).await?;
+    hydrate_item(pool, item, &fields, &item_type).await
+}
+
+/// Edit a Draft item in place. Released and Obsolete items are immutable (409).
 pub async fn update_item(
     State(pool): State<PgPool>,
     Path(id): Path<Uuid>,
     Json(input): Json<UpdateItem>,
 ) -> AppResult<Json<HydratedItem>> {
-    let item = sqlx::query_as::<_, Item>(
-        r#"SELECT id, item_type_id, item_code, revision, is_latest,
-                  external_id, external_url, properties, search_text,
-                  created_by, created_at, updated_at
-           FROM items WHERE id = $1"#,
-    )
-    .bind(id)
-    .fetch_optional(&pool)
-    .await?
-    .ok_or_else(|| AppError::NotFound("Item not found".to_string()))?;
-
-    let item_type = sqlx::query_as::<_, ItemType>(
-        r#"SELECT id, name, slug, code_prefix, description, icon, label_field_key,
-                  next_item_number, is_external, external_source, created_at
-           FROM item_types WHERE id = $1"#,
-    )
-    .bind(item.item_type_id)
-    .fetch_one(&pool)
-    .await?;
-
-    let fields = get_fields_for_type(&pool, item_type.id).await?;
-
     let mut tx = pool.begin().await?;
+    let item = load_item_for_update(&mut tx, id).await?;
+
+    if item.lifecycle_state != LIFECYCLE_DRAFT {
+        return Err(AppError::Conflict(format!(
+            "{} {} is {} and cannot be edited; create a new revision instead",
+            item.item_code, item.revision, item.lifecycle_state
+        )));
+    }
+
+    let fields = get_fields_for_type(&pool, item.item_type_id).await?;
     let now = chrono::Utc::now();
+    let mut changed = false;
 
-    // Determine if there are actual changes
-    let mut has_property_changes = false;
-    let mut has_link_changes = false;
-
-    // Handle properties update
-    let new_properties = if let Some(ref props) = input.properties {
+    // Properties: merge, null clears a key
+    let old_props = item.properties.as_object().cloned().unwrap_or_default();
+    let mut merged = old_props.clone();
+    if let Some(ref props) = input.properties {
         let validated = schema_validator::validate_properties(props, &fields, false)?;
-        let old_props = item.properties.as_object().unwrap_or(&serde_json::Map::new()).clone();
-        let new_props = validated.as_object().unwrap_or(&serde_json::Map::new()).clone();
+        let validated = validated.as_object().cloned().unwrap_or_default();
+        let raw = props.as_object().cloned().unwrap_or_default();
 
-        // Merge old and new properties
-        let mut merged = old_props.clone();
-        for (key, value) in new_props.iter() {
-            if value.is_null() {
-                if merged.contains_key(key) {
-                    has_property_changes = true;
+        for key in raw.keys() {
+            let old_value = old_props.get(key).cloned();
+            let new_value = validated.get(key).cloned();
+            if old_value == new_value {
+                continue;
+            }
+            changed = true;
+            match &new_value {
+                Some(v) => {
+                    merged.insert(key.clone(), v.clone());
+                }
+                None => {
                     merged.remove(key);
                 }
+            }
+            insert_audit(&mut tx, id, "UPDATE_FIELD", Some(key), old_value, new_value, now).await?;
+        }
+    }
+    let new_properties = serde_json::Value::Object(merged);
+
+    // Classification
+    let mut classification = item.classification.clone();
+    if let Some(new_class) = input.classification.clone() {
+        if new_class != item.classification {
+            changed = true;
+            insert_audit(
+                &mut tx,
+                id,
+                "UPDATE_FIELD",
+                Some("classification"),
+                item.classification.clone().map(serde_json::Value::String),
+                new_class.clone().map(serde_json::Value::String),
+                now,
+            )
+            .await?;
+            classification = new_class;
+        }
+    }
+
+    // Links: null removes, a UUID sets/replaces
+    if let Some(links_map) = input.links.as_ref().and_then(|l| l.as_object()) {
+        for (field_key, target_val) in links_map {
+            let existing = sqlx::query_as::<_, ItemLink>(
+                r#"SELECT id, source_item_id, source_field_key, target_item_id,
+                          pinned_target_revision, is_suspect, metadata, created_at
+                   FROM item_links WHERE source_item_id = $1 AND source_field_key = $2"#,
+            )
+            .bind(id)
+            .bind(field_key)
+            .fetch_optional(&mut *tx)
+            .await?;
+
+            let new_target = if target_val.is_null() {
+                None
             } else {
-                let old_value = old_props.get(key);
-                if old_value != Some(value) {
-                    has_property_changes = true;
-                    merged.insert(key.clone(), value.clone());
-                }
+                let s = target_val.as_str().ok_or_else(|| {
+                    AppError::Validation(
+                        [(field_key.clone(), "Must be a UUID string or null".to_string())].into_iter().collect(),
+                    )
+                })?;
+                Some(Uuid::parse_str(s).map_err(|_| {
+                    AppError::Validation([(field_key.clone(), "Invalid UUID".to_string())].into_iter().collect())
+                })?)
+            };
+
+            if existing.as_ref().map(|l| l.target_item_id) == new_target {
+                continue;
             }
-        }
+            changed = true;
 
-        serde_json::Value::Object(merged)
-    } else {
-        item.properties.clone()
-    };
+            if let Some(ref old) = existing {
+                sqlx::query("DELETE FROM item_links WHERE id = $1")
+                    .bind(old.id)
+                    .execute(&mut *tx)
+                    .await?;
+            }
 
-    // Check for link changes
-    if let Some(ref links_obj) = input.links {
-        if let Some(links_map) = links_obj.as_object() {
-            for (field_key, target_id_val) in links_map {
-                let existing_link = sqlx::query_as::<_, ItemLink>(
-                    r#"SELECT id, source_item_id, source_field_key, target_item_id,
-                              pinned_target_revision, is_suspect, metadata, created_at
-                       FROM item_links WHERE source_item_id = $1 AND source_field_key = $2"#,
-                )
-                .bind(id)
-                .bind(field_key)
-                .fetch_optional(&mut *tx)
-                .await?;
-
-                if target_id_val.is_null() {
-                    if existing_link.is_some() {
-                        has_link_changes = true;
-                    }
-                } else if let Some(target_id_str) = target_id_val.as_str() {
-                    let target_id = Uuid::parse_str(target_id_str).ok();
-                    if let Some(existing) = existing_link {
-                        if target_id != Some(existing.target_item_id) {
-                            has_link_changes = true;
-                        }
-                    } else {
-                        has_link_changes = true;
-                    }
+            match (existing, new_target) {
+                (Some(old), None) => {
+                    insert_audit(
+                        &mut tx,
+                        id,
+                        "REMOVE_LINK",
+                        Some(field_key),
+                        Some(serde_json::json!(old.target_item_id.to_string())),
+                        None,
+                        now,
+                    )
+                    .await?;
                 }
+                (old, Some(target_id)) => {
+                    create_link_internal(&mut tx, id, field_key, target_id, &fields, &pool).await?;
+                    let action = if old.is_some() { "UPDATE_FIELD" } else { "ADD_LINK" };
+                    insert_audit(
+                        &mut tx,
+                        id,
+                        action,
+                        Some(field_key),
+                        old.map(|o| serde_json::json!(o.target_item_id.to_string())),
+                        Some(serde_json::json!(target_id.to_string())),
+                        now,
+                    )
+                    .await?;
+                }
+                (None, None) => {}
             }
         }
     }
 
-    // If no changes, return current item
-    if !has_property_changes && !has_link_changes {
-        let hydrated = hydrate_item(&pool, item, &fields, &item_type).await?;
-        return Ok(Json(hydrated));
+    if changed {
+        let search_text = build_search_text(&item.item_code, &item.revision, &new_properties);
+        sqlx::query(
+            "UPDATE items SET properties = $1, search_text = $2, classification = $3, updated_at = $4 WHERE id = $5",
+        )
+        .bind(&new_properties)
+        .bind(&search_text)
+        .bind(&classification)
+        .bind(now)
+        .bind(id)
+        .execute(&mut *tx)
+        .await?;
+
+        insert_outbox(
+            &mut tx,
+            "item",
+            id,
+            "ITEM_UPDATED",
+            serde_json::json!({ "item_code": item.item_code, "revision": item.revision }),
+        )
+        .await?;
     }
 
-    // Create new revision
-    let next_rev = next_revision(&item.revision);
+    tx.commit().await?;
+    Ok(Json(fetch_hydrated(&pool, id).await?))
+}
+
+/// Release a Draft item: pin every outbound link to its target's current
+/// revision and freeze the item. Blocked (409) while any outbound link is suspect.
+pub async fn release_item(
+    State(pool): State<PgPool>,
+    Path(id): Path<Uuid>,
+) -> AppResult<Json<HydratedItem>> {
+    let mut tx = pool.begin().await?;
+    let item = load_item_for_update(&mut tx, id).await?;
+    let now = chrono::Utc::now();
+
+    if item.lifecycle_state != LIFECYCLE_DRAFT {
+        return Err(AppError::Conflict(format!(
+            "{} {} is already {}; only Draft items can be released",
+            item.item_code, item.revision, item.lifecycle_state
+        )));
+    }
+    if !item.is_latest {
+        return Err(AppError::Conflict("Only the latest revision can be released".to_string()));
+    }
+
+    let suspect_fields: Vec<String> = sqlx::query_scalar(
+        "SELECT source_field_key FROM item_links WHERE source_item_id = $1 AND is_suspect = true ORDER BY source_field_key",
+    )
+    .bind(id)
+    .fetch_all(&mut *tx)
+    .await?;
+    if !suspect_fields.is_empty() {
+        return Err(AppError::Conflict(format!(
+            "Cannot release {} {}: suspect links must be reviewed and cleared first ({})",
+            item.item_code,
+            item.revision,
+            suspect_fields.join(", ")
+        )));
+    }
+
+    // Pin outbound links to the target revision they currently point at
+    let pinned: Vec<(Uuid, String, Uuid, String)> = sqlx::query_as(
+        r#"UPDATE item_links il
+           SET pinned_target_revision = t.revision
+           FROM items t
+           WHERE t.id = il.target_item_id AND il.source_item_id = $1
+           RETURNING il.id, il.source_field_key, il.target_item_id, t.revision"#,
+    )
+    .bind(id)
+    .fetch_all(&mut *tx)
+    .await?;
+
+    // Any previously released revision of this item is superseded
+    let superseded: Vec<(Uuid, String)> = sqlx::query_as(
+        r#"UPDATE items SET lifecycle_state = 'Obsolete', updated_at = $1
+           WHERE item_type_id = $2 AND item_code = $3 AND id <> $4 AND lifecycle_state = 'Released'
+           RETURNING id, revision"#,
+    )
+    .bind(now)
+    .bind(item.item_type_id)
+    .bind(&item.item_code)
+    .bind(id)
+    .fetch_all(&mut *tx)
+    .await?;
+    for (old_id, old_rev) in &superseded {
+        insert_audit(
+            &mut tx,
+            *old_id,
+            "OBSOLETE",
+            Some("lifecycle_state"),
+            Some(serde_json::json!(LIFECYCLE_RELEASED)),
+            Some(serde_json::json!(LIFECYCLE_OBSOLETE)),
+            now,
+        )
+        .await?;
+        insert_outbox(
+            &mut tx,
+            "item",
+            *old_id,
+            "ITEM_OBSOLETED",
+            serde_json::json!({ "item_code": item.item_code, "revision": old_rev, "superseded_by": item.revision }),
+        )
+        .await?;
+    }
+
+    sqlx::query("UPDATE items SET lifecycle_state = 'Released', updated_at = $1 WHERE id = $2")
+        .bind(now)
+        .bind(id)
+        .execute(&mut *tx)
+        .await?;
+
+    insert_audit(
+        &mut tx,
+        id,
+        "RELEASE",
+        Some("lifecycle_state"),
+        Some(serde_json::json!(LIFECYCLE_DRAFT)),
+        Some(serde_json::json!(LIFECYCLE_RELEASED)),
+        now,
+    )
+    .await?;
+
+    let pinned_payload: Vec<serde_json::Value> = pinned
+        .iter()
+        .map(|(link_id, key, target_id, rev)| {
+            serde_json::json!({ "link_id": link_id, "field_key": key, "target_item_id": target_id, "pinned_target_revision": rev })
+        })
+        .collect();
+    insert_outbox(
+        &mut tx,
+        "item",
+        id,
+        "ITEM_RELEASED",
+        serde_json::json!({ "item_code": item.item_code, "revision": item.revision, "pinned_links": pinned_payload }),
+    )
+    .await?;
+
+    tx.commit().await?;
+    Ok(Json(fetch_hydrated(&pool, id).await?))
+}
+
+/// Create the next Draft revision of a Released item. Unpinned inbound links
+/// follow the new revision and become suspect; pinned links stay on the old one.
+pub async fn revise_item(
+    State(pool): State<PgPool>,
+    Path(id): Path<Uuid>,
+) -> AppResult<Json<HydratedItem>> {
+    let mut tx = pool.begin().await?;
+    let item = load_item_for_update(&mut tx, id).await?;
+    let now = chrono::Utc::now();
+
+    if !item.is_latest {
+        return Err(AppError::Conflict(format!(
+            "{} {} is not the latest revision; revise the latest one instead",
+            item.item_code, item.revision
+        )));
+    }
+    if item.lifecycle_state != LIFECYCLE_RELEASED {
+        return Err(AppError::Conflict(format!(
+            "{} {} is {}; only Released items can be revised",
+            item.item_code, item.revision, item.lifecycle_state
+        )));
+    }
+
+    let new_rev = next_revision(&item.revision);
     let new_id = Uuid::now_v7();
-    let search_text = build_search_text(&item.item_code, &next_rev, &new_properties);
+    let search_text = build_search_text(&item.item_code, &new_rev, &item.properties);
 
-    // Set old revision's is_latest to false
     sqlx::query("UPDATE items SET is_latest = false, updated_at = $1 WHERE id = $2")
         .bind(now)
         .bind(id)
         .execute(&mut *tx)
         .await?;
 
-    // Create new item revision
     sqlx::query(
-        r#"INSERT INTO items (id, item_type_id, item_code, revision, is_latest,
+        r#"INSERT INTO items (id, item_type_id, item_code, revision, is_latest, lifecycle_state,
+                              classification, external_id, external_url,
                               properties, search_text, created_by, created_at, updated_at)
-           VALUES ($1, $2, $3, $4, true, $5, $6, 'engineer', $7, $7)"#,
+           VALUES ($1, $2, $3, $4, true, 'Draft', $5, $6, $7, $8, $9, 'engineer', $10, $10)"#,
     )
     .bind(new_id)
     .bind(item.item_type_id)
     .bind(&item.item_code)
-    .bind(&next_rev)
-    .bind(&new_properties)
+    .bind(&new_rev)
+    .bind(&item.classification)
+    .bind(&item.external_id)
+    .bind(&item.external_url)
+    .bind(&item.properties)
     .bind(&search_text)
     .bind(now)
     .execute(&mut *tx)
     .await?;
 
-    // Audit log for revision
-    let audit_id = Uuid::now_v7();
-    sqlx::query(
-        r#"INSERT INTO audit_logs (id, item_id, action, old_value, new_value, changed_by, changed_at)
-           VALUES ($1, $2, 'REVISE', $3, $4, 'engineer', $5)"#,
+    insert_audit(
+        &mut tx,
+        new_id,
+        "REVISE",
+        Some("revision"),
+        Some(serde_json::json!(item.revision)),
+        Some(serde_json::json!(new_rev)),
+        now,
     )
-    .bind(audit_id)
-    .bind(new_id)
-    .bind(serde_json::json!(&item.revision))
-    .bind(serde_json::json!(&next_rev))
-    .bind(now)
-    .execute(&mut *tx)
     .await?;
 
-    // Create audit logs for changed fields
-    if has_property_changes {
-        if let Some(ref props) = input.properties {
-            let old_props = item.properties.as_object().unwrap_or(&serde_json::Map::new()).clone();
-            let new_props = props.as_object().unwrap_or(&serde_json::Map::new()).clone();
-
-            for (key, new_value) in new_props.iter() {
-                let old_value = old_props.get(key);
-                if old_value != Some(new_value) && !new_value.is_null() {
-                    let audit_id = Uuid::now_v7();
-                    sqlx::query(
-                        r#"INSERT INTO audit_logs (id, item_id, action, field_key, old_value, new_value, changed_by, changed_at)
-                           VALUES ($1, $2, 'UPDATE_FIELD', $3, $4, $5, 'engineer', $6)"#,
-                    )
-                    .bind(audit_id)
-                    .bind(new_id)
-                    .bind(key)
-                    .bind(old_value.cloned())
-                    .bind(new_value.clone())
-                    .bind(now)
-                    .execute(&mut *tx)
-                    .await?;
-                }
-            }
-        }
-    }
-
-    // Copy existing links to new revision and handle updates
-    let existing_links = sqlx::query_as::<_, ItemLink>(
+    // Copy outbound links onto the new Draft, unpinned and pointing at each
+    // target's latest revision. If the target moved past the pinned revision,
+    // the copied link is suspect so the engineer reviews it before release.
+    let outbound = sqlx::query_as::<_, ItemLink>(
         r#"SELECT id, source_item_id, source_field_key, target_item_id,
                   pinned_target_revision, is_suspect, metadata, created_at
            FROM item_links WHERE source_item_id = $1"#,
@@ -380,169 +638,95 @@ pub async fn update_item(
     .fetch_all(&mut *tx)
     .await?;
 
-    let mut updated_link_keys: std::collections::HashSet<String> = std::collections::HashSet::new();
+    for link in outbound {
+        let latest_target: Uuid = sqlx::query_scalar(
+            r#"SELECT l.id FROM items l
+               JOIN items t ON t.item_type_id = l.item_type_id AND t.item_code = l.item_code
+               WHERE t.id = $1 AND l.is_latest = true"#,
+        )
+        .bind(link.target_item_id)
+        .fetch_one(&mut *tx)
+        .await?;
+        let is_suspect = link.is_suspect || latest_target != link.target_item_id;
 
-    // Process link updates
-    if let Some(ref links_obj) = input.links {
-        if let Some(links_map) = links_obj.as_object() {
-            for (field_key, target_id_val) in links_map {
-                updated_link_keys.insert(field_key.clone());
-                let existing_link = existing_links.iter().find(|l| l.source_field_key == *field_key);
+        sqlx::query(
+            r#"INSERT INTO item_links (id, source_item_id, source_field_key, target_item_id,
+                                       pinned_target_revision, is_suspect, metadata, created_at)
+               VALUES ($1, $2, $3, $4, NULL, $5, $6, $7)"#,
+        )
+        .bind(Uuid::now_v7())
+        .bind(new_id)
+        .bind(&link.source_field_key)
+        .bind(latest_target)
+        .bind(is_suspect)
+        .bind(&link.metadata)
+        .bind(now)
+        .execute(&mut *tx)
+        .await?;
 
-                if target_id_val.is_null() {
-                    // Link removed - audit log
-                    if let Some(existing) = existing_link {
-                        let audit_id = Uuid::now_v7();
-                        sqlx::query(
-                            r#"INSERT INTO audit_logs (id, item_id, action, field_key, old_value, changed_by, changed_at)
-                               VALUES ($1, $2, 'REMOVE_LINK', $3, $4, 'engineer', $5)"#,
-                        )
-                        .bind(audit_id)
-                        .bind(new_id)
-                        .bind(field_key)
-                        .bind(serde_json::json!(existing.target_item_id.to_string()))
-                        .bind(now)
-                        .execute(&mut *tx)
-                        .await?;
-                    }
-                } else if let Some(target_id_str) = target_id_val.as_str() {
-                    let target_id = Uuid::parse_str(target_id_str)
-                        .map_err(|_| AppError::Validation(
-                            [(field_key.clone(), "Invalid UUID".to_string())].into_iter().collect()
-                        ))?;
-
-                    // Create new link
-                    create_link_internal(&mut tx, new_id, field_key, target_id, &fields, &pool).await?;
-
-                    if let Some(existing) = existing_link {
-                        if existing.target_item_id != target_id {
-                            let audit_id = Uuid::now_v7();
-                            sqlx::query(
-                                r#"INSERT INTO audit_logs (id, item_id, action, field_key, old_value, new_value, changed_by, changed_at)
-                                   VALUES ($1, $2, 'UPDATE_FIELD', $3, $4, $5, 'engineer', $6)"#,
-                            )
-                            .bind(audit_id)
-                            .bind(new_id)
-                            .bind(field_key)
-                            .bind(serde_json::json!(existing.target_item_id.to_string()))
-                            .bind(serde_json::json!(target_id_str))
-                            .bind(now)
-                            .execute(&mut *tx)
-                            .await?;
-                        }
-                    } else {
-                        let audit_id = Uuid::now_v7();
-                        sqlx::query(
-                            r#"INSERT INTO audit_logs (id, item_id, action, field_key, new_value, changed_by, changed_at)
-                               VALUES ($1, $2, 'ADD_LINK', $3, $4, 'engineer', $5)"#,
-                        )
-                        .bind(audit_id)
-                        .bind(new_id)
-                        .bind(field_key)
-                        .bind(serde_json::json!(target_id_str))
-                        .bind(now)
-                        .execute(&mut *tx)
-                        .await?;
-                    }
-                }
-            }
-        }
-    }
-
-    // Copy unchanged links to new revision
-    for link in existing_links {
-        if !updated_link_keys.contains(&link.source_field_key) {
-            // Find the latest revision of the target
-            let target_latest = sqlx::query_as::<_, Item>(
-                r#"SELECT id, item_type_id, item_code, revision, is_latest,
-                          external_id, external_url, properties, search_text,
-                          created_by, created_at, updated_at
-                   FROM items WHERE item_type_id = (SELECT item_type_id FROM items WHERE id = $1)
-                                AND item_code = (SELECT item_code FROM items WHERE id = $1)
-                                AND is_latest = true"#,
+        if is_suspect && !link.is_suspect {
+            insert_audit(
+                &mut tx,
+                new_id,
+                "MARK_SUSPECT",
+                Some(&link.source_field_key),
+                None,
+                Some(serde_json::json!({ "target_item_id": latest_target.to_string(), "reason": "target_revised_since_pin" })),
+                now,
             )
-            .bind(link.target_item_id)
-            .fetch_one(&mut *tx)
-            .await?;
-
-            let new_link_id = Uuid::now_v7();
-            sqlx::query(
-                r#"INSERT INTO item_links (id, source_item_id, source_field_key, target_item_id,
-                                           pinned_target_revision, is_suspect, metadata, created_at)
-                   VALUES ($1, $2, $3, $4, NULL, false, '{}', $5)"#,
-            )
-            .bind(new_link_id)
-            .bind(new_id)
-            .bind(&link.source_field_key)
-            .bind(target_latest.id)
-            .bind(now)
-            .execute(&mut *tx)
             .await?;
         }
     }
 
-    // Handle inbound links (suspect propagation)
-    let inbound_links = sqlx::query_as::<_, ItemLink>(
-        r#"SELECT id, source_item_id, source_field_key, target_item_id,
-                  pinned_target_revision, is_suspect, metadata, created_at
-           FROM item_links WHERE target_item_id = $1 AND pinned_target_revision IS NULL"#,
+    // Unpinned inbound links follow the new revision and become suspect
+    let moved: Vec<(Uuid, Uuid, String)> = sqlx::query_as(
+        r#"UPDATE item_links SET target_item_id = $1, is_suspect = true
+           WHERE target_item_id = $2 AND pinned_target_revision IS NULL
+           RETURNING id, source_item_id, source_field_key"#,
     )
+    .bind(new_id)
     .bind(id)
     .fetch_all(&mut *tx)
     .await?;
 
-    for link in inbound_links {
-        // Re-point to new revision and mark suspect
-        sqlx::query(
-            "UPDATE item_links SET target_item_id = $1, is_suspect = true WHERE id = $2"
+    for (link_id, source_id, field_key) in &moved {
+        insert_audit(
+            &mut tx,
+            *source_id,
+            "MARK_SUSPECT",
+            Some(field_key),
+            None,
+            Some(serde_json::json!({ "target_item_id": new_id.to_string(), "reason": "target_revised" })),
+            now,
         )
-        .bind(new_id)
-        .bind(link.id)
-        .execute(&mut *tx)
         .await?;
-
-        // Audit log for MARK_SUSPECT against source item
-        let audit_id = Uuid::now_v7();
-        sqlx::query(
-            r#"INSERT INTO audit_logs (id, item_id, action, field_key, new_value, changed_by, changed_at)
-               VALUES ($1, $2, 'MARK_SUSPECT', $3, $4, 'engineer', $5)"#,
+        insert_outbox(
+            &mut tx,
+            "item_link",
+            *link_id,
+            "LINK_MARKED_SUSPECT",
+            serde_json::json!({ "source_item_id": source_id, "field_key": field_key, "target_item_id": new_id }),
         )
-        .bind(audit_id)
-        .bind(link.source_item_id)
-        .bind(&link.source_field_key)
-        .bind(serde_json::json!({ "target_item_id": new_id.to_string(), "reason": "target_revised" }))
-        .bind(now)
-        .execute(&mut *tx)
         .await?;
     }
 
-    // Create outbox event
-    let event_id = Uuid::now_v7();
-    sqlx::query(
-        r#"INSERT INTO outbox_events (id, aggregate_type, aggregate_id, event_type, payload)
-           VALUES ($1, 'item', $2, 'ITEM_REVISED', $3)"#,
+    insert_outbox(
+        &mut tx,
+        "item",
+        new_id,
+        "ITEM_REVISED",
+        serde_json::json!({
+            "item_code": item.item_code,
+            "previous_item_id": id,
+            "old_revision": item.revision,
+            "new_revision": new_rev,
+            "suspect_link_count": moved.len()
+        }),
     )
-    .bind(event_id)
-    .bind(new_id)
-    .bind(serde_json::json!({ "item_code": item.item_code, "old_revision": item.revision, "new_revision": next_rev }))
-    .execute(&mut *tx)
     .await?;
 
     tx.commit().await?;
-
-    // Fetch and hydrate the new revision
-    let new_item = sqlx::query_as::<_, Item>(
-        r#"SELECT id, item_type_id, item_code, revision, is_latest,
-                  external_id, external_url, properties, search_text,
-                  created_by, created_at, updated_at
-           FROM items WHERE id = $1"#,
-    )
-    .bind(new_id)
-    .fetch_one(&pool)
-    .await?;
-
-    let hydrated = hydrate_item(&pool, new_item, &fields, &item_type).await?;
-    Ok(Json(hydrated))
+    Ok(Json(fetch_hydrated(&pool, new_id).await?))
 }
 
 pub async fn clear_suspect(
@@ -592,7 +776,7 @@ pub async fn get_item_graph(
     let item = sqlx::query_as::<_, Item>(
         r#"SELECT id, item_type_id, item_code, revision, is_latest,
                   external_id, external_url, properties, search_text,
-                  created_by, created_at, updated_at
+                  created_by, created_at, updated_at, lifecycle_state, classification
            FROM items WHERE id = $1"#,
     )
     .bind(id)
@@ -615,7 +799,7 @@ pub async fn get_item_graph(
         let target = sqlx::query_as::<_, Item>(
             r#"SELECT id, item_type_id, item_code, revision, is_latest,
                       external_id, external_url, properties, search_text,
-                      created_by, created_at, updated_at
+                      created_by, created_at, updated_at, lifecycle_state, classification
                FROM items WHERE id = $1"#,
         )
         .bind(link.target_item_id)
@@ -673,7 +857,7 @@ pub async fn get_item_graph(
             let source = sqlx::query_as::<_, Item>(
                 r#"SELECT id, item_type_id, item_code, revision, is_latest,
                           external_id, external_url, properties, search_text,
-                          created_by, created_at, updated_at
+                          created_by, created_at, updated_at, lifecycle_state, classification
                    FROM items WHERE id = $1"#,
             )
             .bind(link.source_item_id)
@@ -729,7 +913,7 @@ pub async fn get_item_audit(
     let item = sqlx::query_as::<_, Item>(
         r#"SELECT id, item_type_id, item_code, revision, is_latest,
                   external_id, external_url, properties, search_text,
-                  created_by, created_at, updated_at
+                  created_by, created_at, updated_at, lifecycle_state, classification
            FROM items WHERE id = $1"#,
     )
     .bind(id)
@@ -821,7 +1005,7 @@ async fn hydrate_item(
         let target = sqlx::query_as::<_, Item>(
             r#"SELECT id, item_type_id, item_code, revision, is_latest,
                       external_id, external_url, properties, search_text,
-                      created_by, created_at, updated_at
+                      created_by, created_at, updated_at, lifecycle_state, classification
                FROM items WHERE id = $1"#,
         )
         .bind(link.target_item_id)
@@ -867,16 +1051,73 @@ async fn hydrate_item(
         );
     }
 
+    let lookups = compute_lookups(pool, &item, fields, 0).await?;
+
     Ok(HydratedItem {
         id: item.id,
         item_code: item.item_code,
         revision: item.revision,
         is_latest: item.is_latest,
+        lifecycle_state: item.lifecycle_state,
+        classification: item.classification,
         label,
         properties: item.properties,
         links: serde_json::Value::Object(links),
+        lookups: serde_json::Value::Object(lookups),
         created_at: item.created_at,
         updated_at: item.updated_at,
+    })
+}
+
+type BoxFuture<'a, T> = std::pin::Pin<Box<dyn std::future::Future<Output = T> + Send + 'a>>;
+
+/// Resolve lookup fields by following each lookup's record_link to the
+/// linked revision. Chained lookups recurse; table-level lookup cycles are
+/// rejected when fields are created, and depth is capped as a backstop.
+fn compute_lookups<'a>(
+    pool: &'a PgPool,
+    item: &'a Item,
+    fields: &'a [FieldDefinition],
+    depth: usize,
+) -> BoxFuture<'a, AppResult<serde_json::Map<String, serde_json::Value>>> {
+    Box::pin(async move {
+        let mut lookups = serde_json::Map::new();
+        let lookup_fields: Vec<&FieldDefinition> = fields.iter().filter(|f| f.data_type == "lookup").collect();
+        if lookup_fields.is_empty() || depth > 8 {
+            return Ok(lookups);
+        }
+
+        for field in lookup_fields {
+            let link_key = field.config.get("link_field_key").and_then(|v| v.as_str()).unwrap_or_default();
+            let target_key = field.config.get("target_field_key").and_then(|v| v.as_str()).unwrap_or_default();
+
+            let target = sqlx::query_as::<_, Item>(&format!(
+                "SELECT {} FROM items WHERE id = (SELECT target_item_id FROM item_links WHERE source_item_id = $1 AND source_field_key = $2)",
+                ITEM_COLUMNS
+            ))
+            .bind(item.id)
+            .bind(link_key)
+            .fetch_optional(pool)
+            .await?;
+
+            let value = match target {
+                None => serde_json::Value::Null,
+                Some(target) => {
+                    let target_fields = get_fields_for_type(pool, target.item_type_id).await?;
+                    let is_lookup = target_fields.iter().any(|f| f.key == target_key && f.data_type == "lookup");
+                    if is_lookup {
+                        compute_lookups(pool, &target, &target_fields, depth + 1)
+                            .await?
+                            .remove(target_key)
+                            .unwrap_or(serde_json::Value::Null)
+                    } else {
+                        target.properties.get(target_key).cloned().unwrap_or(serde_json::Value::Null)
+                    }
+                }
+            };
+            lookups.insert(field.key.clone(), value);
+        }
+        Ok(lookups)
     })
 }
 
@@ -931,45 +1172,29 @@ fn build_search_text(item_code: &str, revision: &str, properties: &serde_json::V
     parts.join(" ")
 }
 
+/// Next revision letter: A -> B, Z -> AA, AZ -> BA. Legacy "1.A" input is accepted.
 fn next_revision(current: &str) -> String {
-    // Format: "1.A", "1.B", ..., "1.Z", "1.AA", "1.AB", ...
-    if current.is_empty() {
-        return "1.A".to_string();
+    let letters = current.rsplit('.').next().unwrap_or("");
+    if letters.is_empty() || !letters.chars().all(|c| c.is_ascii_uppercase()) {
+        return "A".to_string();
     }
 
-    // Split on '.' to get major and letter parts
-    let parts: Vec<&str> = current.splitn(2, '.').collect();
-    let (major, letter_part) = if parts.len() == 2 {
-        (parts[0], parts[1])
-    } else {
-        // Handle old format (just "A") - convert to "1.A" format
-        ("1", current)
-    };
-
-    // Increment the letter part
-    let chars: Vec<char> = letter_part.chars().collect();
-    let mut result: Vec<char> = Vec::new();
-    let mut carry = true;
-
-    for c in chars.iter().rev() {
-        if carry {
-            if *c == 'Z' {
-                result.push('A');
-            } else {
-                result.push(((*c as u8) + 1) as char);
-                carry = false;
-            }
+    let mut chars: Vec<u8> = letters.bytes().collect();
+    let mut i = chars.len();
+    loop {
+        if i == 0 {
+            chars.insert(0, b'A');
+            break;
+        }
+        i -= 1;
+        if chars[i] == b'Z' {
+            chars[i] = b'A';
         } else {
-            result.push(*c);
+            chars[i] += 1;
+            break;
         }
     }
-
-    if carry {
-        result.push('A');
-    }
-
-    let new_letter: String = result.into_iter().rev().collect();
-    format!("{}.{}", major, new_letter)
+    String::from_utf8(chars).unwrap()
 }
 
 async fn create_link_internal(
@@ -1001,7 +1226,7 @@ async fn create_link_internal(
     let target = sqlx::query_as::<_, Item>(
         r#"SELECT id, item_type_id, item_code, revision, is_latest,
                   external_id, external_url, properties, search_text,
-                  created_by, created_at, updated_at
+                  created_by, created_at, updated_at, lifecycle_state, classification
            FROM items WHERE id = $1"#,
     )
     .bind(target_id)
@@ -1037,4 +1262,18 @@ async fn create_link_internal(
     .await?;
 
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::next_revision;
+
+    #[test]
+    fn revision_letters_increment() {
+        assert_eq!(next_revision("A"), "B");
+        assert_eq!(next_revision("Z"), "AA");
+        assert_eq!(next_revision("AZ"), "BA");
+        assert_eq!(next_revision("ZZ"), "AAA");
+        assert_eq!(next_revision("1.C"), "D");
+    }
 }

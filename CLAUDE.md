@@ -166,3 +166,7 @@ Status codes: 400 (malformed), 404 (not found), 409 (conflict), 422 (validation)
 | 2024-12-12 | Use debian:bookworm-slim for runtime | Matches glibc version from rust:1-slim-bookworm builder |
 | 2024-12-12 | AG Grid themeQuartz with custom params for dark mode | Matches shadcn dark palette without legacy CSS conflicts |
 | 2024-12-12 | Tailwind CSS v4 via @tailwindcss/vite | Simplifies setup, no tailwind.config.js needed |
+| 2026-12-12 | Lifecycle is `items.lifecycle_state` (Draft → Released → Obsolete); PATCH edits Drafts in place, new revisions only via `/revise` | Matches invariant 4; one revision per change made revisions meaningless |
+| 2026-12-12 | Revisions are plain letters (A, B, …, Z, AA) | Matches integrity tests and common PLM convention |
+| 2026-12-12 | Release pins every outbound link to the target's current revision and obsoletes the previous Released revision; revise moves unpinned inbound links to the new Draft and marks them suspect | Pinned links keep released configurations stable while drafts track latest |
+| 2026-12-12 | Lookup fields reject table-level dependency cycles (petgraph) | Guarantees lookup resolution terminates |

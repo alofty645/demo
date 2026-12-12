@@ -99,7 +99,7 @@ pub async fn run_seeder(pool: &PgPool) -> AppResult<()> {
     sqlx::query(
         r#"INSERT INTO items (id, item_type_id, item_code, revision, is_latest,
                               properties, search_text, created_by, created_at, updated_at)
-           VALUES ($1, $2, 'ZONE-001', '1.A', true, $3, $4, 'engineer', $5, $5)"#,
+           VALUES ($1, $2, 'ZONE-001', 'A', true, $3, $4, 'engineer', $5, $5)"#,
     )
     .bind(zone_001_id)
     .bind(design_zones_id)
@@ -134,7 +134,7 @@ pub async fn run_seeder(pool: &PgPool) -> AppResult<()> {
     sqlx::query(
         r#"INSERT INTO items (id, item_type_id, item_code, revision, is_latest,
                               properties, search_text, created_by, created_at, updated_at)
-           VALUES ($1, $2, 'ZONE-002', '1.A', true, $3, $4, 'engineer', $5, $5)"#,
+           VALUES ($1, $2, 'ZONE-002', 'A', true, $3, $4, 'engineer', $5, $5)"#,
     )
     .bind(zone_002_id)
     .bind(design_zones_id)
@@ -169,7 +169,7 @@ pub async fn run_seeder(pool: &PgPool) -> AppResult<()> {
     sqlx::query(
         r#"INSERT INTO items (id, item_type_id, item_code, revision, is_latest,
                               properties, search_text, created_by, created_at, updated_at)
-           VALUES ($1, $2, 'ZONE-003', '1.A', true, $3, $4, 'engineer', $5, $5)"#,
+           VALUES ($1, $2, 'ZONE-003', 'A', true, $3, $4, 'engineer', $5, $5)"#,
     )
     .bind(zone_003_id)
     .bind(design_zones_id)
@@ -263,7 +263,7 @@ pub async fn run_seeder(pool: &PgPool) -> AppResult<()> {
     sqlx::query(
         r#"INSERT INTO items (id, item_type_id, item_code, revision, is_latest,
                               properties, search_text, created_by, created_at, updated_at)
-           VALUES ($1, $2, 'HAZ-001', '1.A', true, $3, $4, 'engineer', $5, $5)"#,
+           VALUES ($1, $2, 'HAZ-001', 'A', true, $3, $4, 'engineer', $5, $5)"#,
     )
     .bind(haz_001_id)
     .bind(hazard_register_id)
@@ -322,7 +322,7 @@ pub async fn run_seeder(pool: &PgPool) -> AppResult<()> {
     sqlx::query(
         r#"INSERT INTO items (id, item_type_id, item_code, revision, is_latest,
                               properties, search_text, created_by, created_at, updated_at)
-           VALUES ($1, $2, 'HAZ-002', '1.A', true, $3, $4, 'engineer', $5, $5)"#,
+           VALUES ($1, $2, 'HAZ-002', 'A', true, $3, $4, 'engineer', $5, $5)"#,
     )
     .bind(haz_002_id)
     .bind(hazard_register_id)
@@ -380,7 +380,7 @@ pub async fn run_seeder(pool: &PgPool) -> AppResult<()> {
     sqlx::query(
         r#"INSERT INTO items (id, item_type_id, item_code, revision, is_latest,
                               properties, search_text, created_by, created_at, updated_at)
-           VALUES ($1, $2, 'HAZ-003', '1.A', true, $3, $4, 'engineer', $5, $5)"#,
+           VALUES ($1, $2, 'HAZ-003', 'A', true, $3, $4, 'engineer', $5, $5)"#,
     )
     .bind(haz_003_id)
     .bind(hazard_register_id)
@@ -438,7 +438,7 @@ pub async fn run_seeder(pool: &PgPool) -> AppResult<()> {
     sqlx::query(
         r#"INSERT INTO items (id, item_type_id, item_code, revision, is_latest,
                               properties, search_text, created_by, created_at, updated_at)
-           VALUES ($1, $2, 'HAZ-004', '1.A', true, $3, $4, 'engineer', $5, $5)"#,
+           VALUES ($1, $2, 'HAZ-004', 'A', true, $3, $4, 'engineer', $5, $5)"#,
     )
     .bind(haz_004_id)
     .bind(hazard_register_id)

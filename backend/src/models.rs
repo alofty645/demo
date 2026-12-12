@@ -84,7 +84,13 @@ pub struct Item {
     pub created_by: String,
     pub created_at: DateTime<Utc>,
     pub updated_at: DateTime<Utc>,
+    pub lifecycle_state: String,
+    pub classification: Option<String>,
 }
+
+pub const LIFECYCLE_DRAFT: &str = "Draft";
+pub const LIFECYCLE_RELEASED: &str = "Released";
+pub const LIFECYCLE_OBSOLETE: &str = "Obsolete";
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct HydratedItem {
@@ -92,9 +98,12 @@ pub struct HydratedItem {
     pub item_code: String,
     pub revision: String,
     pub is_latest: bool,
+    pub lifecycle_state: String,
+    pub classification: Option<String>,
     pub label: String,
     pub properties: serde_json::Value,
     pub links: serde_json::Value,
+    pub lookups: serde_json::Value,
     pub created_at: DateTime<Utc>,
     pub updated_at: DateTime<Utc>,
 }
@@ -119,6 +128,7 @@ pub struct RevisionInfo {
     pub id: Uuid,
     pub revision: String,
     pub is_latest: bool,
+    pub lifecycle_state: String,
     pub created_at: DateTime<Utc>,
 }
 
@@ -134,6 +144,17 @@ pub struct CreateItem {
 pub struct UpdateItem {
     pub properties: Option<serde_json::Value>,
     pub links: Option<serde_json::Value>,
+    /// Omitted = unchanged, null = cleared, string = set
+    #[serde(default, deserialize_with = "deserialize_some")]
+    pub classification: Option<Option<String>>,
+}
+
+fn deserialize_some<'de, D, T>(deserializer: D) -> Result<Option<T>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+    T: Deserialize<'de>,
+{
+    T::deserialize(deserializer).map(Some)
 }
 
 // ============================================================================

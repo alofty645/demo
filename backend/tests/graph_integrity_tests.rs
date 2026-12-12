@@ -912,3 +912,102 @@ async fn test_delete_unused_field_succeeds(pool: PgPool) {
     let res = app.clone().oneshot(req).await.unwrap();
     assert_eq!(res.status(), StatusCode::NO_CONTENT);
 }
+
+async fn send(app: &axum::Router, method: Method, uri: &str, body: Option<Value>) -> (StatusCode, Value) {
+    let builder = Request::builder().method(method).uri(uri);
+    let req = match body {
+        Some(b) => builder
+            .header("Content-Type", "application/json")
+            .body(Body::from(b.to_string()))
+            .unwrap(),
+        None => builder.body(Body::empty()).unwrap(),
+    };
+    let res = app.clone().oneshot(req).await.unwrap();
+    let status = res.status();
+    let bytes = res.into_body().collect().await.unwrap().to_bytes();
+    let json = if bytes.is_empty() { Value::Null } else { serde_json::from_slice(&bytes).unwrap() };
+    (status, json)
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn test_lifecycle_transitions(pool: PgPool) {
+    let app = setup_app(pool).await;
+
+    let (status, _) = send(
+        &app,
+        Method::POST,
+        "/api/item-types",
+        Some(json!({ "name": "Parts", "code_prefix": "PRT", "fields": [{ "name": "Name", "data_type": "text" }] })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+
+    let (_, rev_a) = send(&app, Method::POST, "/api/item-types/parts/items", Some(json!({ "properties": { "name": "Bolt" } }))).await;
+    let a_id = rev_a["id"].as_str().unwrap().to_string();
+    assert_eq!(rev_a["revision"], "A");
+    assert_eq!(rev_a["lifecycle_state"], "Draft");
+
+    // Draft edits happen in place
+    let (status, edited) = send(&app, Method::PATCH, &format!("/api/items/{}", a_id), Some(json!({ "properties": { "name": "Bolt M8" } }))).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(edited["id"].as_str(), Some(a_id.as_str()));
+    assert_eq!(edited["revision"], "A");
+
+    // Drafts cannot be revised
+    let (status, _) = send(&app, Method::POST, &format!("/api/items/{}/revise", a_id), None).await;
+    assert_eq!(status, StatusCode::CONFLICT);
+
+    let (status, released) = send(&app, Method::POST, &format!("/api/items/{}/release", a_id), None).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(released["lifecycle_state"], "Released");
+
+    // Releasing twice is a conflict
+    let (status, body) = send(&app, Method::POST, &format!("/api/items/{}/release", a_id), None).await;
+    assert_eq!(status, StatusCode::CONFLICT);
+    assert_eq!(body["error"]["code"], "CONFLICT");
+
+    let (status, rev_b) = send(&app, Method::POST, &format!("/api/items/{}/revise", a_id), None).await;
+    assert_eq!(status, StatusCode::OK);
+    let b_id = rev_b["id"].as_str().unwrap().to_string();
+    assert_ne!(b_id, a_id);
+    assert_eq!(rev_b["revision"], "B");
+    assert_eq!(rev_b["lifecycle_state"], "Draft");
+    assert_eq!(rev_b["properties"]["name"], "Bolt M8");
+
+    // Old revision can no longer be revised
+    let (status, _) = send(&app, Method::POST, &format!("/api/items/{}/revise", a_id), None).await;
+    assert_eq!(status, StatusCode::CONFLICT);
+
+    // Releasing B obsoletes A
+    let (status, _) = send(&app, Method::POST, &format!("/api/items/{}/release", b_id), None).await;
+    assert_eq!(status, StatusCode::OK);
+    let (_, old) = send(&app, Method::GET, &format!("/api/items/{}", a_id), None).await;
+    assert_eq!(old["lifecycle_state"], "Obsolete");
+    assert_eq!(old["is_latest"], false);
+
+    let (_, audit) = send(&app, Method::GET, &format!("/api/items/{}/audit", b_id), None).await;
+    let actions: Vec<&str> = audit.as_array().unwrap().iter().filter_map(|e| e["action"].as_str()).collect();
+    for expected in ["CREATE", "UPDATE_FIELD", "RELEASE", "REVISE", "OBSOLETE"] {
+        assert!(actions.contains(&expected), "missing {} in {:?}", expected, actions);
+    }
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn test_lookup_cycle_rejected_but_one_way_lookup_allowed(pool: PgPool) {
+    let app = setup_app(pool).await;
+
+    let (_, type_a) = send(&app, Method::POST, "/api/item-types", Some(json!({ "name": "Type A", "code_prefix": "TYA", "fields": [{ "name": "Value", "data_type": "text" }] }))).await;
+    let (_, type_b) = send(&app, Method::POST, "/api/item-types", Some(json!({ "name": "Type B", "code_prefix": "TYB", "fields": [
+        { "name": "Value", "data_type": "text" },
+        { "name": "Link A", "data_type": "record_link", "config": { "target_item_type_id": type_a["id"] } }
+    ] }))).await;
+    let (status, _) = send(&app, Method::POST, "/api/item-types/type-a/fields", Some(json!({ "name": "Link B", "data_type": "record_link", "config": { "target_item_type_id": type_b["id"] } }))).await;
+    assert_eq!(status, StatusCode::OK);
+
+    let (status, _) = send(&app, Method::POST, "/api/item-types/type-b/fields", Some(json!({ "name": "A Value", "data_type": "lookup", "config": { "link_field_key": "link_a", "target_field_key": "value" } }))).await;
+    assert_eq!(status, StatusCode::OK);
+
+    let (status, body) = send(&app, Method::POST, "/api/item-types/type-a/fields", Some(json!({ "name": "B Value", "data_type": "lookup", "config": { "link_field_key": "link_b", "target_field_key": "value" } }))).await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+    assert!(body["error"]["details"]["config"].as_str().unwrap().contains("circular"));
+}
