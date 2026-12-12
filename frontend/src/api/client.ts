@@ -15,10 +15,38 @@ import type {
 
 const API_BASE = '/api'
 
+/** Error thrown for non-2xx API responses. Keeps the HTTP status and error code. */
+export class ApiRequestError extends Error {
+  status: number
+  code: string
+  details?: Record<string, string>
+
+  constructor(status: number, code: string, message: string, details?: Record<string, string>) {
+    super(message)
+    this.name = 'ApiRequestError'
+    this.status = status
+    this.code = code
+    this.details = details
+  }
+}
+
+async function toApiError(response: Response): Promise<ApiRequestError> {
+  try {
+    const body = (await response.json()) as ApiError
+    return new ApiRequestError(
+      response.status,
+      body.error.code,
+      body.error.message,
+      body.error.details
+    )
+  } catch {
+    return new ApiRequestError(response.status, 'UNKNOWN', `Request failed (${response.status})`)
+  }
+}
+
 async function handleResponse<T>(response: Response): Promise<T> {
   if (!response.ok) {
-    const error = (await response.json()) as ApiError
-    throw new Error(error.error.message)
+    throw await toApiError(response)
   }
   return response.json()
 }
@@ -74,8 +102,7 @@ export async function deleteField(slug: string, fieldId: string): Promise<void> 
     method: 'DELETE',
   })
   if (!response.ok) {
-    const error = (await response.json()) as ApiError
-    throw new Error(error.error.message)
+    throw await toApiError(response)
   }
 }
 
@@ -108,6 +135,18 @@ export async function updateItem(id: string, data: UpdateItem): Promise<Hydrated
   return handleResponse(response)
 }
 
+/** Release a Draft item. Rejects with status 409 if it has suspect links. */
+export async function releaseItem(id: string): Promise<HydratedItem> {
+  const response = await fetch(`${API_BASE}/items/${id}/release`, { method: 'POST' })
+  return handleResponse(response)
+}
+
+/** Create a new revision from a Released item. Returns the new revision. */
+export async function reviseItem(id: string): Promise<HydratedItem> {
+  const response = await fetch(`${API_BASE}/items/${id}/revise`, { method: 'POST' })
+  return handleResponse(response)
+}
+
 export async function getItemGraph(id: string): Promise<ItemGraph> {
   const response = await fetch(`${API_BASE}/items/${id}/graph`)
   return handleResponse(response)
@@ -124,7 +163,6 @@ export async function clearSuspect(linkId: string): Promise<void> {
     method: 'POST',
   })
   if (!response.ok) {
-    const error = (await response.json()) as ApiError
-    throw new Error(error.error.message)
+    throw await toApiError(response)
   }
 }
