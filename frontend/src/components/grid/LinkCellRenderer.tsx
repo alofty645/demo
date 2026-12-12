@@ -1,8 +1,10 @@
 import { AlertTriangle, Link } from 'lucide-react'
 import type { HydratedItem, HydratedLink } from '@/api/types'
 import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip'
+import { OpenInWindchill, WindchillMark } from '@/components/windchill/WindchillMark'
 import { cn } from '@/lib/utils'
 import { linkList, linkText } from '@/lib/links'
+import { describeWindchillChange } from '@/lib/windchill'
 
 /** Link cells: one chip per linked record; suspect links get the warning ring. */
 export function LinkCellRenderer(props: { data?: HydratedItem; fieldKey: string }) {
@@ -18,6 +20,8 @@ export function LinkCellRenderer(props: { data?: HydratedItem; fieldKey: string 
 }
 
 function LinkChip({ link }: { link: HydratedLink }) {
+  // Windchill references show the number, a WC tag and a link to Windchill
+  const windchill = !!link.target_external_url
   return (
     <Tooltip>
       <TooltipTrigger asChild>
@@ -28,20 +32,32 @@ function LinkChip({ link }: { link: HydratedLink }) {
             link.is_suspect && 'ring-2 ring-warning'
           )}
         >
-          <Link className="h-3 w-3 text-muted-foreground" />
+          {windchill ? <WindchillMark /> : <Link className="h-3 w-3 text-muted-foreground" />}
           {link.is_suspect && <AlertTriangle className="h-3 w-3 text-warning" />}
+          {windchill && <span className="font-mono text-xs">{link.target_item_code}</span>}
           <span className="truncate max-w-[200px]">{linkText(link)}</span>
+          {windchill && link.target_external_url && (
+            <OpenInWindchill url={link.target_external_url} iconOnly />
+          )}
         </div>
       </TooltipTrigger>
       <TooltipContent>
-        <div className="text-xs">
+        <div className="text-xs max-w-[280px]">
           <div>
-            {link.target_item_code} Rev {link.target_revision}
+            {windchill
+              ? `Windchill ${link.target_item_code} · read-only, synced from Windchill`
+              : `${link.target_item_code} Rev ${link.target_revision}`}
           </div>
-          {link.is_suspect && (
+          {link.is_suspect && link.windchill_change && (
+            <div className="text-warning mt-1">
+              Changed in Windchill: {describeWindchillChange(link.windchill_change)}. Review it,
+              then clear the suspect flag.
+            </div>
+          )}
+          {link.is_suspect && !link.windchill_change && (
             <div className="text-warning mt-1">Suspect link - review required</div>
           )}
-          {link.pinned_target_revision && (
+          {!windchill && link.pinned_target_revision && (
             <div className="text-muted-foreground mt-1">
               Pinned to Rev {link.pinned_target_revision}
             </div>

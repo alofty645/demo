@@ -23,6 +23,9 @@ import { authMode } from '@/lib/auth'
 import { NotificationBell } from '@/components/layout/NotificationBell'
 import { cn } from '@/lib/utils'
 import { tableIcon } from '@/lib/tableIcons'
+import { useWindchillStatus, windchillKind } from '@/lib/windchill'
+import { WindchillMark } from '@/components/windchill/WindchillMark'
+import { WindchillSyncPanel } from '@/components/windchill/WindchillSyncPanel'
 
 interface LayoutProps {
   children: ReactNode
@@ -41,6 +44,13 @@ export function Layout({ children }: LayoutProps) {
     queryKey: ['itemTypes'],
     queryFn: listItemTypes,
   })
+  // Windchill tables are read-only copies; they get their own section
+  const ownTables = itemTypes.filter((t) => !windchillKind(t))
+  // Shown once something refers to them (or while open)
+  const windchillTables = itemTypes.filter(
+    (t) => windchillKind(t) && (t.item_count > 0 || t.slug === slug)
+  )
+  const { data: windchillStatus } = useWindchillStatus()
   const { pathname } = useLocation()
   const { data: pending = [] } = useQuery({
     queryKey: ['approvals'],
@@ -139,7 +149,7 @@ export function Layout({ children }: LayoutProps) {
         <ScrollArea className="flex-1">
           <div className="p-2">
             <p className="px-2 py-1 text-xs font-medium text-muted-foreground uppercase">Tables</p>
-            {itemTypes.map((itemType) => (
+            {ownTables.map((itemType) => (
               <TableListItem
                 key={itemType.id}
                 itemType={itemType}
@@ -147,6 +157,22 @@ export function Layout({ children }: LayoutProps) {
                 onClick={() => navigate(`/t/${itemType.slug}`)}
               />
             ))}
+            {(windchillTables.length > 0 || windchillStatus?.enabled) && (
+              <>
+                <p className="px-2 pt-3 pb-1 text-xs font-medium text-muted-foreground uppercase flex items-center gap-1.5">
+                  Windchill <WindchillMark />
+                </p>
+                {windchillTables.map((itemType) => (
+                  <TableListItem
+                    key={itemType.id}
+                    itemType={itemType}
+                    isActive={slug === itemType.slug}
+                    onClick={() => navigate(`/t/${itemType.slug}`)}
+                  />
+                ))}
+                <WindchillSyncPanel />
+              </>
+            )}
           </div>
         </ScrollArea>
 

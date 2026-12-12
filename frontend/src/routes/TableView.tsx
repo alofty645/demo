@@ -68,6 +68,8 @@ import { LinkCellRenderer } from '@/components/grid/LinkCellRenderer'
 import { linkList, linkText } from '@/lib/links'
 import { cn, stringToColor } from '@/lib/utils'
 import { isLocked, lifecycleLabel, lockReason } from '@/lib/lifecycle'
+import { WINDCHILL_NOUN, windchillKind } from '@/lib/windchill'
+import { OpenInWindchill, WindchillMark } from '@/components/windchill/WindchillMark'
 
 // Dark theme for AG Grid matching shadcn
 const darkTheme = themeQuartz.withParams({
@@ -136,6 +138,8 @@ export function TableView() {
     queryFn: () => getItemType(slug!),
     enabled: !!slug,
   })
+  // Windchill tables are read-only copies of Windchill objects
+  const fromWindchill = windchillKind(itemType)
 
   const { data: allItemTypes = [] } = useQuery({
     queryKey: ['itemTypes'],
@@ -530,9 +534,9 @@ export function TableView() {
       },
       {
         field: 'item_code',
-        headerName: itemType.id_mode === 'user' ? 'ID' : 'Code',
+        headerName: fromWindchill ? 'Number' : itemType.id_mode === 'user' ? 'ID' : 'Code',
         pinned: 'left',
-        width: 120,
+        width: fromWindchill ? 140 : 120,
         editable: false,
         cellRenderer: CodeCellRenderer,
       },
@@ -542,6 +546,8 @@ export function TableView() {
         pinned: 'left',
         width: 60,
         editable: false,
+        // Windchill tables show Windchill's own revision as a column
+        hide: !!fromWindchill,
         cellRenderer: RevisionCellRenderer,
       },
     ]
@@ -580,7 +586,7 @@ export function TableView() {
     for (const col of cols) if (!col.cellClassRules) col.cellClassRules = cellClassRules
 
     return cols
-  }, [itemType, allItemTypes, handleInspect, saveLinks, cellErrors, cellClassRules])
+  }, [itemType, fromWindchill, allItemTypes, handleInspect, saveLinks, cellErrors, cellClassRules])
 
   const rowData = useMemo(() => {
     const only = issueKind && issueIds ? new Set(issueIds) : null
@@ -653,10 +659,12 @@ export function TableView() {
           </Tabs>
         </div>
         <div className={cn('flex gap-2 shrink-0', view !== 'table' && 'hidden')}>
-          <Button variant="outline" size="sm" onClick={() => setImportOpen(true)}>
-            <FileSpreadsheet className="h-4 w-4 mr-1" />
-            Import
-          </Button>
+          {!fromWindchill && (
+            <Button variant="outline" size="sm" onClick={() => setImportOpen(true)}>
+              <FileSpreadsheet className="h-4 w-4 mr-1" />
+              Import
+            </Button>
+          )}
           <Button variant="outline" size="sm" onClick={openBaseline}>
             <Camera className="h-4 w-4 mr-1" />
             Save baseline
@@ -665,16 +673,31 @@ export function TableView() {
             <Download className="h-4 w-4 mr-1" />
             Export CSV
           </Button>
-          <Button variant="outline" size="sm" onClick={() => setAddColumnOpen(true)}>
-            <Plus className="h-4 w-4 mr-1" />
-            Add Column
-          </Button>
-          <Button size="sm" onClick={handleAddRow}>
-            <Plus className="h-4 w-4 mr-1" />
-            Add Row
-          </Button>
+          {!fromWindchill && (
+            <>
+              <Button variant="outline" size="sm" onClick={() => setAddColumnOpen(true)}>
+                <Plus className="h-4 w-4 mr-1" />
+                Add Column
+              </Button>
+              <Button size="sm" onClick={handleAddRow}>
+                <Plus className="h-4 w-4 mr-1" />
+                Add Row
+              </Button>
+            </>
+          )}
         </div>
       </div>
+
+      {fromWindchill && (
+        <div className="px-4 py-2 border-b bg-info/5 text-sm flex items-center gap-2 shrink-0">
+          <WindchillMark />
+          <span>
+            Read from Windchill, which stays the master for these {WINDCHILL_NOUN[fromWindchill]}
+            s. Change them in Windchill; the sync brings changes in and flags the records that refer
+            to them.
+          </span>
+        </div>
+      )}
 
       {view !== 'table' && (
         <div className="flex-1 min-h-0 overflow-auto">
@@ -933,6 +956,8 @@ function createColumnDef(field: FieldDefinition, ctx: ColumnContext): ColDef {
       const target = ctx.itemTypes.find((t) => t.id === field.config.target_item_type_id)
       return {
         ...base,
+        // Windchill chips carry a tag, the number, the name and a link out
+        ...(windchillKind(target) ? { minWidth: 260 } : {}),
         // Text used for sorting and filtering: the linked records' display values
         valueGetter: (params) =>
           linkList((params.data as HydratedItem | undefined)?.links?.[field.key])
@@ -956,6 +981,8 @@ function createColumnDef(field: FieldDefinition, ctx: ColumnContext): ColDef {
     case 'lookup':
       return {
         ...base,
+        minWidth: 150,
+        headerTooltip: field.name,
         editable: false,
         valueGetter: (params) => {
           const v = (params.data as HydratedItem | undefined)?.lookups?.[field.key]
@@ -993,6 +1020,24 @@ function LockCellRenderer(props: { data?: HydratedItem; onInspect: (id: string) 
   const state = props.data?.lifecycle_state
   if (!props.data || !isLocked(state)) return null
   const id = props.data.id
+  if (props.data.external_url) {
+    return (
+      <Tooltip>
+        <TooltipTrigger asChild>
+          <button
+            className="p-1 hover:bg-accent rounded text-muted-foreground"
+            onClick={() => props.onInspect(id)}
+            aria-label="From Windchill, read-only"
+          >
+            <Lock className="h-4 w-4" />
+          </button>
+        </TooltipTrigger>
+        <TooltipContent className="max-w-xs">
+          From Windchill, read-only here. Change it in Windchill.
+        </TooltipContent>
+      </Tooltip>
+    )
+  }
   return (
     <Tooltip>
       <TooltipTrigger asChild>
@@ -1016,8 +1061,14 @@ function LockCellRenderer(props: { data?: HydratedItem; onInspect: (id: string) 
   )
 }
 
-function CodeCellRenderer(props: { value: string }) {
-  return <span className="font-mono text-sm">{props.value}</span>
+function CodeCellRenderer(props: { value: string; data?: HydratedItem }) {
+  const url = props.data?.external_url
+  return (
+    <span className="inline-flex items-center gap-1.5">
+      <span className="font-mono text-sm">{props.value}</span>
+      {url && <OpenInWindchill url={url} iconOnly />}
+    </span>
+  )
 }
 
 function RevisionCellRenderer(props: { value: string; data?: HydratedItem }) {

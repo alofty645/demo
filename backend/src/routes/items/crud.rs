@@ -88,6 +88,7 @@ pub async fn create_item(
     Json(input): Json<CreateItem>,
 ) -> AppResult<Json<HydratedItem>> {
     let item_type = get_item_type_by_slug(&pool, &slug).await?;
+    crate::windchill::ensure_writable(&item_type)?;
     let fields = get_fields_for_type(&pool, item_type.id).await?;
 
     // Validate properties
@@ -229,6 +230,7 @@ pub async fn update_item(
     let mut tx = pool.begin().await?;
     let item = load_item_for_update(&mut tx, id).await?;
 
+    crate::windchill::ensure_writable_id(&mut tx, item.item_type_id).await?;
     check_editable(&item)?;
     if let Err(conflict) = check_not_stale(&mut tx, &pool, &item, expected_updated_at).await {
         tx.rollback().await?;
@@ -362,6 +364,7 @@ pub async fn bulk_update_items(
     Json(input): Json<BulkUpdate>,
 ) -> AppResult<Json<Vec<HydratedItem>>> {
     let item_type = get_item_type_by_slug(&pool, &slug).await?;
+    crate::windchill::ensure_writable(&item_type)?;
     let fields = get_fields_for_type(&pool, item_type.id).await?;
     let now = chrono::Utc::now();
     let mut errors = std::collections::HashMap::new();

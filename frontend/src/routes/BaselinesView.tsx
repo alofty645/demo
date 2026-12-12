@@ -27,7 +27,8 @@ export function BaselinesView() {
             Baselines
           </h2>
           <p className="text-sm text-muted-foreground">
-            Named snapshots of a table at a moment in time, such as a design review or a build.
+            Named snapshots of one table or a whole product at a moment in time, such as a design
+            review or a build.
           </p>
         </div>
         <Button size="sm" onClick={() => setSaveOpen(true)}>
@@ -47,7 +48,6 @@ export function BaselinesView() {
             </div>
           ) : (
             baselines.map((b) => {
-              const Icon = tableIcon(b.type_icon)
               return (
                 <Link
                   key={b.id}
@@ -56,10 +56,15 @@ export function BaselinesView() {
                 >
                   <div className="flex items-center gap-2">
                     <span className="font-medium">{b.name}</span>
-                    <Badge variant="outline" className="text-xs gap-1">
-                      <Icon className="h-3 w-3" />
-                      {b.type_name}
-                    </Badge>
+                    {b.tables.map((t) => {
+                      const Icon = tableIcon(t.icon)
+                      return (
+                        <Badge key={t.slug} variant="outline" className="text-xs gap-1">
+                          <Icon className="h-3 w-3" />
+                          {t.name}
+                        </Badge>
+                      )
+                    })}
                     <span className="ml-auto text-sm text-muted-foreground">
                       {b.record_count} record{b.record_count === 1 ? '' : 's'}
                       {b.scope === 'selection' && ' (picked)'}

@@ -193,6 +193,64 @@ struct PreparedRow {
     links: Vec<(usize, Vec<Uuid>)>,
 }
 
+/// Most Windchill numbers one import looks up that aren't mirrored yet.
+const MAX_WINDCHILL_LOOKUPS: usize = 500;
+
+/// Before link cells are matched: numbers in a column that links to a
+/// Windchill table, and aren't mirrored yet, are read from Windchill so they
+/// match like any other record. Mirrored records are a read-only copy, not the
+/// team's data, so a dry run creates them too. Numbers Windchill doesn't know
+/// stay unmatched and become row errors as usual.
+async fn mirror_windchill_numbers(
+    pool: &PgPool,
+    wc: &crate::windchill::WindchillClient,
+    sheet: &ParsedSheet,
+    col: usize,
+    field: &FieldDefinition,
+) -> AppResult<()> {
+    let Some(type_id) = field
+        .config
+        .get("target_item_type_id")
+        .and_then(|v| v.as_str())
+        .and_then(|s| Uuid::parse_str(s).ok())
+    else {
+        return Ok(());
+    };
+    let item_type = crate::routes::items::hydrate::load_item_type(pool, type_id).await?;
+    let Some(kind) = crate::windchill::table_kind(&item_type) else {
+        return Ok(());
+    };
+    let known: Vec<String> = sqlx::query_scalar(
+        "SELECT lower(item_code) FROM items WHERE item_type_id = $1 AND is_latest",
+    )
+    .bind(type_id)
+    .fetch_all(pool)
+    .await?;
+    let known: std::collections::HashSet<String> = known.into_iter().collect();
+    let mut wanted: Vec<String> = Vec::new();
+    for row in &sheet.rows {
+        let Some(cell) = row.get(col) else { continue };
+        for value in link_values(cell, field) {
+            let value = value.trim().to_string();
+            if !value.is_empty()
+                && crate::windchill::client::valid_number(&value)
+                && !known.contains(&value.to_lowercase())
+                && !wanted.iter().any(|w| w.eq_ignore_ascii_case(&value))
+            {
+                wanted.push(value);
+            }
+        }
+    }
+    for number in wanted.into_iter().take(MAX_WINDCHILL_LOOKUPS) {
+        match crate::windchill::mirror::resolve(pool, wc, kind, &number).await {
+            Ok(_) | Err(AppError::NotFound(_)) | Err(AppError::Validation(_)) => {}
+            // Windchill down: say so, rather than reporting every row as unmatched
+            Err(e) => return Err(e),
+        }
+    }
+    Ok(())
+}
+
 pub async fn run_import(
     pool: &PgPool,
     actor: &Actor,
@@ -200,8 +258,10 @@ pub async fn run_import(
     sheet: &ParsedSheet,
     options: &ImportOptions,
     dry_run: bool,
+    windchill: Option<&crate::windchill::WindchillClient>,
 ) -> AppResult<ImportResult> {
     let item_type = get_item_type_by_slug(pool, slug).await?;
+    crate::windchill::ensure_writable(&item_type)?;
     let fields = get_fields_for_type(pool, item_type.id).await?;
     let user_ids = item_type.id_mode == ID_MODE_USER;
 
@@ -255,7 +315,10 @@ pub async fn run_import(
     };
 
     let mut targets: HashMap<usize, LinkTargets> = HashMap::new();
-    for (_, fi) in &mapped {
+    for (col, fi) in &mapped {
+        if let (Some(wc), "record_link") = (windchill, fields[*fi].data_type.as_str()) {
+            mirror_windchill_numbers(pool, wc, sheet, *col, &fields[*fi]).await?;
+        }
         if fields[*fi].data_type == "record_link" {
             targets.insert(*fi, LinkTargets::load(pool, &fields[*fi]).await?);
         }

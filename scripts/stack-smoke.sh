@@ -27,6 +27,10 @@ echo "== health and API through nginx"
 curl -fsS "$base/api/health" | grep -q '"db":"ok"' || fail "health"
 curl -fsS "$base/api/item-types" >/dev/null || fail "item-types"
 
+echo "== Windchill (stand-in) connected and referenced by the demo parts"
+curl -fsS "$base/api/windchill/status" | grep -q '"enabled":true' || fail "windchill status"
+curl -fsS "$base/api/item-types/windchill-parts" >/dev/null || fail "windchill parts table"
+
 echo "== only web is published"
 # `docker compose port` prints ":0" (exit 0) for an exposed but unpublished port,
 # so check the host side of each publisher instead.
@@ -38,7 +42,7 @@ web_ports="$(docker compose ps web --format '{{range .Publishers}}{{if .Publishe
 [ -n "${web_ports// /}" ] || fail "web is not published"
 
 echo "== non-root"
-for s in api web backup; do
+for s in api web backup windchill-mock; do
     user="$(docker compose exec -T "$s" id -u | tr -d '[:space:]')"
     [ "$user" != 0 ] || fail "$s runs as root"
 done

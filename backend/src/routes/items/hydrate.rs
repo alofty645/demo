@@ -150,7 +150,11 @@ pub(crate) async fn hydrate_item(
             "display_value": display_value,
             "target_type_slug": target_type.slug,
             "is_suspect": link.is_suspect,
-            "pinned_target_revision": link.pinned_target_revision
+            "pinned_target_revision": link.pinned_target_revision,
+            // Windchill references: the object's page, and what changed there
+            // when the change flagged this link suspect
+            "target_external_url": target.external_url,
+            "windchill_change": link.metadata.get("windchill_change").cloned().unwrap_or(serde_json::Value::Null)
         });
 
         // Multi-record fields hydrate to an array in link order
@@ -185,6 +189,8 @@ pub(crate) async fn hydrate_item(
         lookups: serde_json::Value::Object(lookups),
         created_at: item.created_at,
         updated_at: item.updated_at,
+        external_id: item.external_id,
+        external_url: item.external_url,
     })
 }
 

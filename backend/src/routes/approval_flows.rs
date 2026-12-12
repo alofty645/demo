@@ -107,7 +107,7 @@ async fn type_by_slug(conn: &mut PgConnection, slug: &str) -> AppResult<ItemType
 pub async fn list_flows(State(pool): State<PgPool>) -> AppResult<Json<Vec<ApprovalFlow>>> {
     let mut conn = pool.acquire().await?;
     let types = sqlx::query_as::<_, ItemType>(&format!(
-        "SELECT {} FROM item_types ORDER BY name",
+        "SELECT {} FROM item_types WHERE NOT is_external ORDER BY name",
         ITEM_TYPE_COLUMNS
     ))
     .fetch_all(&mut *conn)

@@ -15,6 +15,7 @@ A graph-native, low-code Product Lifecycle Management platform for engineers to 
 ├── scripts/restore.sh        # Restore a dump (refuses non-empty DB without --force)
 ├── docs/restore-drill.md     # Backup/restore drill steps and last result
 ├── docs/entra-id-setup.md    # IT guide: Entra app registration, roles, env vars
+├── docs/windchill-setup.md   # IT/Windchill admin guide: WRS, service account, env vars, guesses
 ├── scripts/mock-entra/       # Dev-only mock Entra ID (node, localhost) for trying sign-in
 ├── backend/
 │   ├── Cargo.toml
@@ -32,7 +33,9 @@ A graph-native, low-code Product Lifecycle Management platform for engineers to 
 │   │   ├── 0009_approval_flows_notifications.sql
 │   │   ├── 0010_entra_sign_in.sql
 │   │   ├── 0011_saved_views.sql
-│   │   └── 0012_date_columns_and_charts.sql
+│   │   ├── 0012_multi_table_baselines.sql
+│   │   ├── 0013_windchill.sql
+│   │   └── 0014_date_columns_and_charts.sql
 │   ├── src/
 │   │   ├── main.rs           # Thin entrypoint
 │   │   ├── lib.rs            # Router builder, app state
@@ -48,6 +51,8 @@ A graph-native, low-code Product Lifecycle Management platform for engineers to 
 │   │   ├── audit.rs          # audit_logs / outbox_events row helpers
 │   │   ├── actor.rs          # Actor extractor: signed-in user, or X-Acting-As in demo mode
 │   │   ├── auth.rs           # AUTH_MODE demo|entra, Entra token checks, sign-in middleware
+│   │   ├── windchill/        # config (env), client (WRS OData, GET only), mirror, sync, mock
+│   │   ├── bin/mock-windchill.rs # Stand-in Windchill for demos and tests (compose profile)
 │   │   ├── routes/
 │   │   │   ├── mod.rs
 │   │   │   ├── health.rs
@@ -62,10 +67,12 @@ A graph-native, low-code Product Lifecycle Management platform for engineers to 
 │   │   │   ├── notifications.rs  # the acting user's notifications
 │   │   │   ├── users.rs
 │   │   │   ├── views.rs      # each person's saved grid views per table
+│   │   │   ├── windchill.rs  # status, search, resolve, sync, Windchill reference columns
 │   │   │   └── search.rs
 │   │   └── seed.rs           # Demo data seeder
 │   └── tests/
-│       └── graph_integrity_tests.rs
+│       ├── graph_integrity_tests.rs
+│       └── windchill_tests.rs
 └── frontend/
     ├── package.json
     ├── package-lock.json
@@ -84,6 +91,7 @@ A graph-native, low-code Product Lifecycle Management platform for engineers to 
         │   ├── grid/         # AG Grid config, Excel-style selection/fill/undo, views, status bar
         │   ├── dashboard/    # Table dashboard, chart builder, SVG charts
         │   ├── approvals/    # Diff view, flow steps
+        │   ├── windchill/    # WC mark, open-in-Windchill link, sync panel
         │   └── dialogs/      # AddColumn, NewTable, etc.
         └── routes/           # Page components
 ```
@@ -236,9 +244,10 @@ docker run --rm -v "$PWD/frontend:/app" -w /app node:22-alpine sh -c "npm ci && 
 
 ### Baselines
 - `POST /api/item-types/{slug}/baselines` `{ name, description?, item_ids? }` → summary; no `item_ids` = whole table at latest revisions (`scope: table`), else those records (`scope: selection`); 422 for empty name/ids or ids from another table, 409 for a name the table already uses (case-insensitive)
-- `GET /api/baselines?type=<slug>` → summaries newest first: `{ id, name, description, scope, type_slug, type_name, type_icon, record_count, created_by, created_at }`
-- `GET /api/baselines/{id}` → summary + `fields` + `entries: [{ item_id, item_code, revision, lifecycle_state, label, properties, links }]`
-- `GET /api/baselines/{id}/compare` → `{ baseline, counts: { changed, added, removed, unchanged }, rows: [{ item_code, label, status, baseline, current, changes }] }`; each record against its latest revision; `added` only for `table` scope
+- `POST /api/baselines` `{ name, description?, tables: [slug] }` → several whole tables (`scope: tables`, `type_*` null); one table = an ordinary `table` baseline; 422 no/unknown tables, 409 a name another multi-table baseline uses
+- `GET /api/baselines?type=<slug>` → summaries newest first (with `type`, those that include that table): `{ id, name, description, scope, type_slug, type_name, type_icon, tables: [{ slug, name, icon, record_count }], record_count, created_by, created_at }`
+- `GET /api/baselines/{id}` → summary + `columns: [{ slug, fields }]` + `entries: [{ item_id, type_slug, item_code, revision, lifecycle_state, label, properties, links }]`
+- `GET /api/baselines/{id}/compare` → `{ baseline, counts: { changed, added, removed, unchanged }, tables: [{ slug, name, icon, counts }], rows: [{ type_slug, type_name, item_code, label, status, baseline, current, changes }] }`; rows grouped by table (by name); each record against its latest revision; `added` for `table` and `tables` scope
 - Saving writes one `BASELINE` audit row per record (comment = baseline name) and one `BASELINE_CREATED` outbox event
 
 ### Approvals, approval flows, notifications
@@ -253,6 +262,19 @@ docker run --rm -v "$PWD/frontend:/app" -w /app node:22-alpine sh -c "npm ci && 
 ### Links
 - `POST /api/links/{id}/clear-suspect` → clear suspect flag on link
 - `GET /api/graph?focus=<id>&depth=1..6` → relationship map `{ focus, depth, tables, nodes: [{ id, item_code, revision, label, lifecycle_state, type_slug, distance, suspect_links }], edges: [{ id, source, target, field_key, field_name, is_suspect, pinned_target_revision }], suspect_count, truncated }`; nodes are latest revisions, a link to an older revision lands on its record's latest; no `focus` = every record (max 600), with `focus` = records within `depth` links either way (default 2); 400 bad depth, 404 unknown focus
+
+### Windchill (read-only; off unless `WINDCHILL_URL` is set)
+- Env: `WINDCHILL_URL` (…/Windchill), `WINDCHILL_USER`, `WINDCHILL_PASSWORD` (both required with the URL), optional `WINDCHILL_LINK_URL`, `WINDCHILL_ODATA_PATH` (default `servlet/odata`), `WINDCHILL_SYNC_MINUTES` (default 60, 0 = manual only), `WINDCHILL_TIMEOUT_SECS` (default 20); bad values fail startup
+- Each Windchill object is a read-only record in table `windchill-parts` | `windchill-documents` | `windchill-change-notices` (`is_external`, `external_source` `windchill:<kind>`, `item_code` = number, `external_id` = Windchill ID, `external_url` = deep link, state Released); columns `name, wc_revision, state, wc_created_by, wc_modified_by, wc_modified, change_notice` (no `change_notice` on change notices). Writes to these tables (edit, revise, submit, import, column changes) = 409 `RECORD_LOCKED`
+- `GET /api/windchill/status` → `{ enabled, server, sync_minutes, running, last_run, recent_runs, tables: [{ kind, slug, name, record_count }] }`
+- `GET /api/windchill/search?type=part|document|change_notice&q=&limit=` → `[{ kind, number, name, revision, state, url, item_id }]` (live from Windchill; `item_id` set once copied in)
+- `POST /api/windchill/resolve` `{ type, number }` → copies one object in (or refreshes it): `{ item_id, created, changes, flagged_links }`; 422 bad number, 404 not in Windchill
+- `POST /api/windchill/sync` → 202 `{ run_id }` (background), 409 while one runs; `GET /api/windchill/runs/{id}` → `{ status: running|ok|partial|failed, checked, changed, flagged_links, missing, errors, message, details }`
+- `POST /api/item-types/{slug}/windchill-columns` `{ name, type, show: [column keys], allow_multiple? }` → a `record_link` to the Windchill table plus one lookup per `show` key ("{name} {column}")
+- A sync that changes `wc_revision` or `state` marks inbound links suspect (`metadata.windchill_change`, MARK_SUSPECT audit with reason `windchill_changed`, suspect notification); hydrated links carry `target_external_url` and `windchill_change`
+- Import resolves unknown numbers in a Windchill link column from Windchill (max 500 per file)
+- Windchill off: these routes return 409; unreachable/refused: 502 `WINDCHILL_UNAVAILABLE`
+- Stand-in: `windchill-mock` service (profile `windchill-mock`, on in `.env.example`), 127.0.0.1:8090, demo page `/Windchill/app/`
 
 ### Backups
 ```bash
@@ -272,7 +294,7 @@ scripts/restore.sh <dump-name> [--force]                   # restore (see docs/r
 }
 ```
 
-Status codes: 400 (malformed), 401 (`UNAUTHORIZED`, entra mode), 403 (`FORBIDDEN`), 404 (not found), 408 (`TIMEOUT`, over 30 s), 409 (conflict), 413 (`PAYLOAD_TOO_LARGE`, body over 1 MB; import 10 MB via `IMPORT_BODY_LIMIT`), 422 (validation), 500 (`INTERNAL_ERROR`, message always "Internal server error"), 503 (`SERVICE_UNAVAILABLE`, Entra keys unreachable)
+Status codes: 400 (malformed), 401 (`UNAUTHORIZED`, entra mode), 403 (`FORBIDDEN`), 404 (not found), 408 (`TIMEOUT`, over 30 s), 409 (conflict), 413 (`PAYLOAD_TOO_LARGE`, body over 1 MB; import 10 MB via `IMPORT_BODY_LIMIT`), 422 (validation), 500 (`INTERNAL_ERROR`, message always "Internal server error"), 502 (`WINDCHILL_UNAVAILABLE`), 503 (`SERVICE_UNAVAILABLE`, Entra keys unreachable)
 
 ## Decisions
 
@@ -324,3 +346,9 @@ Status codes: 400 (malformed), 401 (`UNAUTHORIZED`, entra mode), 403 (`FORBIDDEN
 | 2026-12-12 | Undo/redo replays the person's own grid edits through the normal PATCH/bulk endpoints, and refuses a step when a cell no longer holds the value it expects | Locks, column rules, edit conflicts and the audit trail apply to undo too; it never overwrites someone else's later change |
 | 2026-12-12 | Saved views are personal settings (`saved_views`), with no audit or outbox rows; the last view used per table is remembered in the browser | They change how one person sees data, not the data; nothing for Windchill sync |
 | 2026-12-12 | Entra users matched by `oid`, created on first sign-in; role from app roles (`PLM.Engineer`/`PLM.Approver`) on every request | IT stays the source of truth for roles; no user admin screen needed |
+| 2026-12-12 | Multi-table baselines list their tables in `baseline_tables` and have no owning `item_type_id`; single-table baselines keep theirs | Existing per-table name uniqueness and API stay as they were; a product baseline reports records added to any of its tables |
+| 2026-12-12 | Windchill objects are mirrored as read-only records in per-kind Windchill tables; app records refer to them with ordinary `record_link` columns | Lookups, dashboards, baselines, the map and suspect links work on Windchill data unchanged; invariant 2 holds |
+| 2026-12-12 | Windchill sync is read-only (GET via WRS OData, basic auth service account), scheduled plus on demand, one run at a time via `windchill_sync_lease` | Windchill stays the master; no write access to request from IT |
+| 2026-12-12 | A Windchill revision or state change marks inbound links suspect through `graph_engine::mark_suspect_for_external_change`; other field changes only update the copy | Reuses the existing review/clear flow; name or owner edits don't need engineering review |
+| 2026-12-12 | Sync writes are attributed to a "Windchill sync" system actor (`changed_by_id` NULL) | Every change still has an audit row without inventing a user |
+| 2026-12-12 | Windchill is off unless `WINDCHILL_URL` is set; bad settings fail startup; the stand-in mock is a separate binary in the API image under a compose profile | Same pattern as `AUTH_MODE`; demos and CI exercise the real client code path |

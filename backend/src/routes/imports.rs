@@ -4,7 +4,7 @@ use axum::{
     extract::{Multipart, Path, Query, State},
     http::header,
     response::{IntoResponse, Response},
-    Json,
+    Extension, Json,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -59,6 +59,7 @@ pub async fn import_items(
     State(pool): State<PgPool>,
     Path(slug): Path<String>,
     Query(query): Query<ImportQuery>,
+    Extension(windchill): Extension<crate::windchill::WindchillState>,
     actor: Actor,
     multipart: Multipart,
 ) -> AppResult<Response> {
@@ -74,7 +75,16 @@ pub async fn import_items(
     let csv = query.format.as_deref() == Some("problems_csv");
     // The problem list is always a dry run: nothing is saved twice
     let dry_run = csv || query.dry_run.unwrap_or(true);
-    let result = run::run_import(&pool, &actor, &slug, &sheet, &options, dry_run).await?;
+    let result = run::run_import(
+        &pool,
+        &actor,
+        &slug,
+        &sheet,
+        &options,
+        dry_run,
+        windchill.0.as_deref(),
+    )
+    .await?;
 
     if csv {
         let item_type = get_item_type_by_slug(&pool, &slug).await?;

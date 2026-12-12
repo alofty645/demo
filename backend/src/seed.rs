@@ -20,7 +20,10 @@ use sqlx::PgPool;
 use tower::ServiceExt;
 use tracing::info;
 
+use std::sync::Arc;
+
 use crate::error::AppResult;
+use crate::windchill::WindchillClient;
 
 const SAM: &str = "00000000-0000-7000-8000-000000000001";
 const PRIYA: &str = "00000000-0000-7000-8000-000000000002";
@@ -30,19 +33,28 @@ const JORDAN: &str = "00000000-0000-7000-8000-000000000004";
 /// Seed the demo data if the database has no tables yet. A session advisory
 /// lock keeps two starting API containers from seeding twice.
 pub async fn run_seeder(pool: &PgPool) -> AppResult<()> {
+    run_seeder_with(pool, None).await
+}
+
+/// [`run_seeder`] with a Windchill connection: the demo Parts then refer to
+/// their Windchill parts (when Windchill answers within about half a minute).
+pub async fn run_seeder_with(
+    pool: &PgPool,
+    windchill: Option<Arc<WindchillClient>>,
+) -> AppResult<()> {
     let mut lock = pool.acquire().await?;
     sqlx::query("SELECT pg_advisory_lock(1)")
         .execute(&mut *lock)
         .await?;
-    let result = seed_if_empty(pool).await;
+    let result = seed_if_empty(pool, windchill).await;
     sqlx::query("SELECT pg_advisory_unlock(1)")
         .execute(&mut *lock)
         .await?;
     result
 }
 
-async fn seed_if_empty(pool: &PgPool) -> AppResult<()> {
-    let count: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM item_types")
+async fn seed_if_empty(pool: &PgPool, windchill: Option<Arc<WindchillClient>>) -> AppResult<()> {
+    let count: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM item_types WHERE NOT is_external")
         .fetch_one(pool)
         .await?;
     if count > 0 {
@@ -50,11 +62,38 @@ async fn seed_if_empty(pool: &PgPool) -> AppResult<()> {
         return Ok(());
     }
     info!("Seeding database with demo data...");
-    let api = Api(crate::build_router(pool.clone()));
-    seed(&api).await?;
+    let windchill = match windchill {
+        Some(wc) if wait_for_windchill(&wc).await => Some(wc),
+        Some(_) => {
+            tracing::warn!(
+                "Windchill didn't answer; seeding the demo without Windchill references"
+            );
+            None
+        }
+        None => None,
+    };
+    let with_windchill = windchill.is_some();
+    let api = Api(crate::build_router_with(
+        pool.clone(),
+        crate::auth::AuthMode::Demo,
+        crate::windchill::WindchillState(windchill),
+    ));
+    seed(&api, with_windchill).await?;
     spread_history(pool).await?;
     info!("Demo data seeded");
     Ok(())
+}
+
+/// The stand-in Windchill starts alongside the API; give it a moment.
+async fn wait_for_windchill(wc: &WindchillClient) -> bool {
+    for attempt in 0..15 {
+        match wc.ping().await {
+            Ok(()) => return true,
+            Err(e) if attempt == 14 => tracing::warn!("Windchill check failed: {e}"),
+            Err(_) => tokio::time::sleep(std::time::Duration::from_secs(2)).await,
+        }
+    }
+    false
 }
 
 struct Api(Router);
@@ -177,7 +216,7 @@ const SUPPLIERS: [(&str, &str, &str, f64, &str); 8] = [
 ];
 
 /// A part family: (ID prefix, start number, material, supplier indexes, names)
-type PartFamily = (
+pub(crate) type PartFamily = (
     &'static str,
     u32,
     &'static str,
@@ -185,7 +224,7 @@ type PartFamily = (
     [&'static str; 12],
 );
 
-const PART_FAMILIES: [PartFamily; 5] = [
+pub(crate) const PART_FAMILIES: [PartFamily; 5] = [
     (
         "BRK",
         1001,
@@ -288,7 +327,11 @@ const PART_FAMILIES: [PartFamily; 5] = [
     ),
 ];
 
-async fn seed(api: &Api) -> AppResult<()> {
+/// Parts with this index within their family have no Windchill reference
+/// yet, so the demo can add one.
+const NOT_IN_WINDCHILL_YET: usize = 11;
+
+async fn seed(api: &Api, windchill: bool) -> AppResult<()> {
     // ---------------------------------------------------------------- Suppliers
     let suppliers_table = api
         .table(json!({
@@ -339,6 +382,43 @@ async fn seed(api: &Api) -> AppResult<()> {
         }))
         .await?;
 
+    // Windchill is the master for parts: each row refers to its Windchill part,
+    // with the revision, state and latest change notice read from there
+    let mut wc_parts: std::collections::HashMap<String, Value> = Default::default();
+    if windchill {
+        api.post(
+            "/api/item-types/parts/windchill-columns",
+            SAM,
+            json!({ "name": "Windchill part", "type": "part",
+                    "show": ["wc_revision", "state", "change_notice"] }),
+        )
+        .await?;
+        for (prefix, start, _, _, names) in PART_FAMILIES.iter() {
+            for n in 0..names.len() {
+                if n == NOT_IN_WINDCHILL_YET {
+                    continue;
+                }
+                let code = format!("{}-{}", prefix, start + n as u32);
+                let hit = api
+                    .post(
+                        "/api/windchill/resolve",
+                        SAM,
+                        json!({ "type": "part", "number": code }),
+                    )
+                    .await?;
+                wc_parts.insert(code, hit["item_id"].clone());
+            }
+        }
+        // Analysis over Windchill data, which Windchill itself doesn't make easy
+        api.post(
+            "/api/item-types/windchill-parts/dashboard/charts",
+            SAM,
+            json!({ "title": "Windchill parts by lifecycle state", "kind": "bar",
+                    "config": { "group_by": "state", "measure": "count" } }),
+        )
+        .await?;
+    }
+
     let mut parts: Vec<Value> = Vec::new();
     for (f, (prefix, start, material, sup, names)) in PART_FAMILIES.iter().enumerate() {
         for (n, name) in names.iter().enumerate() {
@@ -367,12 +447,15 @@ async fn seed(api: &Api) -> AppResult<()> {
                 linked.push(&suppliers[sup[1]]);
             }
             let actor = [SAM, JORDAN, SAM, JORDAN, SAM][f];
+            let mut links = json!({ "approved_suppliers": ids(&linked) });
+            if let Some(wc_id) = wc_parts.get(&code) {
+                links["windchill_part"] = wc_id.clone();
+            }
             let part = api
                 .record(
                     "parts",
                     actor,
-                    json!({ "item_code": code, "properties": props,
-                            "links": { "approved_suppliers": ids(&linked) } }),
+                    json!({ "item_code": code, "properties": props, "links": links }),
                 )
                 .await?;
             parts.push(part);

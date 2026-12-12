@@ -207,6 +207,7 @@ pub async fn create_field(
     Json(input): Json<CreateFieldDefinition>,
 ) -> AppResult<Json<FieldWithViolations>> {
     let item_type = get_item_type_by_slug(&pool, &slug).await?;
+    crate::windchill::ensure_writable(&item_type)?;
 
     let mut tx = pool.begin().await?;
 
@@ -249,6 +250,7 @@ pub async fn update_field(
     Json(input): Json<UpdateFieldDefinition>,
 ) -> AppResult<Json<FieldWithViolations>> {
     let item_type = get_item_type_by_slug(&pool, &slug).await?;
+    crate::windchill::ensure_writable(&item_type)?;
 
     let mut tx = pool.begin().await?;
     let field = sqlx::query_as::<_, FieldDefinition>(&format!(
@@ -353,7 +355,7 @@ pub async fn update_field(
     }))
 }
 
-async fn create_field_internal(
+pub(crate) async fn create_field_internal(
     tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
     item_type_id: Uuid,
     input: CreateFieldDefinition,
@@ -475,6 +477,7 @@ pub async fn delete_field(
     _actor: Actor,
 ) -> AppResult<axum::http::StatusCode> {
     let item_type = get_item_type_by_slug(&pool, &slug).await?;
+    crate::windchill::ensure_writable(&item_type)?;
 
     let field = sqlx::query_as::<_, FieldDefinition>(&format!(
         "SELECT {} FROM field_definitions WHERE id = $1 AND item_type_id = $2",

@@ -1,5 +1,6 @@
 import type {
   ItemTypeWithFields,
+  FieldDefinition,
   HydratedItem,
   HydratedItemWithType,
   ItemGraph,
@@ -34,6 +35,7 @@ import type {
   BaselineDetail,
   BaselineCompare,
   CreateBaseline,
+  CreateMultiBaseline,
   RelationshipGraph,
   ApprovalFlow,
   ApprovalFlowStepInput,
@@ -41,6 +43,11 @@ import type {
   NotificationList,
   GridViewState,
   SavedView,
+  WindchillColumnInput,
+  WindchillHit,
+  WindchillKind,
+  WindchillResolved,
+  WindchillStatus,
 } from './types'
 import { getActorId } from '@/lib/actor'
 import { accessToken, authMode, signIn } from '@/lib/auth'
@@ -253,6 +260,16 @@ export async function listBaselines(typeSlug?: string): Promise<BaselineSummary[
 
 export async function createBaseline(slug: string, data: CreateBaseline): Promise<BaselineSummary> {
   const response = await apiFetch(`${API_BASE}/item-types/${slug}/baselines`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(data),
+  })
+  return handleResponse(response)
+}
+
+/** One baseline across several whole tables (a product). */
+export async function createMultiBaseline(data: CreateMultiBaseline): Promise<BaselineSummary> {
+  const response = await apiFetch(`${API_BASE}/baselines`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(data),
@@ -613,4 +630,53 @@ export async function deleteView(slug: string, id: string): Promise<void> {
     method: 'DELETE',
   })
   await handleResponse(response)
+}
+
+// Windchill references (read-only)
+
+export async function getWindchillStatus(): Promise<WindchillStatus> {
+  const response = await apiFetch(`${API_BASE}/windchill/status`)
+  return handleResponse(response)
+}
+
+/** Live search in Windchill (numbers starting with, or names containing, the text). */
+export async function searchWindchill(
+  kind: WindchillKind,
+  query: string,
+  limit = 20
+): Promise<WindchillHit[]> {
+  const params = new URLSearchParams({ type: kind, q: query, limit: String(limit) })
+  const response = await apiFetch(`${API_BASE}/windchill/search?${params}`)
+  return handleResponse(response)
+}
+
+/** Reads one object from Windchill and returns the record that mirrors it here. */
+export async function resolveWindchill(
+  kind: WindchillKind,
+  number: string
+): Promise<WindchillResolved> {
+  const response = await apiFetch(`${API_BASE}/windchill/resolve`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ type: kind, number }),
+  })
+  return handleResponse(response)
+}
+
+/** Starts a sync in the background; poll the status for its progress. */
+export async function startWindchillSync(): Promise<{ run_id: string }> {
+  const response = await apiFetch(`${API_BASE}/windchill/sync`, { method: 'POST' })
+  return handleResponse(response)
+}
+
+export async function createWindchillColumn(
+  slug: string,
+  data: WindchillColumnInput
+): Promise<FieldDefinition[]> {
+  const response = await apiFetch(`${API_BASE}/item-types/${slug}/windchill-columns`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(data),
+  })
+  return handleResponse(response)
 }

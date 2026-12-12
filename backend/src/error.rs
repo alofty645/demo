@@ -35,6 +35,11 @@ pub enum AppError {
     #[error("Service unavailable: {0}")]
     Unavailable(String),
 
+    /// Windchill (or another system the app reads from) failed or refused.
+    /// The message is safe to show: it never carries credentials.
+    #[error("Upstream error: {0}")]
+    Upstream(String),
+
     /// The record changed since the client loaded it.
     #[error("Edit conflict")]
     EditConflict {
@@ -76,6 +81,12 @@ impl IntoResponse for AppError {
             AppError::Unavailable(msg) => (
                 StatusCode::SERVICE_UNAVAILABLE,
                 "SERVICE_UNAVAILABLE",
+                msg.clone(),
+                None,
+            ),
+            AppError::Upstream(msg) => (
+                StatusCode::BAD_GATEWAY,
+                "WINDCHILL_UNAVAILABLE",
                 msg.clone(),
                 None,
             ),

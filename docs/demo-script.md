@@ -1,4 +1,4 @@
-# Executive demo script (20 minutes)
+# Executive demo script (23 minutes)
 
 The story: **engineering data lives in spreadsheets today. Here it lives in linked
 tables that check themselves, record who changed what, and cannot be changed
@@ -11,10 +11,15 @@ behind the approver's back.** Three acts, one per executive theme.
 2. Have `demo/messy-parts-list.xlsx` ready in a Downloads folder.
 3. Open a second browser tab on the same address (for Act 2).
 4. Top right should read **Acting as: Sam Lee, Design Engineer**.
-5. Save the baseline Act 3 compares against: open **Parts**, tab
-   **Table**, click **Save baseline**, name it `Design review 1`, *Why:* `Parts list as reviewed
-   with the customer`, click **Save baseline of 60 records**. (Do it before Act 1,
-   so everything the demo changes shows up against it.)
+5. Save the baseline Act 3 compares against: **Baselines** (sidebar) → **Save a
+   baseline** → **All tables (whole product)**, name it `HX-200 design review`,
+   *Why:* `Product as reviewed with the customer`, click **Save baseline of 169
+   records** (113 of the product's own plus the 56 Windchill parts, so the baseline also
+   records which Windchill revision each part was at). (Do it before Act 1, so everything the demo changes shows up
+   against it.)
+6. For Act 3b, open a third tab on the stand-in Windchill at
+   <http://localhost:8090/Windchill/app/> (it starts with the stack and lists the demo
+   parts, drawings and change notices).
 
 The demo data is one product, the HX-200 pump skid: 8 Suppliers, 60 Parts,
 10 Assemblies, 15 Requirements and 20 Tests, linked to each other, in a mix of
@@ -144,15 +149,48 @@ for one part or for the whole list."
    7.9 → 8.3. Click **Open** on Rev A to show it is still there, read-only.
    **Say:** "Every revision is kept, with who started it and who signed it off,
    and you can see the difference between any two."
-2. **Baselines** (sidebar) → **Design review 1**, saved before the demo started.
-   *Compare with today* lists everything that moved since: the 100 imported parts
-   under **Added since**, and under **Changed** the two drawing numbers fixed by
-   paste and the weight changed in Act 2, each with the value then and now.
-   **Say:** "This is the parts list as the customer saw it at the review, and
-   every change made since. That question takes days to answer from emailed
-   spreadsheets."
-3. Click **Records in the baseline**: the frozen list, every part at the revision
-   and values it had, even the Drafts that have been edited since.
+2. **Baselines** (sidebar) → **HX-200 design review**, saved before the demo
+   started. It spans all five tables. *Compare with today* opens with one line per
+   table, then the differences grouped by table. Under **Parts**: the 100
+   imported parts under **Added since**, and under **Changed** the two drawing
+   numbers fixed by paste and the weight changed in Act 2, each with the value
+   then and now. Tables nobody touched say *no differences*.
+   **Say:** "This is the whole product as the customer saw it at the review:
+   parts, assemblies, requirements, tests and suppliers, and every change made
+   since. That question takes days to answer from emailed spreadsheets."
+3. Click **Records in the baseline**: the frozen lists, table by table, every
+   record at the revision and values it had, even Drafts edited since.
+   *Optional:* a single table can be baselined on its own from the **Save
+   baseline** button on its **Table** tab, or just the rows a filter shows.
+
+## Act 3b: Working alongside Windchill (3 min)
+
+**Say:** "Windchill stays the master for parts and change notices. This app reads
+from it, so engineers can work with that data next to their own, and it tells them
+when Windchill moves underneath them."
+
+1. **Parts**, tab **Table**. Scroll right to **Windchill part**: each row carries a
+   **WC** chip with the Windchill number and name, plus its Windchill revision,
+   state and latest change notice. The arrow opens the part in Windchill.
+   **Say:** "One click from the row to the master record. Nobody retypes it."
+2. **BRK-1012** (a Draft) has no Windchill part yet: double-click its empty
+   **Windchill part** cell and type `BRK-1012`: the search is live against Windchill.
+   Pick the hit. **Say:** "Paste or search a Windchill number; the app pulls
+   in the fields you chose."
+3. In the Windchill tab, click **BRK-1002** in the Parts list and click **New revision (with change
+   notice)**. It moves to revision B.1, state In Work, change notice CN-24113.
+4. Back in the app, sidebar under **Windchill**, click **Sync now**. In a second:
+   *1 changed, 1 link flagged for review*. Click the status line to see what moved.
+   **BRK-1002**'s chip now shows the amber suspect flag.
+   **Say:** "Windchill changed the part. Every record here that depends on it is
+   flagged, with what changed, before anyone builds on stale data."
+5. Eye on **BRK-1002**: *Changed in Windchill: state Released → In Work, revision
+   A.2 → B.1*. Sam's bell has the same message. Click **Clear** once reviewed.
+   (A record with an open suspect link can't be submitted for approval.)
+6. **Windchill Parts** (sidebar): the read-only copy, with its own dashboard
+   (*Windchill parts by lifecycle state*). Its cells can't be edited here.
+   **Say:** "The same charts, baselines and relationship map work on Windchill data,
+   without changing how Windchill is run."
 
 ## Act 4: Security and control (6 min)
 
@@ -206,12 +244,15 @@ can quietly change, and a record of who did what."
 
 - **Numbers differ from the script:** the data isn't fresh. Run
   `docker compose down -v && docker compose up -d --build` and reload.
+- **Windchill section missing or Sync now fails:** the stand-in isn't running. Check
+  `docker compose ps windchill-mock` and that `.env` has the `WINDCHILL_*` lines from
+  `.env.example`.
 - **Import says the table has no column called …:** the file was edited; use the
   committed `demo/messy-parts-list.xlsx` (rebuild it with `python3 demo/make_messy.py`).
 - **A table opens on charts, not rows:** that's its Dashboard; the **Table** tab
   next to the name has the grid. Links from Data quality and Activity open the grid.
 - **Baseline shows no differences:** it was saved after the demo changes, or not
-  at all. Save `Design review 2` now, make one change (Act 2 step 3) and compare.
+  at all. Save `HX-200 design review 2` now, make one change (Act 2 step 3) and compare.
 - **Paste does nothing:** click a cell first (paste starts at the top-left cell
   of the selection) and make sure the cell isn't being edited.
 - **The grid is missing columns or sorted oddly:** a saved view is open. Pick

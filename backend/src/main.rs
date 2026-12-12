@@ -1,4 +1,10 @@
-use plm_api::{auth::AuthMode, build_router_with_auth, seed};
+use std::sync::Arc;
+
+use plm_api::{
+    auth::AuthMode,
+    build_router_with, seed,
+    windchill::{self, WindchillClient, WindchillConfig, WindchillState},
+};
 use sqlx::postgres::PgPoolOptions;
 use std::env;
 use tracing::info;
@@ -21,6 +27,21 @@ async fn main() -> anyhow::Result<()> {
     // Bad sign-in settings stop startup rather than falling back to demo mode.
     let auth_mode = AuthMode::from_env()?;
     info!("Sign-in mode: {}", auth_mode.name());
+    // Windchill is off unless WINDCHILL_URL is set; half-set settings stop startup.
+    let windchill = match WindchillConfig::from_env()? {
+        Some(config) => {
+            info!(
+                "Windchill: {} as {} (read-only)",
+                config.server_label(),
+                config.username
+            );
+            Some(Arc::new(WindchillClient::new(config)?))
+        }
+        None => {
+            info!("Windchill: off (WINDCHILL_URL not set)");
+            None
+        }
+    };
 
     info!("Connecting to database...");
 
@@ -38,10 +59,15 @@ async fn main() -> anyhow::Result<()> {
     info!("Migrations complete");
 
     // Run seeder
-    seed::run_seeder(&pool).await?;
+    seed::run_seeder_with(&pool, windchill.clone()).await?;
+
+    if let Some(wc) = &windchill {
+        windchill::ensure_tables(&pool).await?;
+        windchill::sync::spawn_scheduler(pool.clone(), wc.clone());
+    }
 
     // Build router
-    let app = build_router_with_auth(pool, auth_mode);
+    let app = build_router_with(pool, auth_mode, WindchillState(windchill));
 
     // Start server
     let listener = tokio::net::TcpListener::bind(&bind_addr).await?;
