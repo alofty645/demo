@@ -1,4 +1,5 @@
 pub mod activity;
+pub mod baselines;
 pub mod dashboards;
 pub mod health;
 pub mod imports;

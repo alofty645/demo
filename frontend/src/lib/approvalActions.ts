@@ -12,6 +12,8 @@ function useInvalidateAfterDecision() {
       'items',
       'itemGraph',
       'itemAudit',
+      'itemRevisions',
+      'revisionCompare',
       'itemTypes',
       'approvals',
       'activity',

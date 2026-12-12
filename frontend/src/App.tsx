@@ -6,6 +6,8 @@ import { TableView } from '@/routes/TableView'
 import { ActivityView } from '@/routes/ActivityView'
 import { ApprovalsView } from '@/routes/ApprovalsView'
 import { QualityView } from '@/routes/QualityView'
+import { BaselinesView } from '@/routes/BaselinesView'
+import { BaselineView } from '@/routes/BaselineView'
 
 function App() {
   return (
@@ -17,6 +19,8 @@ function App() {
           <Route path="/activity" element={<ActivityView />} />
           <Route path="/approvals" element={<ApprovalsView />} />
           <Route path="/quality" element={<QualityView />} />
+          <Route path="/baselines" element={<BaselinesView />} />
+          <Route path="/baselines/:id" element={<BaselineView />} />
         </Routes>
       </Layout>
       <Toaster />

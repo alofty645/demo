@@ -40,6 +40,8 @@ import { Badge } from '@/components/ui/badge'
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
 import { ScrollArea } from '@/components/ui/scroll-area'
 import { WhereUsedSection } from '@/components/dialogs/WhereUsedSection'
+import { LifecycleBadge } from '@/components/LifecycleBadge'
+import { RevisionHistory } from '@/components/history/RevisionHistory'
 import { Separator } from '@/components/ui/separator'
 import {
   Sheet,
@@ -66,7 +68,6 @@ import {
 } from '@/components/ui/dialog'
 import { formatDate, cn, stringToColor } from '@/lib/utils'
 import { notifySaveRefused, relativeTime } from '@/lib/editConflict'
-import { lifecycleLabel } from '@/lib/lifecycle'
 import {
   actionLabel,
   actionVariant,
@@ -130,6 +131,8 @@ export function RecordInspectorSheet({ itemId, onClose }: RecordInspectorSheetPr
     queryClient.invalidateQueries({ queryKey: ['items'] })
     queryClient.invalidateQueries({ queryKey: ['itemGraph'] })
     queryClient.invalidateQueries({ queryKey: ['itemAudit'] })
+    queryClient.invalidateQueries({ queryKey: ['itemRevisions'] })
+    queryClient.invalidateQueries({ queryKey: ['revisionCompare'] })
     queryClient.invalidateQueries({ queryKey: ['itemTypes'] })
     queryClient.invalidateQueries({ queryKey: ['quality'] })
     queryClient.invalidateQueries({ queryKey: ['issueItems'] })
@@ -301,6 +304,10 @@ export function RecordInspectorSheet({ itemId, onClose }: RecordInspectorSheetPr
                 <TabsTrigger value="links" className="flex-1">
                   <LinkIcon className="h-4 w-4 mr-1" />
                   Links
+                </TabsTrigger>
+                <TabsTrigger value="revisions" className="flex-1">
+                  <GitBranch className="h-4 w-4 mr-1" />
+                  Revisions
                 </TabsTrigger>
                 <TabsTrigger value="audit" className="flex-1">
                   <History className="h-4 w-4 mr-1" />
@@ -515,6 +522,15 @@ export function RecordInspectorSheet({ itemId, onClose }: RecordInspectorSheetPr
                 </ScrollArea>
               </TabsContent>
 
+              <TabsContent value="revisions" className="flex-1 overflow-hidden">
+                <ScrollArea className="h-full pr-4">
+                  <RevisionHistory
+                    itemId={item.id}
+                    onOpenRevision={(id) => navigate(`/t/${item.item_type.slug}?item=${id}`)}
+                  />
+                </ScrollArea>
+              </TabsContent>
+
               <TabsContent value="audit" className="flex-1 overflow-hidden">
                 <ScrollArea className="h-full pr-4">
                   <div className="space-y-2 py-4">
@@ -616,22 +632,6 @@ export function RecordInspectorSheet({ itemId, onClose }: RecordInspectorSheetPr
         onConfirm={(comment) => item && rejectMutation.mutate({ id: item.id, comment })}
       />
     </Sheet>
-  )
-}
-
-function LifecycleBadge({ state }: { state: LifecycleState }) {
-  const variant =
-    state === 'Released'
-      ? 'success'
-      : state === 'Obsolete'
-        ? 'secondary'
-        : state === 'InReview'
-          ? 'warning'
-          : 'info'
-  return (
-    <Badge variant={variant} className="text-xs">
-      {lifecycleLabel(state)}
-    </Badge>
   )
 }
 

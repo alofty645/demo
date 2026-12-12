@@ -5,6 +5,7 @@ pub(crate) mod crud;
 pub(crate) mod hydrate;
 mod lifecycle;
 mod links;
+mod revisions;
 
 pub use audit::get_item_audit;
 pub use crud::{bulk_update_items, create_item, get_item, list_items, update_item};
@@ -13,3 +14,4 @@ pub use lifecycle::{
     submit_item,
 };
 pub use links::get_item_graph;
+pub use revisions::{compare_revisions, get_item_revisions};
