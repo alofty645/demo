@@ -15,8 +15,8 @@ COPY . .
 # Build
 RUN npm run build
 
-# Runtime stage
-FROM nginx:alpine
+# Runtime stage: nginx as an unprivileged user, listening on 8080
+FROM nginxinc/nginx-unprivileged:alpine
 
 # Copy nginx config
 COPY nginx.conf /etc/nginx/conf.d/default.conf
@@ -24,7 +24,6 @@ COPY nginx.conf /etc/nginx/conf.d/default.conf
 # Copy built assets
 COPY --from=builder /app/dist /usr/share/nginx/html
 
-# Expose port
-EXPOSE 80
+EXPOSE 8080
 
 CMD ["nginx", "-g", "daemon off;"]
