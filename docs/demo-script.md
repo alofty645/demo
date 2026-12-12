@@ -67,6 +67,9 @@ good that data is. This page can."
    supplier** already include them.
    **Say:** "Nobody built a report for this. Every table opens on its own
    dashboard, counted live from the records."
+   Click any bar in **Parts by material** (or a slice of the lifecycle pie): the
+   **Table** tab opens with just those parts and a *Showing N records where
+   Material is …* banner. **Show all records** clears it.
    *Build one live (30 seconds):* click **Add chart**, pick **Bar**, group by
    **Approved Suppliers**, show **Total of Weight kg**, click **Add chart**. The
    new chart lands at the end; the arrows move it, the pencil changes it.

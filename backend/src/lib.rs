@@ -98,6 +98,10 @@ pub fn build_router(pool: PgPool) -> Router {
             patch(routes::dashboards::update_chart).delete(routes::dashboards::delete_chart),
         )
         .route(
+            "/api/item-types/{slug}/dashboard/records",
+            get(routes::dashboards::bucket_records),
+        )
+        .route(
             "/api/item-types/{slug}/dashboard/order",
             put(routes::dashboards::reorder_charts),
         )

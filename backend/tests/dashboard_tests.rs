@@ -333,3 +333,47 @@ async fn test_removed_column_reports_problem(pool: PgPool) {
     .unwrap();
     assert_eq!(events, 1);
 }
+
+#[sqlx::test(migrations = "./migrations")]
+async fn test_records_behind_a_bucket(pool: PgPool) {
+    let app = fixture(pool).await;
+    let codes = |ids: Value| {
+        let app = app.clone();
+        async move {
+            let mut codes: Vec<String> = Vec::new();
+            for id in ids.as_array().unwrap() {
+                let item = get_item(&app, id.as_str().unwrap()).await;
+                codes.push(item["item_code"].as_str().unwrap().to_string());
+            }
+            codes.sort();
+            codes
+        }
+    };
+    let base = "/api/item-types/parts/dashboard/records";
+    let steel = get(&app, &format!("{}?group_by=material&key=Steel", base)).await;
+    assert_eq!(codes(steel).await, ["P-1", "P-2"]);
+    // No key = the blank bucket
+    let blank = get(&app, &format!("{}?group_by=material", base)).await;
+    assert_eq!(codes(blank).await, ["P-4"]);
+    // A multi-link record is in each of its targets' buckets
+    let acme = get(&app, &format!("{}?group_by=supplier&key=ACME", base)).await;
+    assert_eq!(codes(acme).await, ["P-1", "P-2"]);
+    let no_supplier = get(&app, &format!("{}?group_by=supplier", base)).await;
+    assert_eq!(codes(no_supplier).await, ["P-3"]);
+    let released = get(
+        &app,
+        &format!("{}?group_by=lifecycle_state&key=Released", base),
+    )
+    .await;
+    assert_eq!(codes(released).await, ["P-1"]);
+
+    let (status, _) = send(
+        &app,
+        Method::GET,
+        &format!("{}?group_by=nope&key=x", base),
+        None,
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+}

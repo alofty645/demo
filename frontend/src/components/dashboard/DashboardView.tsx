@@ -1,5 +1,5 @@
 import { useState } from 'react'
-import { Link } from 'react-router-dom'
+import { Link, useNavigate } from 'react-router-dom'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { toast } from 'sonner'
 import {
@@ -15,6 +15,7 @@ import {
 } from 'lucide-react'
 import { createChart, deleteChart, getDashboard, reorderCharts } from '@/api/client'
 import type {
+  ChartBucket,
   ChartInput,
   Dashboard,
   DashboardChartWithData,
@@ -277,6 +278,17 @@ function ChartCard({
   onMove: (dir: -1 | 1) => void
 }) {
   const [asTable, setAsTable] = useState(false)
+  const navigate = useNavigate()
+  // A bar or slice opens the Table tab showing just its records
+  const openBucket = (bucket: ChartBucket) => {
+    const params = new URLSearchParams({
+      view: 'table',
+      chart_by: (chart.config as GroupedChartConfig).group_by,
+      chart_label: bucket.label,
+    })
+    if (bucket.key !== null) params.set('chart_key', bucket.key)
+    navigate(`/t/${itemType.slug}?${params}`)
+  }
   const problem = 'problem' in chart.data ? chart.data.problem : null
   const group =
     chart.kind === 'line'
@@ -343,9 +355,9 @@ function ChartCard({
       ) : asTable ? (
         <GroupedTable data={chart.data as GroupedChartData} groupLabel={group ?? ''} />
       ) : chart.kind === 'pie' ? (
-        <PieChart data={chart.data as GroupedChartData} />
+        <PieChart data={chart.data as GroupedChartData} onSelect={openBucket} />
       ) : (
-        <BarChart data={chart.data as GroupedChartData} />
+        <BarChart data={chart.data as GroupedChartData} onSelect={openBucket} />
       )}
     </div>
   )
