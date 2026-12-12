@@ -3,7 +3,7 @@ import { useMutation, useQueryClient } from '@tanstack/react-query'
 import { useNavigate } from 'react-router-dom'
 import { toast } from 'sonner'
 import { createItemType } from '@/api/client'
-import type { CreateItemType, CreateFieldDefinition } from '@/api/types'
+import type { CreateItemType, CreateFieldDefinition, IdMode } from '@/api/types'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
@@ -23,6 +23,7 @@ import {
   SelectValue,
 } from '@/components/ui/select'
 import { X } from 'lucide-react'
+import { cn } from '@/lib/utils'
 
 interface NewTableDialogProps {
   open: boolean
@@ -47,6 +48,7 @@ export function NewTableDialog({ open, onOpenChange }: NewTableDialogProps) {
   const navigate = useNavigate()
   const [name, setName] = useState('')
   const [codePrefix, setCodePrefix] = useState('')
+  const [idMode, setIdMode] = useState<IdMode>('user')
   const [description, setDescription] = useState('')
   const [icon, setIcon] = useState('table')
   const [fields, setFields] = useState<CreateFieldDefinition[]>([])
@@ -70,6 +72,7 @@ export function NewTableDialog({ open, onOpenChange }: NewTableDialogProps) {
   const resetForm = () => {
     setName('')
     setCodePrefix('')
+    setIdMode('user')
     setDescription('')
     setIcon('table')
     setFields([])
@@ -110,14 +113,15 @@ export function NewTableDialog({ open, onOpenChange }: NewTableDialogProps) {
   const handleSubmit = () => {
     mutation.mutate({
       name,
-      code_prefix: codePrefix,
+      id_mode: idMode,
+      code_prefix: idMode === 'auto' ? codePrefix : undefined,
       description: description || undefined,
       icon,
       fields: fields.length > 0 ? fields : undefined,
     })
   }
 
-  const isValid = name.trim().length > 0 && codePrefix.length >= 2
+  const isValid = name.trim().length > 0 && (idMode === 'user' || codePrefix.length >= 2)
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
@@ -141,20 +145,48 @@ export function NewTableDialog({ open, onOpenChange }: NewTableDialogProps) {
               />
             </div>
 
-            <div className="grid grid-cols-2 gap-4">
-              <div className="grid gap-2">
-                <Label htmlFor="code_prefix">Code Prefix</Label>
-                <Input
-                  id="code_prefix"
-                  placeholder="e.g., EQP"
-                  value={codePrefix}
-                  onChange={(e) => setCodePrefix(e.target.value.toUpperCase())}
-                  maxLength={10}
-                />
-                <p className="text-xs text-muted-foreground">
-                  Items will be numbered {codePrefix || 'XXX'}-001, {codePrefix || 'XXX'}-002, etc.
-                </p>
+            <div className="grid gap-2">
+              <Label>Record IDs</Label>
+              <div className="grid grid-cols-2 gap-2" role="radiogroup" aria-label="Record IDs">
+                {(
+                  [
+                    ['user', 'Our own numbers', 'e.g. existing part numbers'],
+                    ['auto', 'Generate codes', `${codePrefix || 'PRT'}-001, ${codePrefix || 'PRT'}-002, ...`],
+                  ] as const
+                ).map(([mode, title, hint]) => (
+                  <button
+                    key={mode}
+                    type="button"
+                    role="radio"
+                    aria-checked={idMode === mode}
+                    onClick={() => setIdMode(mode)}
+                    className={cn(
+                      'rounded-md border p-3 text-left text-sm transition-colors',
+                      idMode === mode ? 'border-primary bg-accent' : 'hover:bg-accent/50'
+                    )}
+                  >
+                    <div className="font-medium">{title}</div>
+                    <div className="text-xs text-muted-foreground">{hint}</div>
+                  </button>
+                ))}
               </div>
+            </div>
+
+            <div className="grid grid-cols-2 gap-4">
+              {idMode === 'auto' ? (
+                <div className="grid gap-2">
+                  <Label htmlFor="code_prefix">Code Prefix</Label>
+                  <Input
+                    id="code_prefix"
+                    placeholder="e.g., EQP"
+                    value={codePrefix}
+                    onChange={(e) => setCodePrefix(e.target.value.toUpperCase())}
+                    maxLength={10}
+                  />
+                </div>
+              ) : (
+                <div />
+              )}
 
               <div className="grid gap-2">
                 <Label htmlFor="icon">Icon</Label>
