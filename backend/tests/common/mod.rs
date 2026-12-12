@@ -169,3 +169,26 @@ pub fn id(v: &Value) -> &str {
 pub fn empty() -> Value {
     json!({})
 }
+
+/// Submit for review, then release. Returns the first refusal, if any.
+pub async fn submit_and_release(app: &axum::Router, item_id: &str) -> (StatusCode, Value) {
+    let (status, body) = send(
+        app,
+        Method::POST,
+        &format!("/api/items/{}/submit", item_id),
+        None,
+        None,
+    )
+    .await;
+    if status != StatusCode::OK {
+        return (status, body);
+    }
+    send(
+        app,
+        Method::POST,
+        &format!("/api/items/{}/release", item_id),
+        None,
+        None,
+    )
+    .await
+}

@@ -45,14 +45,7 @@ async fn test_user_id_mode_uses_given_code(pool: PgPool) {
     assert_eq!(item["revision"], "A");
 
     // Release and revise keep the team's number
-    let (status, _) = send(
-        &app,
-        Method::POST,
-        &format!("/api/items/{}/release", id(&item)),
-        None,
-        None,
-    )
-    .await;
+    let (status, _) = submit_and_release(&app, id(&item)).await;
     assert_eq!(status, StatusCode::OK);
     let (status, rev_b) = send(
         &app,

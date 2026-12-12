@@ -221,14 +221,7 @@ async fn test_release_pins_each_multi_link(pool: PgPool) {
         json!({ "links": { "suppliers": [id(&f.acme), id(&f.bolt)] } }),
     )
     .await;
-    let (status, released) = send(
-        &f.app,
-        Method::POST,
-        &format!("/api/items/{}/release", id(&part)),
-        None,
-        None,
-    )
-    .await;
+    let (status, released) = submit_and_release(&f.app, id(&part)).await;
     assert_eq!(status, StatusCode::OK, "{}", released);
     for link in released["links"]["suppliers"].as_array().unwrap() {
         assert_eq!(link["pinned_target_revision"], "A");
@@ -247,14 +240,7 @@ async fn test_revise_marks_each_multi_link_suspect(pool: PgPool) {
 
     // Revise two of the three suppliers; the Draft part's links follow and go suspect
     for s in [&f.acme, &f.bolt] {
-        let (status, _) = send(
-            &f.app,
-            Method::POST,
-            &format!("/api/items/{}/release", id(s)),
-            None,
-            None,
-        )
-        .await;
+        let (status, _) = submit_and_release(&f.app, id(s)).await;
         assert_eq!(status, StatusCode::OK);
         let (status, _) = send(
             &f.app,
@@ -284,14 +270,7 @@ async fn test_revise_marks_each_multi_link_suspect(pool: PgPool) {
     );
 
     // Release is blocked until each suspect link is cleared
-    let (status, _) = send(
-        &f.app,
-        Method::POST,
-        &format!("/api/items/{}/release", id(&part)),
-        None,
-        None,
-    )
-    .await;
+    let (status, _) = submit_and_release(&f.app, id(&part)).await;
     assert_eq!(status, StatusCode::CONFLICT);
     let first = links[0]["link_id"].as_str().unwrap();
     send(
@@ -302,14 +281,7 @@ async fn test_revise_marks_each_multi_link_suspect(pool: PgPool) {
         None,
     )
     .await;
-    let (status, _) = send(
-        &f.app,
-        Method::POST,
-        &format!("/api/items/{}/release", id(&part)),
-        None,
-        None,
-    )
-    .await;
+    let (status, _) = submit_and_release(&f.app, id(&part)).await;
     assert_eq!(status, StatusCode::CONFLICT);
     let second = links[1]["link_id"].as_str().unwrap();
     send(
@@ -320,14 +292,7 @@ async fn test_revise_marks_each_multi_link_suspect(pool: PgPool) {
         None,
     )
     .await;
-    let (status, released) = send(
-        &f.app,
-        Method::POST,
-        &format!("/api/items/{}/release", id(&part)),
-        None,
-        None,
-    )
-    .await;
+    let (status, released) = submit_and_release(&f.app, id(&part)).await;
     assert_eq!(status, StatusCode::OK, "{}", released);
 
     // A new revision of the part copies all three links in order
