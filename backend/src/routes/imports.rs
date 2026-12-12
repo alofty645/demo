@@ -22,6 +22,8 @@ pub struct Preview {
     pub sample_rows: Vec<Vec<Value>>,
     pub row_count: usize,
     pub guessed_types: HashMap<String, &'static str>,
+    /// Distinct values of each column guessed as `enum`
+    pub enum_options: HashMap<String, Vec<String>>,
 }
 
 /// `POST /api/imports/preview`: headers, the first 20 rows and a type guess
@@ -29,8 +31,10 @@ pub struct Preview {
 pub async fn preview(multipart: Multipart) -> AppResult<Json<Preview>> {
     let upload = read_upload(multipart).await?;
     let sheet = parse::parse_upload(&upload.filename, &upload.bytes)?;
+    let guessed_types = parse::guess_types(&sheet);
     Ok(Json(Preview {
-        guessed_types: parse::guess_types(&sheet),
+        enum_options: parse::enum_options(&sheet, &guessed_types),
+        guessed_types,
         sample_rows: sheet
             .rows
             .iter()

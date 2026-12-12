@@ -23,7 +23,7 @@ import { relativeTime } from '@/lib/editConflict'
 import { cn, formatDate } from '@/lib/utils'
 
 const ALL = '__all__'
-const FILTER_KEYS = ['type', 'item_code', 'user_id', 'action', 'from', 'to', 'q'] as const
+const FILTER_KEYS = ['type', 'item_code', 'user_id', 'action', 'from', 'to', 'q', 'batch'] as const
 
 /** Central, filterable log of every change across all tables. Filters live in the URL. */
 export function ActivityView() {
@@ -69,6 +69,7 @@ export function ActivityView() {
       from: fromDate ? localDayStart(fromDate) : undefined,
       to: toDate ? localDayStart(toDate, 1) : undefined,
       q: params.get('q') ?? undefined,
+      batch: params.get('batch') ?? undefined,
     }),
     [params, selectedActions, fromDate, toDate]
   )
@@ -207,6 +208,14 @@ export function ActivityView() {
             <Badge variant="secondary" className="h-9 gap-1 px-3 text-sm">
               Record <span className="font-mono">{params.get('item_code')}</span>
               <button aria-label="Clear record filter" onClick={() => setParam('item_code', null)}>
+                <X className="h-3 w-3" />
+              </button>
+            </Badge>
+          )}
+          {params.get('batch') && (
+            <Badge variant="secondary" className="h-9 gap-1 px-3 text-sm">
+              One spreadsheet import
+              <button aria-label="Clear import filter" onClick={() => setParam('batch', null)}>
                 <X className="h-3 w-3" />
               </button>
             </Badge>

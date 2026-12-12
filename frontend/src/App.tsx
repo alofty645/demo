@@ -5,6 +5,7 @@ import { Layout } from '@/components/layout/Layout'
 import { TableView } from '@/routes/TableView'
 import { ActivityView } from '@/routes/ActivityView'
 import { ApprovalsView } from '@/routes/ApprovalsView'
+import { QualityView } from '@/routes/QualityView'
 
 function App() {
   return (
@@ -15,6 +16,7 @@ function App() {
           <Route path="/t/:slug" element={<TableView />} />
           <Route path="/activity" element={<ActivityView />} />
           <Route path="/approvals" element={<ApprovalsView />} />
+          <Route path="/quality" element={<QualityView />} />
         </Routes>
       </Layout>
       <Toaster />

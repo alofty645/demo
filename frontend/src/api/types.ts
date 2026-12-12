@@ -257,6 +257,8 @@ export interface ActivityFilters {
   from?: string
   to?: string
   q?: string
+  /** Only rows written by this spreadsheet import */
+  batch?: string
 }
 
 export interface PendingApproval {
@@ -267,4 +269,70 @@ export interface PendingApproval {
   submitted_by_id: string | null
   submitted_at: string
   note: string | null
+}
+
+// Spreadsheet import
+
+export type GuessedType = 'text' | 'number' | 'boolean' | 'enum'
+
+export interface ImportPreview {
+  headers: string[]
+  sample_rows: unknown[][]
+  row_count: number
+  guessed_types: Record<string, GuessedType>
+  enum_options: Record<string, string[]>
+}
+
+export interface ImportOptions {
+  id_column: string | null
+  /** Spreadsheet column → field key; null = ignore */
+  mapping: Record<string, string | null>
+  update_existing: boolean
+}
+
+export type ImportRowStatus = 'ok' | 'error' | 'duplicate' | 'updated'
+
+export interface ImportRowResult {
+  row_number: number
+  status: ImportRowStatus
+  item_code: string | null
+  /** field key (or `item_code`) → message */
+  errors: Record<string, string>
+}
+
+export interface ImportResult {
+  batch_id: string
+  summary: { ok: number; error: number; duplicate: number; updated: number }
+  rows: ImportRowResult[]
+}
+
+// Data quality
+
+export type IssueKind =
+  | 'missing_required'
+  | 'duplicate'
+  | 'out_of_range'
+  | 'pattern_mismatch'
+  | 'obsolete_link'
+
+export interface TableQuality {
+  slug: string
+  name: string
+  icon: string
+  record_count: number
+  clean_pct: number
+  counts: Record<IssueKind, number>
+}
+
+export interface QualityReport {
+  overall_clean_pct: number
+  tables: TableQuality[]
+}
+
+// Bulk (pasted) edits
+
+export interface BulkUpdateRow {
+  id: string
+  expected_updated_at: string
+  properties: Record<string, unknown>
 }

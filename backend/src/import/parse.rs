@@ -303,6 +303,29 @@ pub fn guess_types(sheet: &ParsedSheet) -> HashMap<String, &'static str> {
     guesses
 }
 
+/// The distinct values of each column guessed as `enum`, in first-seen
+/// order, so a new table's choice list can be created from them.
+pub fn enum_options(
+    sheet: &ParsedSheet,
+    guesses: &HashMap<String, &'static str>,
+) -> HashMap<String, Vec<String>> {
+    let mut options = HashMap::new();
+    for (col, header) in sheet.headers.iter().enumerate() {
+        if guesses.get(header) != Some(&"enum") {
+            continue;
+        }
+        let mut values: Vec<String> = Vec::new();
+        for row in &sheet.rows {
+            let text = row[col].as_text();
+            if !text.is_empty() && !values.contains(&text) {
+                values.push(text);
+            }
+        }
+        options.insert(header.clone(), values);
+    }
+    options
+}
+
 fn is_bool_word(c: &CellValue) -> bool {
     matches!(c, CellValue::Text(s) if matches!(s.trim().to_lowercase().as_str(), "true" | "false" | "yes" | "no"))
 }

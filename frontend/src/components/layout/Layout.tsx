@@ -1,7 +1,7 @@
 import { ReactNode, useEffect, useState } from 'react'
 import { useQuery } from '@tanstack/react-query'
 import { useLocation, useNavigate, useParams } from 'react-router-dom'
-import { History, Inbox, Search } from 'lucide-react'
+import { FileSpreadsheet, Gauge, History, Inbox, Search } from 'lucide-react'
 import * as LucideIcons from 'lucide-react'
 import { listApprovals, listItemTypes, search } from '@/api/client'
 import type { ItemTypeWithFields, SearchResult } from '@/api/types'
@@ -17,6 +17,7 @@ import {
   CommandList,
 } from '@/components/ui/command'
 import { NewTableDialog } from '@/components/dialogs/NewTableDialog'
+import { ImportDialog } from '@/components/dialogs/ImportDialog'
 import { ActingAsPicker } from '@/components/layout/ActingAsPicker'
 import { cn } from '@/lib/utils'
 
@@ -31,6 +32,7 @@ export function Layout({ children }: LayoutProps) {
   const [searchQuery, setSearchQuery] = useState('')
   const [searchResults, setSearchResults] = useState<SearchResult[]>([])
   const [newTableOpen, setNewTableOpen] = useState(false)
+  const [importOpen, setImportOpen] = useState(false)
 
   const { data: itemTypes = [] } = useQuery({
     queryKey: ['itemTypes'],
@@ -109,6 +111,12 @@ export function Layout({ children }: LayoutProps) {
             isActive={pathname === '/activity'}
             onClick={() => navigate('/activity')}
           />
+          <NavLink
+            icon={<Gauge className="h-4 w-4" />}
+            label="Data quality"
+            isActive={pathname === '/quality'}
+            onClick={() => navigate('/quality')}
+          />
         </div>
 
         <ScrollArea className="flex-1">
@@ -125,9 +133,13 @@ export function Layout({ children }: LayoutProps) {
           </div>
         </ScrollArea>
 
-        <div className="p-2 border-t">
+        <div className="p-2 border-t space-y-2">
           <Button variant="outline" className="w-full" onClick={() => setNewTableOpen(true)}>
             + New Table
+          </Button>
+          <Button variant="ghost" className="w-full" onClick={() => setImportOpen(true)}>
+            <FileSpreadsheet className="h-4 w-4 mr-1" />
+            New table from spreadsheet
           </Button>
         </div>
       </aside>
@@ -184,6 +196,7 @@ export function Layout({ children }: LayoutProps) {
 
       {/* New table dialog */}
       <NewTableDialog open={newTableOpen} onOpenChange={setNewTableOpen} />
+      <ImportDialog open={importOpen} onOpenChange={setImportOpen} itemType={null} />
     </div>
   )
 }
