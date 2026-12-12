@@ -11,6 +11,8 @@ import { QualityView } from '@/routes/QualityView'
 import { BaselinesView } from '@/routes/BaselinesView'
 import { BaselineView } from '@/routes/BaselineView'
 import { GraphView } from '@/routes/GraphView'
+import { SharedDashboardsView } from '@/routes/SharedDashboardsView'
+import { SharedDashboardView } from '@/routes/SharedDashboardView'
 
 function App() {
   return (
@@ -27,6 +29,8 @@ function App() {
           <Route path="/baselines" element={<BaselinesView />} />
           <Route path="/baselines/:id" element={<BaselineView />} />
           <Route path="/graph" element={<GraphView />} />
+          <Route path="/dashboards" element={<SharedDashboardsView />} />
+          <Route path="/dashboards/:id" element={<SharedDashboardView />} />
         </Routes>
       </Layout>
       <Toaster />

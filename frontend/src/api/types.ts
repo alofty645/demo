@@ -896,3 +896,32 @@ export interface WindchillColumnInput {
   show: string[]
   allow_multiple?: boolean
 }
+
+// Shared dashboards (charts from several tables)
+
+export interface TableRef {
+  slug: string
+  name: string
+  icon: string
+}
+
+export interface SharedDashboardInfo {
+  id: string
+  name: string
+  description: string | null
+  chart_count: number
+  tables: TableRef[]
+  created_by: string | null
+  created_at: string
+  updated_at: string
+}
+
+export interface SharedChartWithData extends DashboardChartWithData {
+  type_slug: string
+  type_name: string
+  type_icon: string
+}
+
+export interface SharedDashboard extends SharedDashboardInfo {
+  charts: SharedChartWithData[]
+}

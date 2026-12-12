@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react'
+import { useMemo, useRef, useState } from 'react'
 import { Link, useNavigate, useSearchParams } from 'react-router-dom'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { toast } from 'sonner'
@@ -7,6 +7,8 @@ import {
   ArrowLeft,
   ArrowRight,
   ChevronRight,
+  Download,
+  LayoutDashboard,
   Pencil,
   Plus,
   Sparkles,
@@ -31,9 +33,12 @@ import type {
 } from '@/api/types'
 import { Button } from '@/components/ui/button'
 import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip'
+import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover'
+import { chartCsv, downloadChartPng, downloadCsv, fileName } from '@/lib/chartExport'
 import { cn } from '@/lib/utils'
 import { type BucketClick } from './charts'
 import { ChartDialog } from './ChartDialog'
+import { CopyToDashboardDialog } from './SharedDashboardDialogs'
 import { FilterChips } from './Filters'
 import { ChartBody } from './ChartBody'
 import { useChartColumns } from '@/lib/chartColumns'
@@ -46,6 +51,8 @@ import {
   measureName,
   numericFields,
 } from '@/lib/dashboard'
+
+const NO_FILTERS: ChartFilter[] = []
 
 /** One drill-down step: the chart narrowed to `label` and grouped by another column. */
 interface DrillStep {
@@ -130,6 +137,7 @@ export function DashboardView({ itemType }: { itemType: ItemTypeWithFields }) {
   const slug = itemType.slug
   const [dialogOpen, setDialogOpen] = useState(false)
   const [editing, setEditing] = useState<DashboardChartWithData | null>(null)
+  const [copying, setCopying] = useState<ChartInput | null>(null)
 
   const [filters, setFilters] = useDashboardFilters()
   const { data, isLoading, isError, error } = useQuery({
@@ -197,6 +205,7 @@ export function DashboardView({ itemType }: { itemType: ItemTypeWithFields }) {
       onMove={(dir) => move.mutate({ from: i, to: i + dir })}
       dashboardFilters={filters}
       onFilter={(add) => setFilters([...filters, ...add])}
+      onCopy={() => setCopying({ title: chart.title, kind: chart.kind, config: chart.config })}
     />
   )
 
@@ -275,6 +284,12 @@ export function DashboardView({ itemType }: { itemType: ItemTypeWithFields }) {
         onOpenChange={setDialogOpen}
         itemType={itemType}
         chart={editing}
+      />
+      <CopyToDashboardDialog
+        open={!!copying}
+        onOpenChange={(o) => !o && setCopying(null)}
+        table={slug}
+        chart={copying}
       />
     </div>
   )
@@ -356,7 +371,7 @@ function IconButton({
   )
 }
 
-function ChartCard({
+export function ChartCard({
   chart,
   itemType,
   isFirst,
@@ -364,8 +379,10 @@ function ChartCard({
   onEdit,
   onDelete,
   onMove,
-  dashboardFilters,
+  dashboardFilters = NO_FILTERS,
   onFilter,
+  tableName,
+  onCopy,
 }: {
   chart: DashboardChartWithData
   itemType: ItemTypeWithFields
@@ -374,10 +391,17 @@ function ChartCard({
   onEdit: () => void
   onDelete: () => void
   onMove: (dir: -1 | 1) => void
-  dashboardFilters: ChartFilter[]
-  onFilter: (filters: ChartFilter[]) => void
+  dashboardFilters?: ChartFilter[]
+  /** Narrow the whole dashboard; absent on shared dashboards */
+  onFilter?: (filters: ChartFilter[]) => void
+  /** Shown above the title on shared dashboards: the table the chart counts */
+  tableName?: string
+  /** Copy this chart to a shared dashboard */
+  onCopy?: () => void
 }) {
   const [asTable, setAsTable] = useState(false)
+  const boxRef = useRef<HTMLDivElement>(null)
+  const [exportOpen, setExportOpen] = useState(false)
   const { nameOf, groupable, kindOf } = useChartColumns(itemType)
   const [menu, setMenu] = useState<BucketClick | null>(null)
   const [showBreakdown, setShowBreakdown] = useState(false)
@@ -499,6 +523,20 @@ function ChartCard({
   }
 
   const onSelect = (click: BucketClick) => setMenu(click)
+  const exportCsv = () => {
+    setExportOpen(false)
+    const csv = chartData && chartCsv(kind, chartData)
+    if (!csv) return toast.error('Nothing to export yet')
+    downloadCsv(csv, fileName(chart.title, 'csv'))
+  }
+  const exportPng = async () => {
+    setExportOpen(false)
+    const box = boxRef.current
+    const ok = box ? await downloadChartPng(box, chart.title).catch(() => false) : false
+    if (!ok) toast.error('This chart has no picture to save; try CSV')
+  }
+  const drawable = !asTable && !['kpi', 'table'].includes(kind) && !problem
+
   const wide = chart.kind === 'line' || chart.kind === 'trend' || chart.kind === 'table'
 
   const body = !chartData ? (
@@ -526,13 +564,19 @@ function ChartCard({
 
   return (
     <div
+      data-chart-card
       className={cn(
-        'border rounded-xl p-4 bg-card min-w-0 group/card relative',
+        'border rounded-xl p-4 bg-card text-card-foreground min-w-0 group/card relative break-inside-avoid',
         wide && 'lg:col-span-2'
       )}
     >
       <div className={cn('flex items-start justify-between gap-2', chart.kind !== 'kpi' && 'mb-3')}>
         <div className="min-w-0">
+          {tableName && (
+            <div className="text-[11px] uppercase tracking-wide text-muted-foreground truncate">
+              {tableName}
+            </div>
+          )}
           <div className={cn('font-medium', chart.kind === 'kpi' ? 'text-sm' : 'truncate')}>
             {chart.title}
           </div>
@@ -544,7 +588,7 @@ function ChartCard({
         </div>
         <div
           className={cn(
-            'flex shrink-0 transition-opacity group-hover/card:opacity-100 focus-within:opacity-100',
+            'flex shrink-0 transition-opacity group-hover/card:opacity-100 focus-within:opacity-100 print:hidden',
             chart.kind === 'kpi'
               ? 'absolute right-2 top-2 opacity-0 bg-card rounded-md'
               : 'opacity-60'
@@ -557,6 +601,39 @@ function ChartCard({
               active={asTable}
             >
               <Table2 className="h-3.5 w-3.5" />
+            </IconButton>
+          )}
+          <Popover open={exportOpen} onOpenChange={setExportOpen}>
+            <Tooltip>
+              <TooltipTrigger asChild>
+                <PopoverTrigger asChild>
+                  <Button variant="ghost" size="icon" className="h-7 w-7" aria-label="Download">
+                    <Download className="h-3.5 w-3.5" />
+                  </Button>
+                </PopoverTrigger>
+              </TooltipTrigger>
+              <TooltipContent>Download</TooltipContent>
+            </Tooltip>
+            <PopoverContent align="end" className="w-44 p-1 text-sm">
+              {drawable && (
+                <button
+                  className="w-full text-left px-2 py-1.5 rounded hover:bg-accent"
+                  onClick={exportPng}
+                >
+                  Picture (PNG)
+                </button>
+              )}
+              <button
+                className="w-full text-left px-2 py-1.5 rounded hover:bg-accent"
+                onClick={exportCsv}
+              >
+                Numbers (CSV)
+              </button>
+            </PopoverContent>
+          </Popover>
+          {onCopy && (
+            <IconButton label="Add to a shared dashboard" onClick={onCopy}>
+              <LayoutDashboard className="h-3.5 w-3.5" />
             </IconButton>
           )}
           <IconButton label="Move earlier" onClick={() => onMove(-1)} disabled={isFirst}>
@@ -601,7 +678,7 @@ function ChartCard({
           ))}
         </nav>
       )}
-      <div className="relative" data-chart-box>
+      <div className="relative" data-chart-box ref={boxRef}>
         {body}
         {picked && menu && (
           <>
@@ -621,17 +698,19 @@ function ChartCard({
               <div className="px-2 py-1 text-xs text-muted-foreground truncate max-w-64">
                 {picked.label}
               </div>
-              <button
-                role="menuitem"
-                autoFocus
-                className="w-full text-left px-2 py-1.5 rounded hover:bg-accent focus:bg-accent outline-none"
-                onClick={() => {
-                  setMenu(null)
-                  onFilter(picked.add)
-                }}
-              >
-                Filter dashboard to this
-              </button>
+              {onFilter && (
+                <button
+                  role="menuitem"
+                  autoFocus
+                  className="w-full text-left px-2 py-1.5 rounded hover:bg-accent focus:bg-accent outline-none"
+                  onClick={() => {
+                    setMenu(null)
+                    onFilter(picked.add)
+                  }}
+                >
+                  Filter dashboard to this
+                </button>
+              )}
               <button
                 role="menuitem"
                 className="w-full text-left px-2 py-1.5 rounded hover:bg-accent focus:bg-accent outline-none"

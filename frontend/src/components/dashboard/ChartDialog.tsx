@@ -179,10 +179,12 @@ interface ChartDialogProps {
   itemType: ItemTypeWithFields
   /** Chart to edit; a new chart when absent */
   chart?: DashboardChart | null
+  /** Where to save instead of the table's own dashboard (shared dashboards) */
+  saveTo?: (input: ChartInput) => Promise<unknown>
 }
 
 /** Chart builder: pick the chart type, the columns it uses, what to measure and which records count. */
-export function ChartDialog({ open, onOpenChange, itemType, chart }: ChartDialogProps) {
+export function ChartDialog({ open, onOpenChange, itemType, chart, saveTo }: ChartDialogProps) {
   const queryClient = useQueryClient()
   const cols = useChartColumns(itemType)
   const { groupable, numbers: numeric, dates } = cols
@@ -221,10 +223,12 @@ export function ChartDialog({ open, onOpenChange, itemType, chart }: ChartDialog
   const save = useMutation({
     mutationFn: () => {
       const input: ChartInput = { title: shownTitle, kind: s.kind, config: configOf(s) }
+      if (saveTo) return saveTo(input)
       return chart ? updateChart(itemType.slug, chart.id, input) : createChart(itemType.slug, input)
     },
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ['dashboard', itemType.slug] })
+      queryClient.invalidateQueries({ queryKey: ['sharedDashboard'] })
       toast.success(chart ? 'Chart updated' : 'Chart added')
       onOpenChange(false)
     },

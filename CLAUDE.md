@@ -36,7 +36,8 @@ A graph-native, low-code Product Lifecycle Management platform for engineers to 
 │   │   ├── 0012_multi_table_baselines.sql
 │   │   ├── 0013_windchill.sql
 │   │   ├── 0014_date_columns_and_charts.sql
-│   │   └── 0015_calculated_columns.sql
+│   │   ├── 0015_calculated_columns.sql
+│   │   └── 0016_shared_dashboards.sql
 │   ├── src/
 │   │   ├── main.rs           # Thin entrypoint
 │   │   ├── lib.rs            # Router builder, app state
@@ -63,7 +64,7 @@ A graph-native, low-code Product Lifecycle Management platform for engineers to 
 │   │   │   ├── baselines.rs  # save, view, compare with today
 │   │   │   ├── imports.rs    # preview and import
 │   │   │   ├── quality.rs    # data quality dashboard
-│   │   │   ├── dashboards/   # per-table dashboard charts (mod.rs) and the chart engine (engine.rs)
+│   │   │   ├── dashboards/   # per-table charts (mod.rs), shared dashboards (shared.rs), chart engine (engine.rs)
 │   │   │   ├── graph.rs      # relationship map (records + links across tables)
 │   │   │   ├── approval_flows.rs # per-table approval flow builder
 │   │   │   ├── notifications.rs  # the acting user's notifications
@@ -91,7 +92,7 @@ A graph-native, low-code Product Lifecycle Management platform for engineers to 
         │   ├── ui/           # shadcn/ui components
         │   ├── layout/       # Sidebar, header
         │   ├── grid/         # AG Grid config, Excel-style selection/fill/undo, views, status bar
-        │   ├── dashboard/    # Table dashboard, chart builder (live preview), ECharts, drill-down
+        │   ├── dashboard/    # Table + shared dashboards, chart builder (live preview), ECharts, drill-down, export
         │   ├── approvals/    # Diff view, flow steps
         │   ├── windchill/    # WC mark, open-in-Windchill link, sync panel
         │   └── dialogs/      # AddColumn, NewTable, etc.
@@ -243,6 +244,14 @@ docker run --rm -v "$PWD/frontend:/app" -w /app node:22-alpine sh -c "npm ci && 
 - Chart columns may be link paths: `<link key>.<column key>` (up to 3 links, e.g. `approved_suppliers.country`) anywhere a column is named (group_by, split_by, value_field, x/y/color, filters); a record linked to several targets counts once per distinct value; lookups are read as their path
 - `POST /api/item-types/{slug}/dashboard/preview?tz=&filters=` `{ kind, config }` → `{ config, data }` for an unsaved chart (builder preview and drill-down); same validation as saving
 
+### Shared dashboards (charts from several tables; `/dashboards` in the app)
+- `GET /api/dashboards` → `[{ id, name, description, chart_count, tables: [{ slug, name, icon }], created_by, created_at, updated_at }]` by name
+- `POST /api/dashboards` `{ name, description? }`; `PATCH /api/dashboards/{id}` `{ name?, description? (null clears) }`; `DELETE /api/dashboards/{id}` (its charts go too); 422 empty/long name, 409 a name another dashboard uses (case-insensitive)
+- `GET /api/dashboards/{id}?tz=` → summary + `charts: [{ ...chart, type_slug, type_name, type_icon, data }]`; each chart is worked out exactly as on its table's tab (no dashboard-wide filters)
+- `POST /api/dashboards/{id}/charts` `{ table: <slug>, title, kind, config }` (422 unknown table or column); `PATCH|DELETE .../charts/{chart_id}` (the table stays); `PUT /api/dashboards/{id}/order` `{ chart_ids }`; max 24 charts
+- Shared charts are `dashboard_charts` rows with `dashboard_id` set; a table's own tab shows only rows with `dashboard_id` NULL. Drill-down, values and record lookups use the chart's table endpoints
+- Export is in the browser: per chart PNG (the ECharts SVG drawn to a 2x canvas) and CSV (`lib/chartExport.ts`, UTF-8 BOM, formula-looking text prefixed with `'`); "Save as PDF" prints the shared dashboard (print styles in `index.css`, A4 landscape)
+
 ### Date columns
 - `data_type: "date"`; stored as `"YYYY-MM-DD"`; the API and import accept ISO (time dropped), day-first `D/M/YYYY` / `D.M.YYYY`, `D Mon YYYY`, `D-Mon-YYYY`; import guesses `date` when every cell parses
 
@@ -340,6 +349,8 @@ Status codes: 400 (malformed), 401 (`UNAUTHORIZED`, entra mode), 403 (`FORBIDDEN
 | 2026-12-12 | Chart numbers come from `routes/dashboards/engine.rs` over current records in memory (columns loaded once per request), not SQL per chart or a separate analytics store | Same rules for every chart kind and filter; fine at POC scale (thousands of records); materialized views or DuckDB only if real data is slow |
 | 2026-12-12 | Charts follow links by column path (`link.col`, max 3 hops) and calculated columns are `formula` fields evaluated on read | Covers Tableau-style joins and calculated fields without a second data store or stored values that can go stale |
 | 2026-12-12 | Drill-down is client state over the preview endpoint (narrow to a bar, regroup by another column), not saved | Exploring shouldn't change the shared dashboard; saving a drilled view is a later step |
+| 2026-12-12 | Shared dashboards reuse `dashboard_charts` (new nullable `dashboard_id`); each chart keeps its own table | One chart engine and builder for both; a programme view mixes tables without cross-table joins in the engine |
+| 2026-12-12 | Export happens in the browser: PNG from the chart's SVG, CSV from the chart data, PDF via the print dialog | No server-side renderer or PDF library to run or audit; what you export is exactly what you see |
 | 2026-12-12 | Date columns are a field type storing ISO text in `properties`; input is read day-first for slash dates | Charts need real dates; day-first is a guess at the team's habit, ISO always works |
 | 2026-12-12 | Dashboard filters live in the page URL, not on the server | A filtered view can be shared as a link; nothing to store or audit |
 | 2026-12-12 | Demo seeder drives the API in-process (`seed.rs`), then spreads history over the past days | Seeded data passes every rule and carries real audit rows from all four users |

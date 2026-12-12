@@ -1,7 +1,16 @@
 import { ReactNode, useEffect, useState } from 'react'
 import { useQuery } from '@tanstack/react-query'
 import { useLocation, useNavigate, useParams } from 'react-router-dom'
-import { Camera, FileSpreadsheet, Gauge, History, Inbox, Network, Search } from 'lucide-react'
+import {
+  Camera,
+  FileSpreadsheet,
+  Gauge,
+  History,
+  Inbox,
+  LayoutDashboard,
+  Network,
+  Search,
+} from 'lucide-react'
 import { listApprovals, listItemTypes, search } from '@/api/client'
 import type { ItemTypeWithFields, SearchResult } from '@/api/types'
 import { Button } from '@/components/ui/button'
@@ -104,9 +113,9 @@ export function Layout({ children }: LayoutProps) {
   }, {})
 
   return (
-    <div className="flex h-screen bg-background">
+    <div className="flex h-screen bg-background print:block print:h-auto">
       {/* Sidebar */}
-      <aside className="w-64 border-r bg-card flex flex-col">
+      <aside className="w-64 border-r bg-card flex flex-col print:hidden">
         <div className="p-4 border-b">
           <h1 className="text-lg font-semibold">PLM Platform</h1>
           <p className="text-xs text-muted-foreground">Phase 1 MVP</p>
@@ -131,6 +140,12 @@ export function Layout({ children }: LayoutProps) {
             label="Data quality"
             isActive={pathname === '/quality'}
             onClick={() => navigate('/quality')}
+          />
+          <NavLink
+            icon={<LayoutDashboard className="h-4 w-4" />}
+            label="Dashboards"
+            isActive={pathname.startsWith('/dashboards')}
+            onClick={() => navigate('/dashboards')}
           />
           <NavLink
             icon={<Camera className="h-4 w-4" />}
@@ -188,9 +203,9 @@ export function Layout({ children }: LayoutProps) {
       </aside>
 
       {/* Main content */}
-      <div className="flex-1 flex flex-col overflow-hidden">
+      <div className="flex-1 flex flex-col overflow-hidden print:block print:overflow-visible">
         {/* Top bar */}
-        <header className="h-16 border-b flex items-center px-4 gap-4">
+        <header className="h-16 border-b flex items-center px-4 gap-4 print:hidden">
           <Button
             variant="outline"
             className="w-64 justify-start text-muted-foreground"
@@ -209,7 +224,7 @@ export function Layout({ children }: LayoutProps) {
         </header>
 
         {/* Page content */}
-        <main className="flex-1 overflow-hidden">{children}</main>
+        <main className="flex-1 overflow-hidden print:overflow-visible">{children}</main>
       </div>
 
       {/* Search command dialog */}
