@@ -291,7 +291,8 @@ pub fn guess_types(sheet: &ParsedSheet) -> HashMap<String, &'static str> {
         } else if values.iter().all(|c| c.as_number().is_some()) {
             "number"
         } else {
-            let distinct: HashSet<String> = values.iter().map(|c| c.as_text()).collect();
+            let distinct: HashSet<String> =
+                values.iter().map(|c| c.as_text().to_lowercase()).collect();
             if values.len() >= 20 && distinct.len() <= 12 {
                 "enum"
             } else {
@@ -317,7 +318,12 @@ pub fn enum_options(
         let mut values: Vec<String> = Vec::new();
         for row in &sheet.rows {
             let text = row[col].as_text();
-            if !text.is_empty() && !values.contains(&text) {
+            // "Stainless 316" and "stainless 316" are one choice
+            if !text.is_empty()
+                && !values
+                    .iter()
+                    .any(|v| v.to_lowercase() == text.to_lowercase())
+            {
                 values.push(text);
             }
         }

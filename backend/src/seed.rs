@@ -173,7 +173,13 @@ const SUPPLIERS: [(&str, &str, &str, f64, &str); 8] = [
 ];
 
 /// A part family: (ID prefix, start number, material, supplier indexes, names)
-type PartFamily = (&'static str, u32, &'static str, [usize; 2], [&'static str; 12]);
+type PartFamily = (
+    &'static str,
+    u32,
+    &'static str,
+    [usize; 2],
+    [&'static str; 12],
+);
 
 const PART_FAMILIES: [PartFamily; 5] = [
     (

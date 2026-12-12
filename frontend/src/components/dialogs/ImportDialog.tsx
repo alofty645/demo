@@ -587,7 +587,7 @@ function ProblemRow({ row, fieldName }: { row: ImportRowResult; fieldName: (key:
         {Object.entries(row.errors).map(([key, msg]) => (
           <span key={key} className="block">
             <span className="font-medium">{fieldName(key)}:</span>{' '}
-            <span className={row.status === 'duplicate' ? 'text-warning' : 'text-destructive'}>{msg}</span>
+            <span className={row.status === 'duplicate' ? 'text-warning' : 'text-red-400'}>{msg}</span>
           </span>
         ))}
       </span>
