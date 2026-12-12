@@ -42,8 +42,38 @@ export function actionVariant(
   }
 }
 
+/** Field key → display name; unknown keys (e.g. removed columns) show as stored. */
+export type FieldLabeler = (key: string) => string
+
+/** The audit field to show beside a change; lifecycle and revision changes say it in the action already. */
+export function shownFieldKey(fieldKey: string | null): string | null {
+  return fieldKey === 'lifecycle_state' || fieldKey === 'revision' ? null : fieldKey
+}
+
+interface AuditChange {
+  action: string
+  old_value: unknown
+  new_value: unknown
+  link_target?: string | null
+}
+
+/** Old and new values to show: link rows name the linked record instead of its id. */
+export function changeValues(e: AuditChange): { old: unknown; new: unknown } {
+  const target = e.link_target ?? 'a linked record'
+  switch (e.action) {
+    case 'ADD_LINK':
+      return { old: null, new: target }
+    case 'REMOVE_LINK':
+      return { old: target, new: null }
+    case 'MARK_SUSPECT':
+      return { old: null, new: `${target} was revised` }
+    default:
+      return { old: e.old_value, new: e.new_value }
+  }
+}
+
 /** A stored JSON value as short readable text. */
-export function formatValue(value: unknown): string {
+export function formatValue(value: unknown, label: FieldLabeler = (k) => k): string {
   if (value === null || value === undefined || value === '') return '—'
   if (typeof value === 'string') return value === 'InReview' ? 'In Review' : value
   if (typeof value === 'number' || typeof value === 'boolean') return String(value)
@@ -53,7 +83,7 @@ export function formatValue(value: unknown): string {
   }
   if (typeof value === 'object' && value !== null && !Array.isArray(value)) {
     const parts = Object.entries(value as Record<string, unknown>).map(
-      ([k, v]) => `${k}: ${formatValue(v)}`
+      ([k, v]) => `${label(k)}: ${formatValue(v, label)}`
     )
     return parts.length ? parts.join(', ') : '—'
   }

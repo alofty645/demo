@@ -18,18 +18,40 @@ pub(crate) async fn load_item_for_update(
     .bind(id)
     .fetch_optional(&mut **tx)
     .await?
-    .ok_or_else(|| AppError::NotFound("Item not found".to_string()))
+    .ok_or_else(|| AppError::NotFound("Record not found".to_string()))
 }
 
 pub(crate) async fn load_item_type(pool: &PgPool, item_type_id: Uuid) -> AppResult<ItemType> {
-    Ok(sqlx::query_as::<_, ItemType>(
-        r#"SELECT id, name, slug, code_prefix, description, icon, label_field_key,
-                  next_item_number, is_external, external_source, created_at, id_mode
-           FROM item_types WHERE id = $1"#,
-    )
+    Ok(sqlx::query_as::<_, ItemType>(&format!(
+        "SELECT {} FROM item_types WHERE id = $1",
+        ITEM_TYPE_COLUMNS
+    ))
     .bind(item_type_id)
     .fetch_one(pool)
     .await?)
+}
+
+/// Tables and their fields, loaded once per request however many linked
+/// records belong to them.
+#[derive(Default)]
+pub(crate) struct TableCache(std::collections::HashMap<Uuid, (ItemType, Vec<FieldDefinition>)>);
+
+impl TableCache {
+    pub(crate) async fn get(
+        &mut self,
+        pool: &PgPool,
+        item_type_id: Uuid,
+    ) -> AppResult<&(ItemType, Vec<FieldDefinition>)> {
+        use std::collections::hash_map::Entry;
+        match self.0.entry(item_type_id) {
+            Entry::Occupied(entry) => Ok(entry.into_mut()),
+            Entry::Vacant(entry) => {
+                let item_type = load_item_type(pool, item_type_id).await?;
+                let fields = get_fields_for_type(pool, item_type_id).await?;
+                Ok(entry.insert((item_type, fields)))
+            }
+        }
+    }
 }
 
 pub(crate) async fn fetch_hydrated(pool: &PgPool, id: Uuid) -> AppResult<HydratedItem> {
@@ -44,25 +66,24 @@ pub(crate) async fn fetch_hydrated(pool: &PgPool, id: Uuid) -> AppResult<Hydrate
 }
 
 pub(crate) async fn get_item_type_by_slug(pool: &PgPool, slug: &str) -> AppResult<ItemType> {
-    sqlx::query_as::<_, ItemType>(
-        r#"SELECT id, name, slug, code_prefix, description, icon, label_field_key,
-                  next_item_number, is_external, external_source, created_at, id_mode
-           FROM item_types WHERE slug = $1"#,
-    )
+    sqlx::query_as::<_, ItemType>(&format!(
+        "SELECT {} FROM item_types WHERE slug = $1",
+        ITEM_TYPE_COLUMNS
+    ))
     .bind(slug)
     .fetch_optional(pool)
     .await?
-    .ok_or_else(|| AppError::NotFound(format!("Item type '{}' not found", slug)))
+    .ok_or_else(|| AppError::NotFound(format!("Table '{}' not found", slug)))
 }
 
 pub(crate) async fn get_fields_for_type(
     pool: &PgPool,
     item_type_id: Uuid,
 ) -> AppResult<Vec<FieldDefinition>> {
-    Ok(sqlx::query_as::<_, FieldDefinition>(
-        r#"SELECT id, item_type_id, name, key, data_type, config, is_required, display_order
-           FROM field_definitions WHERE item_type_id = $1 ORDER BY display_order, name"#,
-    )
+    Ok(sqlx::query_as::<_, FieldDefinition>(&format!(
+        "SELECT {} FROM field_definitions WHERE item_type_id = $1 ORDER BY display_order, name",
+        FIELD_COLUMNS
+    ))
     .bind(item_type_id)
     .fetch_all(pool)
     .await?)
@@ -81,38 +102,25 @@ pub(crate) async fn hydrate_item(
         fields.iter().map(|f| (f.key.as_str(), f)).collect();
 
     // Get links
-    let links_data = sqlx::query_as::<_, ItemLink>(
-        r#"SELECT id, source_item_id, source_field_key, target_item_id,
-                  pinned_target_revision, is_suspect, metadata, created_at, position
-           FROM item_links WHERE source_item_id = $1 ORDER BY source_field_key, position"#,
-    )
+    let links_data = sqlx::query_as::<_, ItemLink>(&format!(
+        "SELECT {} FROM item_links WHERE source_item_id = $1 ORDER BY source_field_key, position",
+        LINK_COLUMNS
+    ))
     .bind(item.id)
     .fetch_all(pool)
     .await?;
 
     let mut links = serde_json::Map::new();
+    let mut tables = TableCache::default();
     for link in &links_data {
-        let target = sqlx::query_as::<_, Item>(
-            r#"SELECT id, item_type_id, item_code, revision, is_latest,
-                      external_id, external_url, properties, search_text,
-                      created_by, created_at, updated_at, lifecycle_state, classification
-               FROM items WHERE id = $1"#,
-        )
-        .bind(link.target_item_id)
-        .fetch_one(pool)
-        .await?;
+        let target =
+            sqlx::query_as::<_, Item>(&format!("SELECT {} FROM items WHERE id = $1", ITEM_COLUMNS))
+                .bind(link.target_item_id)
+                .fetch_one(pool)
+                .await?;
 
-        let target_type = sqlx::query_as::<_, ItemType>(
-            r#"SELECT id, name, slug, code_prefix, description, icon, label_field_key,
-                      next_item_number, is_external, external_source, created_at, id_mode
-               FROM item_types WHERE id = $1"#,
-        )
-        .bind(target.item_type_id)
-        .fetch_one(pool)
-        .await?;
-
-        let target_fields = get_fields_for_type(pool, target_type.id).await?;
-        let target_label = get_item_label(&target, &target_fields, &target_type);
+        let (target_type, target_fields) = tables.get(pool, target.item_type_id).await?;
+        let target_label = get_item_label(&target, target_fields, target_type);
 
         // Get display_value based on field's display_field_key config
         let display_value = if let Some(field) = field_map.get(link.source_field_key.as_str()) {

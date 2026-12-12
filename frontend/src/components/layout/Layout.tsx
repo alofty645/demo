@@ -2,7 +2,6 @@ import { ReactNode, useEffect, useState } from 'react'
 import { useQuery } from '@tanstack/react-query'
 import { useLocation, useNavigate, useParams } from 'react-router-dom'
 import { FileSpreadsheet, Gauge, History, Inbox, Search } from 'lucide-react'
-import * as LucideIcons from 'lucide-react'
 import { listApprovals, listItemTypes, search } from '@/api/client'
 import type { ItemTypeWithFields, SearchResult } from '@/api/types'
 import { Button } from '@/components/ui/button'
@@ -20,6 +19,7 @@ import { NewTableDialog } from '@/components/dialogs/NewTableDialog'
 import { ImportDialog } from '@/components/dialogs/ImportDialog'
 import { ActingAsPicker } from '@/components/layout/ActingAsPicker'
 import { cn } from '@/lib/utils'
+import { tableIcon } from '@/lib/tableIcons'
 
 interface LayoutProps {
   children: ReactNode
@@ -242,7 +242,7 @@ function TableListItem({
   isActive: boolean
   onClick: () => void
 }) {
-  const IconComponent = ((LucideIcons as Record<string, unknown>)[toPascalCase(itemType.icon)] as React.ComponentType<{ className?: string }>) || LucideIcons.Table
+  const IconComponent = tableIcon(itemType.icon)
 
   return (
     <button
@@ -259,11 +259,4 @@ function TableListItem({
       </Badge>
     </button>
   )
-}
-
-function toPascalCase(str: string): string {
-  return str
-    .split('-')
-    .map((word) => word.charAt(0).toUpperCase() + word.slice(1))
-    .join('')
 }

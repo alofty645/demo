@@ -10,41 +10,22 @@ use crate::audit::insert_outbox;
 use crate::data_quality;
 use crate::error::{AppError, AppResult};
 use crate::models::*;
+use crate::routes::items::hydrate::{get_fields_for_type, get_item_type_by_slug};
 use crate::schema_validator;
 
 pub async fn list_item_types(
     State(pool): State<PgPool>,
 ) -> AppResult<Json<Vec<ItemTypeWithFields>>> {
-    let item_types = sqlx::query_as::<_, ItemType>(
-        r#"SELECT id, name, slug, code_prefix, description, icon, label_field_key,
-                  next_item_number, is_external, external_source, created_at, id_mode
-           FROM item_types ORDER BY name"#,
-    )
+    let item_types = sqlx::query_as::<_, ItemType>(&format!(
+        "SELECT {} FROM item_types ORDER BY name",
+        ITEM_TYPE_COLUMNS
+    ))
     .fetch_all(&pool)
     .await?;
 
-    let mut result = Vec::new();
+    let mut result = Vec::with_capacity(item_types.len());
     for item_type in item_types {
-        let fields = sqlx::query_as::<_, FieldDefinition>(
-            r#"SELECT id, item_type_id, name, key, data_type, config, is_required, display_order
-               FROM field_definitions WHERE item_type_id = $1 ORDER BY display_order, name"#,
-        )
-        .bind(item_type.id)
-        .fetch_all(&pool)
-        .await?;
-
-        let item_count: i64 = sqlx::query_scalar(
-            "SELECT COUNT(*) FROM items WHERE item_type_id = $1 AND is_latest = true",
-        )
-        .bind(item_type.id)
-        .fetch_one(&pool)
-        .await?;
-
-        result.push(ItemTypeWithFields {
-            item_type,
-            fields,
-            item_count,
-        });
+        result.push(with_fields(&pool, item_type).await?);
     }
 
     Ok(Json(result))
@@ -54,36 +35,24 @@ pub async fn get_item_type(
     State(pool): State<PgPool>,
     Path(slug): Path<String>,
 ) -> AppResult<Json<ItemTypeWithFields>> {
-    let item_type = sqlx::query_as::<_, ItemType>(
-        r#"SELECT id, name, slug, code_prefix, description, icon, label_field_key,
-                  next_item_number, is_external, external_source, created_at, id_mode
-           FROM item_types WHERE slug = $1"#,
-    )
-    .bind(&slug)
-    .fetch_optional(&pool)
-    .await?
-    .ok_or_else(|| AppError::NotFound(format!("Item type '{}' not found", slug)))?;
+    let item_type = get_item_type_by_slug(&pool, &slug).await?;
+    Ok(Json(with_fields(&pool, item_type).await?))
+}
 
-    let fields = sqlx::query_as::<_, FieldDefinition>(
-        r#"SELECT id, item_type_id, name, key, data_type, config, is_required, display_order
-           FROM field_definitions WHERE item_type_id = $1 ORDER BY display_order, name"#,
-    )
-    .bind(item_type.id)
-    .fetch_all(&pool)
-    .await?;
-
+/// A table with its ordered fields and its count of current records.
+async fn with_fields(pool: &PgPool, item_type: ItemType) -> AppResult<ItemTypeWithFields> {
+    let fields = get_fields_for_type(pool, item_type.id).await?;
     let item_count: i64 = sqlx::query_scalar(
         "SELECT COUNT(*) FROM items WHERE item_type_id = $1 AND is_latest = true",
     )
     .bind(item_type.id)
-    .fetch_one(&pool)
+    .fetch_one(pool)
     .await?;
-
-    Ok(Json(ItemTypeWithFields {
+    Ok(ItemTypeWithFields {
         item_type,
         fields,
         item_count,
-    }))
+    })
 }
 
 pub async fn create_item_type(
@@ -96,14 +65,7 @@ pub async fn create_item_type(
         .clone()
         .unwrap_or_else(|| ID_MODE_AUTO.to_string());
     if id_mode != ID_MODE_AUTO && id_mode != ID_MODE_USER {
-        return Err(AppError::Validation(
-            [(
-                "id_mode".to_string(),
-                "Must be 'auto' or 'user'".to_string(),
-            )]
-            .into_iter()
-            .collect(),
-        ));
+        return Err(AppError::field("id_mode", "Must be 'auto' or 'user'"));
     }
 
     let prefix_regex = regex::Regex::new(r"^[A-Z][A-Z0-9]{1,9}$").unwrap();
@@ -121,24 +83,15 @@ pub async fn create_item_type(
                 .map(|c| c.is_ascii_uppercase())
                 .unwrap_or(false)
             {
-                return Err(AppError::Validation(
-                    [(
-                        "code_prefix".to_string(),
-                        "Must start with an uppercase letter".to_string(),
-                    )]
-                    .into_iter()
-                    .collect(),
+                return Err(AppError::field(
+                    "code_prefix",
+                    "Must start with an uppercase letter",
                 ));
             }
             if !prefix_regex.is_match(prefix) {
-                return Err(AppError::Validation(
-                    [(
-                        "code_prefix".to_string(),
-                        "Must be 2-10 uppercase letters/numbers, starting with a letter"
-                            .to_string(),
-                    )]
-                    .into_iter()
-                    .collect(),
+                return Err(AppError::field(
+                    "code_prefix",
+                    "Must be 2-10 uppercase letters/numbers, starting with a letter",
                 ));
             }
             prefix.to_string()
@@ -146,13 +99,9 @@ pub async fn create_item_type(
         // Tables using the team's own IDs never show the prefix, so pick a free one
         None if id_mode == ID_MODE_USER => derive_code_prefix(&pool, &input.name).await?,
         None => {
-            return Err(AppError::Validation(
-                [(
-                    "code_prefix".to_string(),
-                    "Required when the table generates its own IDs".to_string(),
-                )]
-                .into_iter()
-                .collect(),
+            return Err(AppError::field(
+                "code_prefix",
+                "Required when the table generates its own IDs",
             ))
         }
     };
@@ -180,46 +129,25 @@ pub async fn create_item_type(
     .map_err(|e| {
         if let sqlx::Error::Database(ref db_err) = e {
             if db_err.constraint() == Some("item_types_name_key") {
-                return AppError::Validation(
-                    [("name".to_string(), "Name already exists".to_string())]
-                        .into_iter()
-                        .collect(),
-                );
+                return AppError::field("name", "Name already exists");
             }
             if db_err.constraint() == Some("item_types_code_prefix_key") {
-                return AppError::Validation(
-                    [(
-                        "code_prefix".to_string(),
-                        "Code prefix already exists".to_string(),
-                    )]
-                    .into_iter()
-                    .collect(),
-                );
+                return AppError::field("code_prefix", "Code prefix already exists");
             }
             if db_err.constraint() == Some("item_types_slug_key") {
-                return AppError::Validation(
-                    [(
-                        "name".to_string(),
-                        "A similar name already exists".to_string(),
-                    )]
-                    .into_iter()
-                    .collect(),
-                );
+                return AppError::field("name", "A similar name already exists");
             }
         }
         AppError::Database(e)
     })?;
 
-    // Create outbox event
-    let event_id = Uuid::now_v7();
-    sqlx::query(
-        r#"INSERT INTO outbox_events (id, aggregate_type, aggregate_id, event_type, payload)
-           VALUES ($1, 'item_type', $2, 'ITEM_TYPE_CREATED', $3)"#,
+    insert_outbox(
+        &mut tx,
+        "item_type",
+        id,
+        "ITEM_TYPE_CREATED",
+        serde_json::json!({ "name": input.name, "slug": slug, "id_mode": id_mode }),
     )
-    .bind(event_id)
-    .bind(id)
-    .bind(serde_json::json!({ "name": input.name, "slug": slug, "id_mode": id_mode }))
-    .execute(&mut *tx)
     .await?;
 
     // Create initial fields if provided
@@ -278,15 +206,7 @@ pub async fn create_field(
     _actor: Actor,
     Json(input): Json<CreateFieldDefinition>,
 ) -> AppResult<Json<FieldWithViolations>> {
-    let item_type = sqlx::query_as::<_, ItemType>(
-        r#"SELECT id, name, slug, code_prefix, description, icon, label_field_key,
-                  next_item_number, is_external, external_source, created_at, id_mode
-           FROM item_types WHERE slug = $1"#,
-    )
-    .bind(&slug)
-    .fetch_optional(&pool)
-    .await?
-    .ok_or_else(|| AppError::NotFound(format!("Item type '{}' not found", slug)))?;
+    let item_type = get_item_type_by_slug(&pool, &slug).await?;
 
     let mut tx = pool.begin().await?;
 
@@ -328,21 +248,13 @@ pub async fn update_field(
     _actor: Actor,
     Json(input): Json<UpdateFieldDefinition>,
 ) -> AppResult<Json<FieldWithViolations>> {
-    let item_type = sqlx::query_as::<_, ItemType>(
-        r#"SELECT id, name, slug, code_prefix, description, icon, label_field_key,
-                  next_item_number, is_external, external_source, created_at, id_mode
-           FROM item_types WHERE slug = $1"#,
-    )
-    .bind(&slug)
-    .fetch_optional(&pool)
-    .await?
-    .ok_or_else(|| AppError::NotFound(format!("Item type '{}' not found", slug)))?;
+    let item_type = get_item_type_by_slug(&pool, &slug).await?;
 
     let mut tx = pool.begin().await?;
-    let field = sqlx::query_as::<_, FieldDefinition>(
-        r#"SELECT id, item_type_id, name, key, data_type, config, is_required, display_order
-           FROM field_definitions WHERE id = $1 AND item_type_id = $2 FOR UPDATE"#,
-    )
+    let field = sqlx::query_as::<_, FieldDefinition>(&format!(
+        "SELECT {} FROM field_definitions WHERE id = $1 AND item_type_id = $2 FOR UPDATE",
+        FIELD_COLUMNS
+    ))
     .bind(field_id)
     .bind(item_type.id)
     .fetch_optional(&mut *tx)
@@ -350,13 +262,9 @@ pub async fn update_field(
     .ok_or_else(|| AppError::NotFound("Field not found".to_string()))?;
 
     if field.data_type == "lookup" && input.is_required == Some(true) {
-        return Err(AppError::Validation(
-            [(
-                "is_required".to_string(),
-                "Lookup fields cannot be required".to_string(),
-            )]
-            .into_iter()
-            .collect(),
+        return Err(AppError::field(
+            "is_required",
+            "Lookup fields cannot be required",
         ));
     }
 
@@ -382,13 +290,9 @@ pub async fn update_field(
     if field.data_type == "record_link"
         && config.get("target_item_type_id") != field.config.get("target_item_type_id")
     {
-        return Err(AppError::Validation(
-            [(
-                "config".to_string(),
-                "A link column's target table cannot be changed".to_string(),
-            )]
-            .into_iter()
-            .collect(),
+        return Err(AppError::field(
+            "config",
+            "A link column's target table cannot be changed",
         ));
     }
 
@@ -470,23 +374,15 @@ async fn create_field_internal(
         "updated_at",
     ];
     if reserved_keys.contains(&key.as_str()) {
-        return Err(AppError::Validation(
-            [(
-                "name".to_string(),
-                format!("'{}' is a reserved field name", key),
-            )]
-            .into_iter()
-            .collect(),
+        return Err(AppError::field(
+            "name",
+            format!("'{}' is a reserved field name", key),
         ));
     }
 
     let key_regex = regex::Regex::new(r"^[a-z][a-z0-9_]{0,62}$").unwrap();
     if !key_regex.is_match(&key) {
-        return Err(AppError::Validation(
-            [("name".to_string(), "Invalid field name format".to_string())]
-                .into_iter()
-                .collect(),
-        ));
+        return Err(AppError::field("name", "Invalid field name format"));
     }
 
     // Validate data_type
@@ -500,28 +396,20 @@ async fn create_field_internal(
         "lookup",
     ];
     if !valid_types.contains(&input.data_type.as_str()) {
-        return Err(AppError::Validation(
-            [(
-                "data_type".to_string(),
-                format!(
-                    "Invalid data type. Must be one of: {}",
-                    valid_types.join(", ")
-                ),
-            )]
-            .into_iter()
-            .collect(),
+        return Err(AppError::field(
+            "data_type",
+            format!(
+                "Invalid data type. Must be one of: {}",
+                valid_types.join(", ")
+            ),
         ));
     }
 
     // Validate is_required not allowed on lookup
     if input.data_type == "lookup" && input.is_required {
-        return Err(AppError::Validation(
-            [(
-                "is_required".to_string(),
-                "Lookup fields cannot be required".to_string(),
-            )]
-            .into_iter()
-            .collect(),
+        return Err(AppError::field(
+            "is_required",
+            "Lookup fields cannot be required",
         ));
     }
 
@@ -553,26 +441,19 @@ async fn create_field_internal(
     .map_err(|e| {
         if let sqlx::Error::Database(ref db_err) = e {
             if db_err.constraint() == Some("field_definitions_item_type_id_key_key") {
-                return AppError::Validation(
-                    [("name".to_string(), "A field with this name already exists".to_string())]
-                        .into_iter()
-                        .collect(),
-                );
+                return AppError::field("name", "A field with this name already exists");
             }
         }
         AppError::Database(e)
     })?;
 
-    // Create outbox event
-    let event_id = Uuid::now_v7();
-    sqlx::query(
-        r#"INSERT INTO outbox_events (id, aggregate_type, aggregate_id, event_type, payload)
-           VALUES ($1, 'item_type', $2, 'FIELD_ADDED', $3)"#,
+    insert_outbox(
+        tx,
+        "item_type",
+        item_type_id,
+        "FIELD_ADDED",
+        serde_json::json!({ "field_key": key, "data_type": input.data_type }),
     )
-    .bind(event_id)
-    .bind(item_type_id)
-    .bind(serde_json::json!({ "field_key": key, "data_type": input.data_type }))
-    .execute(&mut **tx)
     .await?;
 
     Ok(FieldDefinition {
@@ -592,20 +473,12 @@ pub async fn delete_field(
     Path((slug, field_id)): Path<(String, Uuid)>,
     _actor: Actor,
 ) -> AppResult<axum::http::StatusCode> {
-    let item_type = sqlx::query_as::<_, ItemType>(
-        r#"SELECT id, name, slug, code_prefix, description, icon, label_field_key,
-                  next_item_number, is_external, external_source, created_at, id_mode
-           FROM item_types WHERE slug = $1"#,
-    )
-    .bind(&slug)
-    .fetch_optional(&pool)
-    .await?
-    .ok_or_else(|| AppError::NotFound(format!("Item type '{}' not found", slug)))?;
+    let item_type = get_item_type_by_slug(&pool, &slug).await?;
 
-    let field = sqlx::query_as::<_, FieldDefinition>(
-        r#"SELECT id, item_type_id, name, key, data_type, config, is_required, display_order
-           FROM field_definitions WHERE id = $1 AND item_type_id = $2"#,
-    )
+    let field = sqlx::query_as::<_, FieldDefinition>(&format!(
+        "SELECT {} FROM field_definitions WHERE id = $1 AND item_type_id = $2",
+        FIELD_COLUMNS
+    ))
     .bind(field_id)
     .bind(item_type.id)
     .fetch_optional(&pool)
@@ -628,7 +501,7 @@ pub async fn delete_field(
 
     if has_values {
         return Err(AppError::Conflict(
-            "Cannot delete field: some items have values for this field".to_string(),
+            "Cannot delete column: some records have values in it".to_string(),
         ));
     }
 
@@ -647,7 +520,7 @@ pub async fn delete_field(
 
     if has_links {
         return Err(AppError::Conflict(
-            "Cannot delete field: some items have links using this field".to_string(),
+            "Cannot delete column: some records link through it".to_string(),
         ));
     }
 
@@ -670,7 +543,7 @@ pub async fn delete_field(
 
     if has_lookups {
         return Err(AppError::Conflict(
-            "Cannot delete field: a lookup field references this field".to_string(),
+            "Cannot delete column: a lookup column uses it".to_string(),
         ));
     }
 
@@ -681,16 +554,13 @@ pub async fn delete_field(
         .execute(&mut *tx)
         .await?;
 
-    // Create outbox event
-    let event_id = Uuid::now_v7();
-    sqlx::query(
-        r#"INSERT INTO outbox_events (id, aggregate_type, aggregate_id, event_type, payload)
-           VALUES ($1, 'item_type', $2, 'FIELD_REMOVED', $3)"#,
+    insert_outbox(
+        &mut tx,
+        "item_type",
+        item_type.id,
+        "FIELD_REMOVED",
+        serde_json::json!({ "field_key": field.key }),
     )
-    .bind(event_id)
-    .bind(item_type.id)
-    .bind(serde_json::json!({ "field_key": field.key }))
-    .execute(&mut *tx)
     .await?;
 
     tx.commit().await?;

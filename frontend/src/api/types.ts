@@ -53,19 +53,7 @@ export interface UpdateFieldDefinition {
   is_required?: boolean
 }
 
-export interface ItemTypeWithFields {
-  id: string
-  name: string
-  slug: string
-  code_prefix: string
-  description: string | null
-  icon: string
-  label_field_key: string | null
-  next_item_number: number
-  is_external: boolean
-  external_source: string | null
-  created_at: string
-  id_mode: IdMode
+export interface ItemTypeWithFields extends ItemType {
   fields: FieldDefinition[]
   item_count: number
 }
@@ -154,6 +142,8 @@ export interface AuditLog {
   revision: string
   /** Submit note or reject reason */
   comment?: string | null
+  /** For link rows: the linked record as "CODE Rev X" */
+  link_target?: string | null
 }
 
 export interface SearchResult {
@@ -240,6 +230,8 @@ export interface ActivityEntry {
   old_value: unknown
   new_value: unknown
   comment: string | null
+  /** For link rows: the linked record as "CODE Rev X" */
+  link_target: string | null
 }
 
 export interface ActivityPage {
@@ -309,11 +301,7 @@ export interface ImportResult {
 // Data quality
 
 export type IssueKind =
-  | 'missing_required'
-  | 'duplicate'
-  | 'out_of_range'
-  | 'pattern_mismatch'
-  | 'obsolete_link'
+  'missing_required' | 'duplicate' | 'out_of_range' | 'pattern_mismatch' | 'obsolete_link'
 
 export interface TableQuality {
   slug: string

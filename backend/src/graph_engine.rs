@@ -12,17 +12,10 @@ use uuid::Uuid;
 use crate::actor::Actor;
 use crate::audit::{insert_audit, insert_outbox};
 use crate::error::{AppError, AppResult};
-use crate::models::{FieldDefinition, Item, ItemLink, ITEM_COLUMNS};
-
-pub const LINK_COLUMNS: &str = "id, source_item_id, source_field_key, target_item_id, \
-     pinned_target_revision, is_suspect, metadata, created_at, position";
+use crate::models::{FieldDefinition, Item, ItemLink, FIELD_COLUMNS, ITEM_COLUMNS, LINK_COLUMNS};
 
 fn validation_error(field_key: &str, message: &str) -> AppError {
-    AppError::Validation(
-        [(field_key.to_string(), message.to_string())]
-            .into_iter()
-            .collect(),
-    )
+    AppError::field(field_key, message.to_string())
 }
 
 /// Parse a link target id string supplied by the client.
@@ -113,12 +106,12 @@ async fn check_link_target(
             .bind(target_id)
             .fetch_optional(&mut *conn)
             .await?
-            .ok_or_else(|| validation_error(field_key, "Target item not found"))?;
+            .ok_or_else(|| validation_error(field_key, "Linked record not found"))?;
 
     if target.item_type_id != target_type_id {
         return Err(validation_error(
             field_key,
-            "Target item is not of the expected type",
+            "Linked record is not in this column's table",
         ));
     }
     if !target.is_latest {
@@ -465,10 +458,10 @@ pub async fn clear_suspect(
 type BoxFuture<'a, T> = std::pin::Pin<Box<dyn std::future::Future<Output = T> + Send + 'a>>;
 
 async fn fields_for_type(pool: &PgPool, item_type_id: Uuid) -> AppResult<Vec<FieldDefinition>> {
-    Ok(sqlx::query_as::<_, FieldDefinition>(
-        r#"SELECT id, item_type_id, name, key, data_type, config, is_required, display_order
-           FROM field_definitions WHERE item_type_id = $1 ORDER BY display_order, name"#,
-    )
+    Ok(sqlx::query_as::<_, FieldDefinition>(&format!(
+        "SELECT {} FROM field_definitions WHERE item_type_id = $1 ORDER BY display_order, name",
+        FIELD_COLUMNS
+    ))
     .bind(item_type_id)
     .fetch_all(pool)
     .await?)

@@ -35,7 +35,8 @@ good that data is. This page can."
    **Duplicates** on Parts. Two parts share `DWG-1211`.
 4. Click the Drawing No. cell of the first row (BRK-1005). In Excel, copy two
    cells `DWG-1300` and `DWG-1301` in a column, then press Ctrl/Cmd+V in the grid.
-   Both rows save at once (toast: *Pasted 2 cells into 2 rows*).
+   Both rows save at once (toast: *Pasted 2 cells into 2 rows*) and drop out of
+   the filtered list: *All fixed: no records left with duplicates*.
    *Optional, to show the guard rail:* paste `DWG-1300` and `DWG 1301` instead.
    Nothing is saved, the bad cell is outlined in red and the toast explains the
    format. **Say:** "Paste from Excel works, but bad data can't come in with it."
@@ -67,7 +68,7 @@ good that data is. This page can."
 
 1. Open **Parts**, find a row with the lock icon and a green Rev badge
    (e.g. **BRK-1002**, Released). Double-click a cell: nothing happens. Hover the
-   lock: *Released, create a new revision to change it.*
+   lock: *Released records can't be edited. Create a new revision to change it.*
    **Say:** "Once approved, a part is frozen. Changes go into a new revision, and
    anything that used the old one is flagged."
 2. Open **Assemblies**, eye on **ASM-103**: it shows a **Suspect link**, because
@@ -77,7 +78,7 @@ good that data is. This page can."
    change the Weight too: the save is refused with *Sam Lee changed this just now.
    Reload to see their changes.* Nothing is silently overwritten.
 4. **Automated checks.** Show the repository's README: the green **CI** badge.
-   **Say:** "Every change to this software runs over 90 automated tests,
+   **Say:** "Every change to this software runs 100 automated tests,
    including the import you just saw, before it can ship."
 5. **Backups.** Show `docs/restore-drill.md` (from the hardening work): nightly
    backups and a restore that has been practised, not just configured.
@@ -95,10 +96,12 @@ good that data is. This page can."
    **Priya Shah, Engineering Manager**. Open one waiting part, click **Approve**.
    It becomes Released and locks.
 3. **No self-approval.** Still as Priya, open **Parts**, eye on a Draft part
-   (e.g. **BRK-1008**), click **Submit for approval**, then **Approve**:
-   refused, *You can't approve your own submission.*
-4. Switch back to **Sam Lee** and try **Approve** on anything in Approvals:
-   refused, because Sam is an Engineer, not an Approver.
+   (e.g. **BRK-1008**), click **Submit for approval**, then **Submit**. There is
+   no Approve button: *You submitted this, so another approver must decide.*
+   (The server refuses it too, so a script can't get round the screen.)
+4. Switch back to **Sam Lee** and open **Approvals**: the list is there but
+   without Approve or Reject, and the page says *You're acting as Sam Lee
+   (Engineer). Switch to an approver to decide.*
 5. Close on `SECURITY.md` (from the hardening work): secrets out of the code,
    non-root containers, request limits. **Say:** "Sign-in is the next step; the
    identity on every action is already in place for it."

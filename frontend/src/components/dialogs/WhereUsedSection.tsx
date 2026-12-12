@@ -29,7 +29,11 @@ export function WhereUsedSection({ groups }: { groups: InboundLinkGroup[] | unde
               aria-expanded={expanded}
               onClick={() => setOpen((o) => ({ ...o, [group.item_type.slug]: !expanded }))}
             >
-              {expanded ? <ChevronDown className="h-4 w-4" /> : <ChevronRight className="h-4 w-4" />}
+              {expanded ? (
+                <ChevronDown className="h-4 w-4" />
+              ) : (
+                <ChevronRight className="h-4 w-4" />
+              )}
               <span>
                 Used by <span className="font-semibold tabular-nums">{records}</span>{' '}
                 {group.item_type.name}
@@ -56,7 +60,9 @@ export function WhereUsedSection({ groups }: { groups: InboundLinkGroup[] | unde
                     <Badge variant="outline" className="text-xs">
                       {inbound.source_revision}
                     </Badge>
-                    <span className="text-muted-foreground truncate flex-1">{inbound.source_label}</span>
+                    <span className="text-muted-foreground truncate flex-1">
+                      {inbound.source_label}
+                    </span>
                     {inbound.pinned_target_revision && (
                       <span className="text-xs text-muted-foreground shrink-0">
                         pinned to {inbound.pinned_target_revision}

@@ -10,7 +10,7 @@ use sqlx::{PgConnection, PgPool};
 use uuid::Uuid;
 
 use crate::error::{AppError, AppResult};
-use crate::models::{FieldDefinition, Item, ITEM_COLUMNS};
+use crate::models::{FieldDefinition, Item, FIELD_COLUMNS, ITEM_COLUMNS};
 use crate::schema_validator::{check_range, compile_pattern};
 
 /// Whether a field carries the `unique` rule.
@@ -126,10 +126,10 @@ pub struct Violation {
 
 /// Every rule violation among the table's latest, non-Obsolete records.
 pub async fn find_violations(pool: &PgPool, item_type_id: Uuid) -> AppResult<Vec<Violation>> {
-    let fields = sqlx::query_as::<_, FieldDefinition>(
-        r#"SELECT id, item_type_id, name, key, data_type, config, is_required, display_order
-           FROM field_definitions WHERE item_type_id = $1 ORDER BY display_order, name"#,
-    )
+    let fields = sqlx::query_as::<_, FieldDefinition>(&format!(
+        "SELECT {} FROM field_definitions WHERE item_type_id = $1 ORDER BY display_order, name",
+        FIELD_COLUMNS
+    ))
     .bind(item_type_id)
     .fetch_all(pool)
     .await?;

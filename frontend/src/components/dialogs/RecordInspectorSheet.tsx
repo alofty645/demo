@@ -1,4 +1,4 @@
-import { useState, useEffect } from 'react'
+import { useState, useEffect, useId } from 'react'
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
 import { Link as RouterLink, useNavigate } from 'react-router-dom'
 import { toast } from 'sonner'
@@ -22,10 +22,17 @@ import {
   updateItem,
   clearSuspect,
   reviseItem,
+  listItemTypes,
 } from '@/api/client'
-import type { FieldDefinition, HydratedLink, LifecycleState, LinkValue, UpdateItem } from '@/api/types'
+import type {
+  FieldDefinition,
+  HydratedLink,
+  LifecycleState,
+  LinkValue,
+  UpdateItem,
+} from '@/api/types'
 import { LinkPicker } from '@/components/grid/LinkPicker'
-import { linkList, pickedFromLink, type PickedRecord } from '@/lib/links'
+import { linkList, pickedFromLink, validationMessage, type PickedRecord } from '@/lib/links'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
@@ -60,6 +67,13 @@ import {
 import { formatDate, cn, stringToColor } from '@/lib/utils'
 import { notifySaveRefused, relativeTime } from '@/lib/editConflict'
 import { lifecycleLabel } from '@/lib/lifecycle'
+import {
+  actionLabel,
+  actionVariant,
+  changeValues,
+  formatValue,
+  shownFieldKey,
+} from '@/lib/activity'
 import { useCurrentUser } from '@/lib/actor'
 import { TextConfirmDialog } from '@/components/dialogs/ApprovalDialogs'
 import { useApprove, useReject, useSubmitForApproval } from '@/lib/approvalActions'
@@ -92,6 +106,10 @@ export function RecordInspectorSheet({ itemId, onClose }: RecordInspectorSheetPr
     enabled: !!itemId,
   })
 
+  const { data: itemTypes } = useQuery({ queryKey: ['itemTypes'], queryFn: listItemTypes })
+  const fields = itemTypes?.find((t) => t.slug === item?.item_type.slug)?.fields
+  const fieldLabel = (key: string) => fields?.find((f) => f.key === key)?.name ?? key
+
   const { data: audit = [] } = useQuery({
     queryKey: ['itemAudit', itemId],
     queryFn: () => getItemAudit(itemId!),
@@ -113,19 +131,19 @@ export function RecordInspectorSheet({ itemId, onClose }: RecordInspectorSheetPr
     queryClient.invalidateQueries({ queryKey: ['itemGraph'] })
     queryClient.invalidateQueries({ queryKey: ['itemAudit'] })
     queryClient.invalidateQueries({ queryKey: ['itemTypes'] })
+    queryClient.invalidateQueries({ queryKey: ['quality'] })
+    queryClient.invalidateQueries({ queryKey: ['issueItems'] })
+    queryClient.invalidateQueries({ queryKey: ['activity'] })
   }
 
   const updateMutation = useMutation({
     mutationFn: (data: UpdateItem) => updateItem(itemId!, data),
     onSuccess: () => {
-      queryClient.invalidateQueries({ queryKey: ['item', itemId] })
-      queryClient.invalidateQueries({ queryKey: ['items'] })
-      queryClient.invalidateQueries({ queryKey: ['itemGraph', itemId] })
-      queryClient.invalidateQueries({ queryKey: ['itemAudit', itemId] })
+      invalidateItemQueries()
       setPendingChanges({})
       setPendingLinks({})
       setPendingPicked({})
-      toast.success('Item updated')
+      toast.success('Changes saved')
     },
     onError: (error: Error) => {
       // Pending edits stay until Reload, which drops them and shows the latest values.
@@ -136,7 +154,8 @@ export function RecordInspectorSheet({ itemId, onClose }: RecordInspectorSheetPr
         invalidateItemQueries()
       }
       if (!notifySaveRefused(error, reload)) {
-        toast.error(error.message)
+        // Rule failures carry the reason per field, e.g. "Weight kg: Must be at most 500"
+        toast.error(validationMessage(error, fields) ?? error.message)
       }
     },
   })
@@ -144,9 +163,7 @@ export function RecordInspectorSheet({ itemId, onClose }: RecordInspectorSheetPr
   const clearSuspectMutation = useMutation({
     mutationFn: (linkId: string) => clearSuspect(linkId),
     onSuccess: () => {
-      queryClient.invalidateQueries({ queryKey: ['item', itemId] })
-      queryClient.invalidateQueries({ queryKey: ['items'] })
-      queryClient.invalidateQueries({ queryKey: ['itemGraph', itemId] })
+      invalidateItemQueries()
       toast.success('Suspect flag cleared')
     },
     onError: (error: Error) => {
@@ -222,10 +239,15 @@ export function RecordInspectorSheet({ itemId, onClose }: RecordInspectorSheetPr
     (e) => e.item_id === item?.id && ['SUBMIT', 'REJECT', 'APPROVE', 'RELEASE'].includes(e.action)
   )
   const lastApprovalEvent = approvalEvents[approvalEvents.length - 1]
-  const submission = lifecycle === 'InReview' && lastApprovalEvent?.action === 'SUBMIT' ? lastApprovalEvent : undefined
-  const rejection = lifecycle === 'Draft' && lastApprovalEvent?.action === 'REJECT' ? lastApprovalEvent : undefined
+  const submission =
+    lifecycle === 'InReview' && lastApprovalEvent?.action === 'SUBMIT'
+      ? lastApprovalEvent
+      : undefined
+  const rejection =
+    lifecycle === 'Draft' && lastApprovalEvent?.action === 'REJECT' ? lastApprovalEvent : undefined
   const isApprover = currentUser?.role === 'Approver'
-  const isOwnSubmission = !!submission && !!currentUser && submission.changed_by_id === currentUser.id
+  const isOwnSubmission =
+    !!submission && !!currentUser && submission.changed_by_id === currentUser.id
   const canDecide = isLatest && lifecycle === 'InReview' && isApprover && !isOwnSubmission
 
   if (!itemId) return null
@@ -239,7 +261,7 @@ export function RecordInspectorSheet({ itemId, onClose }: RecordInspectorSheetPr
           </div>
         ) : !item ? (
           <div className="flex items-center justify-center h-full">
-            <div className="text-muted-foreground">Item not found</div>
+            <div className="text-muted-foreground">Record not found</div>
           </div>
         ) : (
           <>
@@ -268,9 +290,7 @@ export function RecordInspectorSheet({ itemId, onClose }: RecordInspectorSheetPr
                   </Badge>
                 )}
               </div>
-              <SheetDescription>
-                {item.label}
-              </SheetDescription>
+              <SheetDescription>{item.label}</SheetDescription>
             </SheetHeader>
 
             <Tabs defaultValue="details" className="flex-1 flex flex-col overflow-hidden">
@@ -299,7 +319,8 @@ export function RecordInspectorSheet({ itemId, onClose }: RecordInspectorSheetPr
                           <span className="font-medium">Suspect Links</span>
                         </div>
                         <p className="text-sm text-muted-foreground mb-2">
-                          Some linked items have been revised. Review and clear if the changes are acceptable.
+                          Some linked items have been revised. Review and clear if the changes are
+                          acceptable.
                         </p>
                         {graph?.outbound
                           .filter((l) => l.is_suspect)
@@ -376,7 +397,11 @@ export function RecordInspectorSheet({ itemId, onClose }: RecordInspectorSheetPr
                     {/* Actions */}
                     <div className="space-y-2">
                       {isEditable && hasChanges && (
-                        <Button className="w-full" onClick={handleSave} disabled={updateMutation.isPending}>
+                        <Button
+                          className="w-full"
+                          onClick={handleSave}
+                          disabled={updateMutation.isPending}
+                        >
                           {updateMutation.isPending ? 'Saving...' : 'Save Changes'}
                         </Button>
                       )}
@@ -499,33 +524,39 @@ export function RecordInspectorSheet({ itemId, onClose }: RecordInspectorSheetPr
                     >
                       See all activity for {item.item_code} →
                     </RouterLink>
-                    {audit.map((entry) => (
-                      <div key={entry.id} className="p-2 rounded-md bg-muted/50 text-sm">
-                        <div className="flex items-center gap-2 mb-1">
-                          <span className="text-xs text-muted-foreground">
-                            {formatDate(entry.changed_at)}
-                          </span>
-                          <Badge variant="outline" className="text-xs">
-                            Rev {entry.revision}
-                          </Badge>
-                          <Badge variant="secondary" className="text-xs">
-                            {entry.action}
-                          </Badge>
+                    {audit.map((entry) => {
+                      const change = changeValues(entry)
+                      return (
+                        <div key={entry.id} className="p-2 rounded-md bg-muted/50 text-sm">
+                          <div className="flex items-center gap-2 mb-1">
+                            <span className="text-xs text-muted-foreground">
+                              {formatDate(entry.changed_at)}
+                            </span>
+                            <Badge variant="outline" className="text-xs">
+                              Rev {entry.revision}
+                            </Badge>
+                            <Badge variant={actionVariant(entry.action)} className="text-xs">
+                              {actionLabel(entry.action)}
+                            </Badge>
+                          </div>
+                          {shownFieldKey(entry.field_key) && (
+                            <p className="text-xs font-medium">{fieldLabel(entry.field_key!)}</p>
+                          )}
+                          {(change.old !== null || change.new !== null) && (
+                            <p className="text-xs text-muted-foreground">
+                              {formatValue(change.old, fieldLabel)} →{' '}
+                              {formatValue(change.new, fieldLabel)}
+                            </p>
+                          )}
+                          {entry.comment && (
+                            <p className="text-xs italic mt-1">“{entry.comment}”</p>
+                          )}
+                          <p className="text-xs text-muted-foreground mt-1">
+                            by {entry.changed_by}
+                          </p>
                         </div>
-                        {entry.field_key && (
-                          <p className="text-xs">
-                            Field: <code className="bg-background px-1 rounded">{entry.field_key}</code>
-                          </p>
-                        )}
-                        {(entry.old_value !== null || entry.new_value !== null) && (
-                          <p className="text-xs text-muted-foreground">
-                            {JSON.stringify(entry.old_value)} → {JSON.stringify(entry.new_value)}
-                          </p>
-                        )}
-                        {entry.comment && <p className="text-xs italic mt-1">“{entry.comment}”</p>}
-                        <p className="text-xs text-muted-foreground mt-1">by {entry.changed_by}</p>
-                      </div>
-                    ))}
+                      )
+                    })}
                   </div>
                 </ScrollArea>
               </TabsContent>
@@ -540,9 +571,7 @@ export function RecordInspectorSheet({ itemId, onClose }: RecordInspectorSheetPr
       >
         <DialogContent>
           <DialogHeader>
-            <DialogTitle>
-              {`Create a new revision of ${item?.item_code}?`}
-            </DialogTitle>
+            <DialogTitle>{`Create a new revision of ${item?.item_code}?`}</DialogTitle>
             <DialogDescription>
               {`Rev ${item?.revision} stays released. A new Draft revision will be created for you to edit, and unpinned links that point to this item will be flagged as suspect.`}
             </DialogDescription>
@@ -555,10 +584,7 @@ export function RecordInspectorSheet({ itemId, onClose }: RecordInspectorSheetPr
             >
               Cancel
             </Button>
-            <Button
-              onClick={() => reviseMutation.mutate()}
-              disabled={lifecycleBusy}
-            >
+            <Button onClick={() => reviseMutation.mutate()} disabled={lifecycleBusy}>
               {lifecycleBusy ? 'Working...' : 'Create Revision'}
             </Button>
           </DialogFooter>
@@ -624,12 +650,7 @@ function FieldEditor({
   onFieldChange: (key: string, value: unknown) => void
   onLinkChange: (key: string, picked: PickedRecord[], multiple: boolean) => void
 }) {
-  const queryClient = useQueryClient()
-
-  // Get field definitions from cached item types
-  const itemTypes = queryClient.getQueryData<Awaited<ReturnType<typeof import('@/api/client').listItemTypes>>>([
-    'itemTypes',
-  ])
+  const { data: itemTypes } = useQuery({ queryKey: ['itemTypes'], queryFn: listItemTypes })
   const itemType = itemTypes?.find((t) => t.slug === item.item_type.slug)
   const fields = itemType?.fields || []
 
@@ -669,20 +690,17 @@ function FieldInput({
   onLinkChange: (picked: PickedRecord[]) => void
 }) {
   const [pickerOpen, setPickerOpen] = useState(false)
-  const queryClient = useQueryClient()
-
-  // Get target items for record_link
-  const itemTypes = queryClient.getQueryData<Awaited<ReturnType<typeof import('@/api/client').listItemTypes>>>([
-    'itemTypes',
-  ])
+  const inputId = useId()
+  const { data: itemTypes } = useQuery({ queryKey: ['itemTypes'], queryFn: listItemTypes })
   const targetType = itemTypes?.find((t) => t.id === field.config.target_item_type_id)
 
   switch (field.data_type) {
     case 'text':
       return (
         <div className="grid gap-2">
-          <Label>{field.name}</Label>
+          <Label htmlFor={inputId}>{field.name}</Label>
           <Input
+            id={inputId}
             disabled={disabled}
             value={(value as string) || ''}
             onChange={(e) => onChange(e.target.value || null)}
@@ -693,8 +711,9 @@ function FieldInput({
     case 'number':
       return (
         <div className="grid gap-2">
-          <Label>{field.name}</Label>
+          <Label htmlFor={inputId}>{field.name}</Label>
           <Input
+            id={inputId}
             type="number"
             disabled={disabled}
             value={value != null ? String(value) : ''}
@@ -706,8 +725,9 @@ function FieldInput({
     case 'boolean':
       return (
         <div className="flex items-center justify-between">
-          <Label>{field.name}</Label>
+          <Label htmlFor={inputId}>{field.name}</Label>
           <Switch
+            id={inputId}
             disabled={disabled}
             checked={!!value}
             onCheckedChange={(v) => onChange(v)}
@@ -718,19 +738,21 @@ function FieldInput({
     case 'enum':
       return (
         <div className="grid gap-2">
-          <Label>{field.name}</Label>
+          <Label htmlFor={inputId}>{field.name}</Label>
           <Select
             disabled={disabled}
             value={(value as string) || ''}
             onValueChange={(v) => onChange(v || null)}
           >
-            <SelectTrigger>
+            <SelectTrigger id={inputId}>
               <SelectValue placeholder="Select..." />
             </SelectTrigger>
             <SelectContent>
               {field.config.options?.map((opt) => (
                 <SelectItem key={opt} value={opt}>
-                  <Badge style={{ backgroundColor: stringToColor(opt), color: '#fff' }}>{opt}</Badge>
+                  <Badge style={{ backgroundColor: stringToColor(opt), color: '#fff' }}>
+                    {opt}
+                  </Badge>
                 </SelectItem>
               ))}
             </SelectContent>
@@ -743,14 +765,17 @@ function FieldInput({
       const numValue = typeof unitVal === 'object' ? unitVal?.value : unitVal
       return (
         <div className="grid gap-2">
-          <Label>{field.name}</Label>
+          <Label htmlFor={inputId}>{field.name}</Label>
           <div className="flex gap-2">
             <Input
+              id={inputId}
               type="number"
               disabled={disabled}
               value={numValue != null ? String(numValue) : ''}
               onChange={(e) =>
-                onChange(e.target.value ? { value: Number(e.target.value), unit: field.config.unit } : null)
+                onChange(
+                  e.target.value ? { value: Number(e.target.value), unit: field.config.unit } : null
+                )
               }
               className="flex-1"
             />
@@ -787,7 +812,10 @@ function FieldInput({
               <div className="flex flex-1 flex-wrap gap-1 min-h-9 items-center rounded-md border px-2 py-1">
                 {picked.length === 0 && <span className="text-sm text-muted-foreground">None</span>}
                 {picked.map((p) => (
-                  <span key={p.id} className="inline-flex items-center gap-1 rounded bg-secondary px-2 py-0.5 text-xs">
+                  <span
+                    key={p.id}
+                    className="inline-flex items-center gap-1 rounded bg-secondary px-2 py-0.5 text-xs"
+                  >
                     <span className="font-mono">{p.item_code}</span>
                     <span className="text-muted-foreground truncate max-w-[160px]">{p.label}</span>
                   </span>
@@ -814,7 +842,12 @@ function FieldInput({
                 }}
               />
               {multiple && (
-                <Button variant="outline" size="sm" className="justify-self-end" onClick={() => setPickerOpen(false)}>
+                <Button
+                  variant="outline"
+                  size="sm"
+                  className="justify-self-end"
+                  onClick={() => setPickerOpen(false)}
+                >
                   Done
                 </Button>
               )}

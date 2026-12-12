@@ -45,7 +45,9 @@ export function ActingAsPicker() {
           ))}
         </SelectContent>
       </Select>
-      <p className="text-[11px] text-muted-foreground mt-0.5">Demo identity, sign-in comes later.</p>
+      <p className="text-[11px] text-muted-foreground mt-0.5">
+        Demo identity, sign-in comes later.
+      </p>
     </div>
   )
 }

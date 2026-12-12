@@ -159,6 +159,25 @@ async fn test_multi_link_patch_replaces_set(pool: PgPool) {
     assert!(link_actions.contains(&("REMOVE_LINK".into(), json!(id(&f.acme)), Value::Null)));
     assert!(link_actions.contains(&("ADD_LINK".into(), Value::Null, json!(id(&f.cogs)))));
 
+    // Link rows also name the linked record, in the record audit and in Activity
+    let targets: Vec<&str> = audit
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|a| a["changed_at"] == edited["updated_at"])
+        .map(|a| a["link_target"].as_str().unwrap())
+        .collect();
+    assert!(targets.contains(&"SUP-001 Rev A"), "{:?}", targets);
+    assert!(targets.contains(&"SUP-003 Rev A"), "{:?}", targets);
+    let activity = get(&f.app, "/api/activity?action=ADD_LINK,REMOVE_LINK").await;
+    assert!(activity["entries"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .all(|e| e["link_target"]
+            .as_str()
+            .is_some_and(|t| t.starts_with("SUP-"))));
+
     // Null clears the whole set
     let (status, cleared) =
         patch_item(&f.app, &edited, json!({ "links": { "suppliers": null } })).await;

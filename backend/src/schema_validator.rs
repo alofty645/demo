@@ -178,49 +178,22 @@ async fn validate_type_config(
             let options = config
                 .get("options")
                 .and_then(|v| v.as_array())
-                .ok_or_else(|| {
-                    AppError::Validation(
-                        [(
-                            "config".to_string(),
-                            "Enum requires 'options' array".to_string(),
-                        )]
-                        .into_iter()
-                        .collect(),
-                    )
-                })?;
+                .ok_or_else(|| AppError::field("config", "Enum requires 'options' array"))?;
 
             if options.is_empty() {
-                return Err(AppError::Validation(
-                    [(
-                        "config".to_string(),
-                        "Enum options cannot be empty".to_string(),
-                    )]
-                    .into_iter()
-                    .collect(),
-                ));
+                return Err(AppError::field("config", "Enum options cannot be empty"));
             }
 
             // Validate all options are unique strings
             let mut seen = std::collections::HashSet::new();
             for opt in options {
-                let s = opt.as_str().ok_or_else(|| {
-                    AppError::Validation(
-                        [(
-                            "config".to_string(),
-                            "Enum options must be strings".to_string(),
-                        )]
-                        .into_iter()
-                        .collect(),
-                    )
-                })?;
+                let s = opt
+                    .as_str()
+                    .ok_or_else(|| AppError::field("config", "Enum options must be strings"))?;
                 if !seen.insert(s) {
-                    return Err(AppError::Validation(
-                        [(
-                            "config".to_string(),
-                            format!("Duplicate enum option: {}", s),
-                        )]
-                        .into_iter()
-                        .collect(),
+                    return Err(AppError::field(
+                        "config",
+                        format!("Duplicate enum option: {}", s),
                     ));
                 }
             }
@@ -228,16 +201,10 @@ async fn validate_type_config(
             Ok(serde_json::json!({ "options": options }))
         }
         "unit_number" => {
-            let unit = config.get("unit").and_then(|v| v.as_str()).ok_or_else(|| {
-                AppError::Validation(
-                    [(
-                        "config".to_string(),
-                        "unit_number requires 'unit' string".to_string(),
-                    )]
-                    .into_iter()
-                    .collect(),
-                )
-            })?;
+            let unit = config
+                .get("unit")
+                .and_then(|v| v.as_str())
+                .ok_or_else(|| AppError::field("config", "unit_number requires 'unit' string"))?;
 
             Ok(serde_json::json!({ "unit": unit }))
         }
@@ -246,26 +213,11 @@ async fn validate_type_config(
                 .get("target_item_type_id")
                 .and_then(|v| v.as_str())
                 .ok_or_else(|| {
-                    AppError::Validation(
-                        [(
-                            "config".to_string(),
-                            "record_link requires 'target_item_type_id'".to_string(),
-                        )]
-                        .into_iter()
-                        .collect(),
-                    )
+                    AppError::field("config", "record_link requires 'target_item_type_id'")
                 })?;
 
-            let target_uuid = Uuid::parse_str(target_type_id).map_err(|_| {
-                AppError::Validation(
-                    [(
-                        "config".to_string(),
-                        "Invalid target_item_type_id UUID".to_string(),
-                    )]
-                    .into_iter()
-                    .collect(),
-                )
-            })?;
+            let target_uuid = Uuid::parse_str(target_type_id)
+                .map_err(|_| AppError::field("config", "Invalid target_item_type_id UUID"))?;
 
             // Verify target type exists
             let exists: bool =
@@ -275,14 +227,7 @@ async fn validate_type_config(
                     .await?;
 
             if !exists {
-                return Err(AppError::Validation(
-                    [(
-                        "config".to_string(),
-                        "Target item type does not exist".to_string(),
-                    )]
-                    .into_iter()
-                    .collect(),
-                ));
+                return Err(AppError::field("config", "Target table does not exist"));
             }
 
             // display_field_key is optional; when given it must exist on the target type
@@ -385,16 +330,12 @@ async fn validate_type_config(
                 "target_item_type_id": target_type_id.to_string()
             }))
         }
-        _ => Err(AppError::Validation(
-            [("data_type".to_string(), "Invalid data type".to_string())]
-                .into_iter()
-                .collect(),
-        )),
+        _ => Err(AppError::field("data_type", "Invalid data type")),
     }
 }
 
 fn config_error(msg: String) -> AppError {
-    AppError::Validation([("config".to_string(), msg)].into_iter().collect())
+    AppError::field("config", msg)
 }
 
 /// True if the directed table-level lookup dependency graph contains a cycle

@@ -37,7 +37,8 @@ export function ApprovalsView() {
         </span>
         {currentUser && !isApprover && (
           <span className="ml-auto text-sm text-muted-foreground">
-            You're acting as {currentUser.name} ({currentUser.role}). Switch to an approver to decide.
+            You're acting as {currentUser.name} ({currentUser.role}). Switch to an approver to
+            decide.
           </span>
         )}
       </div>
@@ -75,7 +76,11 @@ export function ApprovalsView() {
                   <td className="px-4 py-2">{p.type_name}</td>
                   <td className="px-4 py-2">{p.submitted_by}</td>
                   <td className="px-4 py-2 max-w-sm">
-                    {p.note ? <span className="italic">“{p.note}”</span> : <span className="text-muted-foreground">—</span>}
+                    {p.note ? (
+                      <span className="italic">“{p.note}”</span>
+                    ) : (
+                      <span className="text-muted-foreground">—</span>
+                    )}
                   </td>
                   <td className="px-4 py-2 whitespace-nowrap">{relativeTime(p.submitted_at)}</td>
                   <td className="px-4 py-2" onClick={(e) => e.stopPropagation()}>
@@ -85,14 +90,21 @@ export function ApprovalsView() {
                           <Check className="h-4 w-4" />
                           Approve
                         </Button>
-                        <Button size="sm" variant="outline" onClick={() => setRejecting(p)} disabled={busy}>
+                        <Button
+                          size="sm"
+                          variant="outline"
+                          onClick={() => setRejecting(p)}
+                          disabled={busy}
+                        >
                           <X className="h-4 w-4" />
                           Reject
                         </Button>
                       </div>
                     )}
                     {isApprover && own && (
-                      <p className="text-xs text-muted-foreground text-right">Your submission: another approver decides</p>
+                      <p className="text-xs text-muted-foreground text-right">
+                        Your submission: another approver decides
+                      </p>
                     )}
                   </td>
                 </tr>

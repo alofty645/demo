@@ -79,12 +79,6 @@ async function handleResponse<T>(response: Response): Promise<T> {
   return response.json()
 }
 
-// Health
-export async function checkHealth(): Promise<{ status: string; db: string }> {
-  const response = await apiFetch(`${API_BASE}/health`)
-  return handleResponse(response)
-}
-
 // Demo users
 export async function listUsers(): Promise<User[]> {
   const response = await apiFetch(`${API_BASE}/users`)
@@ -93,7 +87,11 @@ export async function listUsers(): Promise<User[]> {
 
 // Search
 /** Search latest records. With `typeSlug`, only that table, and an empty query lists it. */
-export async function search(query: string, limit = 20, typeSlug?: string): Promise<SearchResult[]> {
+export async function search(
+  query: string,
+  limit = 20,
+  typeSlug?: string
+): Promise<SearchResult[]> {
   const typeParam = typeSlug ? `&type=${encodeURIComponent(typeSlug)}` : ''
   const response = await apiFetch(
     `${API_BASE}/search?q=${encodeURIComponent(query)}&limit=${limit}${typeParam}`
@@ -147,15 +145,6 @@ export async function updateField(
   return handleResponse(response)
 }
 
-export async function deleteField(slug: string, fieldId: string): Promise<void> {
-  const response = await apiFetch(`${API_BASE}/item-types/${slug}/fields/${fieldId}`, {
-    method: 'DELETE',
-  })
-  if (!response.ok) {
-    throw await toApiError(response)
-  }
-}
-
 // Items
 export async function listItems(slug: string): Promise<HydratedItem[]> {
   const response = await apiFetch(`${API_BASE}/item-types/${slug}/items`)
@@ -182,12 +171,6 @@ export async function updateItem(id: string, data: UpdateItem): Promise<Hydrated
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(data),
   })
-  return handleResponse(response)
-}
-
-/** Release an In Review item directly (tests/scripts; the UI uses approveItem). */
-export async function releaseItem(id: string): Promise<HydratedItem> {
-  const response = await apiFetch(`${API_BASE}/items/${id}/release`, { method: 'POST' })
   return handleResponse(response)
 }
 

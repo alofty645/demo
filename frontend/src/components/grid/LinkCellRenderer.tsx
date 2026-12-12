@@ -38,7 +38,9 @@ function LinkChip({ link }: { link: HydratedLink }) {
           <div>
             {link.target_item_code} Rev {link.target_revision}
           </div>
-          {link.is_suspect && <div className="text-warning mt-1">Suspect link - review required</div>}
+          {link.is_suspect && (
+            <div className="text-warning mt-1">Suspect link - review required</div>
+          )}
           {link.pinned_target_revision && (
             <div className="text-muted-foreground mt-1">
               Pinned to Rev {link.pinned_target_revision}
