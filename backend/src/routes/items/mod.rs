@@ -1,8 +1,8 @@
 //! Item (record) handlers, split by concern so workstreams can own separate files.
 
 mod audit;
-mod crud;
-mod hydrate;
+pub(crate) mod crud;
+pub(crate) mod hydrate;
 mod lifecycle;
 mod links;
 

@@ -89,3 +89,31 @@ pub async fn insert_outbox(
     .await?;
     Ok(())
 }
+
+/// The IMPORT row for one record written by a spreadsheet import.
+pub async fn insert_import_audit(
+    conn: &mut PgConnection,
+    actor: &Actor,
+    item_id: Uuid,
+    old_value: Option<serde_json::Value>,
+    new_value: Option<serde_json::Value>,
+    batch_id: Uuid,
+    now: DateTime<Utc>,
+) -> AppResult<()> {
+    sqlx::query(
+        r#"INSERT INTO audit_logs (id, item_id, action, old_value, new_value,
+                                   changed_by, changed_by_id, changed_at, import_batch_id)
+           VALUES ($1, $2, 'IMPORT', $3, $4, $5, $6, $7, $8)"#,
+    )
+    .bind(Uuid::now_v7())
+    .bind(item_id)
+    .bind(old_value)
+    .bind(new_value)
+    .bind(&actor.name)
+    .bind(actor.id)
+    .bind(now)
+    .bind(batch_id)
+    .execute(conn)
+    .await?;
+    Ok(())
+}

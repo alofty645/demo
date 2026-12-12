@@ -207,3 +207,289 @@ async fn test_unsupported_extension_returns_400(pool: PgPool) {
     let (status, body) = preview(&app, "notes.txt", b"hello").await;
     assert_eq!(status, StatusCode::BAD_REQUEST, "{}", body);
 }
+
+// ---------------------------------------------------------------- dry run and commit
+
+/// Suppliers ACME "Acme Ltd" and BOLT "Bolt Co"; Parts (team IDs) with a
+/// required Name, Weight 0-500, unique Serial, multi-link Suppliers and
+/// single-link Main Supplier.
+async fn import_fixture(pool: PgPool) -> axum::Router {
+    let app = build_router(pool);
+    let suppliers = create_table(
+        &app,
+        json!({ "name": "Suppliers", "id_mode": "user", "fields": [{ "name": "Name", "data_type": "text" }] }),
+    )
+    .await;
+    create_record(
+        &app,
+        "suppliers",
+        json!({ "item_code": "ACME", "properties": { "name": "Acme Ltd" } }),
+    )
+    .await;
+    create_record(
+        &app,
+        "suppliers",
+        json!({ "item_code": "BOLT", "properties": { "name": "Bolt Co" } }),
+    )
+    .await;
+    create_table(
+        &app,
+        json!({ "name": "Parts", "id_mode": "user", "fields": [
+            { "name": "Name", "data_type": "text", "is_required": true },
+            { "name": "Weight", "data_type": "number", "config": { "min": 0, "max": 500 } },
+            { "name": "Serial", "data_type": "text", "config": { "unique": true } },
+            { "name": "Suppliers", "data_type": "record_link",
+              "config": { "target_item_type_id": suppliers["id"], "allow_multiple": true } },
+            { "name": "Main Supplier", "data_type": "record_link",
+              "config": { "target_item_type_id": suppliers["id"] } }
+        ]}),
+    )
+    .await;
+    app
+}
+
+fn parts_options(update_existing: bool) -> Value {
+    json!({
+        "id_column": "Part Number",
+        "mapping": {
+            "Name": "name", "Weight": "weight", "Serial": "serial",
+            "Suppliers": "suppliers", "Main Supplier": "main_supplier", "Notes": null
+        },
+        "update_existing": update_existing
+    })
+}
+
+async fn run_import(app: &axum::Router, csv: &str, dry_run: bool, update_existing: bool) -> Value {
+    let (status, body) = upload(
+        app,
+        &format!("/api/item-types/parts/import?dry_run={}", dry_run),
+        "parts.csv",
+        csv.as_bytes(),
+        Some(parts_options(update_existing)),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{}", body);
+    body
+}
+
+fn row(body: &Value, row_number: u64) -> &Value {
+    body["rows"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|r| r["row_number"] == row_number)
+        .unwrap_or_else(|| panic!("no row {} in {}", row_number, body))
+}
+
+const HEADER: &str = "Part Number,Name,Weight,Serial,Suppliers,Main Supplier,Notes\n";
+
+#[sqlx::test(migrations = "./migrations")]
+async fn test_dry_run_saves_nothing(pool: PgPool) {
+    let app = import_fixture(pool).await;
+    let csv = format!("{HEADER}P-1,Bolt,1,S1,ACME,ACME,x\nP-2,Nut,2,S2,,,\n");
+    let body = run_import(&app, &csv, true, false).await;
+    assert_eq!(body["summary"]["ok"], 2, "{}", body);
+    assert!(body["batch_id"].is_string());
+    let items = get(&app, "/api/item-types/parts/items").await;
+    assert_eq!(items.as_array().unwrap().len(), 0);
+    let audit = get(&app, "/api/activity?action=IMPORT").await;
+    assert_eq!(audit["entries"].as_array().unwrap().len(), 0, "{}", audit);
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn test_commit_saves_only_valid_rows(pool: PgPool) {
+    let app = import_fixture(pool).await;
+    // row 3: missing required name; row 4: weight out of range; row 5: bad number
+    let csv = format!(
+        "{HEADER}P-1,Bolt,1,S1,,,\nP-2,,2,S2,,,\nP-3,Pin,900,S3,,,\nP-4,Cog,heavy,S4,,,\nP-5,Gear,5,S5,,,\n"
+    );
+    let body = run_import(&app, &csv, false, false).await;
+    assert_eq!(body["summary"]["ok"], 2, "{}", body);
+    assert_eq!(body["summary"]["error"], 3, "{}", body);
+    assert_eq!(row(&body, 3)["status"], "error");
+    assert!(row(&body, 3)["errors"]["name"].is_string(), "{}", body);
+    assert_eq!(row(&body, 4)["errors"]["weight"], "Must be at most 500");
+    assert_eq!(row(&body, 5)["errors"]["weight"], "Must be a number");
+    assert_eq!(row(&body, 2)["item_code"], "P-1");
+
+    let items = get(&app, "/api/item-types/parts/items").await;
+    let codes: Vec<&str> = items
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|i| i["item_code"].as_str().unwrap())
+        .collect();
+    assert_eq!(codes, vec!["P-1", "P-5"]);
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn test_link_matched_by_code_and_label_case_insensitive(pool: PgPool) {
+    let app = import_fixture(pool).await;
+    let csv = format!("{HEADER}P-1,Bolt,1,S1,acme,  bolt co ,\n");
+    let body = run_import(&app, &csv, false, false).await;
+    assert_eq!(body["summary"]["ok"], 1, "{}", body);
+    let items = get(&app, "/api/item-types/parts/items").await;
+    assert_eq!(
+        items[0]["links"]["suppliers"][0]["target_item_code"],
+        "ACME"
+    );
+    assert_eq!(
+        items[0]["links"]["main_supplier"]["target_item_code"],
+        "BOLT"
+    );
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn test_unmatched_link_is_row_error(pool: PgPool) {
+    let app = import_fixture(pool).await;
+    let csv = format!("{HEADER}P-1,Bolt,1,S1,Acme Ltd.,,\n");
+    let body = run_import(&app, &csv, false, false).await;
+    assert_eq!(body["summary"]["error"], 1, "{}", body);
+    assert_eq!(
+        row(&body, 2)["errors"]["suppliers"],
+        "No Suppliers called 'Acme Ltd.'"
+    );
+    // Never auto-created
+    let suppliers = get(&app, "/api/item-types/suppliers/items").await;
+    assert_eq!(suppliers.as_array().unwrap().len(), 2);
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn test_multi_link_cell_split(pool: PgPool) {
+    let app = import_fixture(pool).await;
+    let csv = format!("{HEADER}P-1,Bolt,1,S1,\"ACME, Bolt Co\",,\nP-2,Nut,1,S2,BOLT;ACME,,\n");
+    let body = run_import(&app, &csv, false, false).await;
+    assert_eq!(body["summary"]["ok"], 2, "{}", body);
+    let items = get(&app, "/api/item-types/parts/items").await;
+    let codes = |i: usize| -> Vec<String> {
+        items[i]["links"]["suppliers"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|l| l["target_item_code"].as_str().unwrap().to_string())
+            .collect()
+    };
+    assert_eq!(codes(0), vec!["ACME", "BOLT"]);
+    assert_eq!(codes(1), vec!["BOLT", "ACME"]);
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn test_import_in_file_duplicates_flagged(pool: PgPool) {
+    let app = import_fixture(pool).await;
+    // Same part number twice; same unique serial twice
+    let csv = format!("{HEADER}P-1,Bolt,1,S1,,,\nP-1,Bolt again,1,S9,,,\nP-2,Nut,1,S1,,,\n");
+    let body = run_import(&app, &csv, false, false).await;
+    assert_eq!(body["summary"]["ok"], 1, "{}", body);
+    assert_eq!(body["summary"]["duplicate"], 2, "{}", body);
+    assert_eq!(row(&body, 3)["status"], "duplicate");
+    assert_eq!(row(&body, 3)["errors"]["item_code"], "Same ID as row 2");
+    assert_eq!(row(&body, 4)["status"], "duplicate");
+    assert_eq!(row(&body, 4)["errors"]["serial"], "Same value as row 2");
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn test_update_existing_off_marks_duplicate(pool: PgPool) {
+    let app = import_fixture(pool).await;
+    create_record(
+        &app,
+        "parts",
+        json!({ "item_code": "P-1", "properties": { "name": "Bolt" } }),
+    )
+    .await;
+    let csv = format!("{HEADER}P-1,Bolt v2,1,S1,,,\n");
+    let body = run_import(&app, &csv, false, false).await;
+    assert_eq!(body["summary"]["duplicate"], 1, "{}", body);
+    assert_eq!(row(&body, 2)["errors"]["item_code"], "P-1 already exists");
+    let items = get(&app, "/api/item-types/parts/items").await;
+    assert_eq!(items[0]["properties"]["name"], "Bolt");
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn test_update_existing_on_updates_draft(pool: PgPool) {
+    let app = import_fixture(pool).await;
+    create_record(
+        &app,
+        "parts",
+        json!({ "item_code": "P-1", "properties": { "name": "Bolt", "serial": "S1" } }),
+    )
+    .await;
+    // Serial unchanged on the same record is not a clash; empty weight leaves it alone
+    let csv = format!("{HEADER}P-1,Bolt v2,,S1,ACME,,\n");
+    let body = run_import(&app, &csv, false, true).await;
+    assert_eq!(body["summary"]["updated"], 1, "{}", body);
+    let items = get(&app, "/api/item-types/parts/items").await;
+    assert_eq!(items.as_array().unwrap().len(), 1);
+    assert_eq!(items[0]["properties"]["name"], "Bolt v2");
+    assert_eq!(items[0]["properties"]["serial"], "S1");
+    assert_eq!(items[0]["revision"], "A");
+    assert_eq!(
+        items[0]["links"]["suppliers"][0]["target_item_code"],
+        "ACME"
+    );
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn test_update_existing_released_is_error(pool: PgPool) {
+    let app = import_fixture(pool).await;
+    let part = create_record(
+        &app,
+        "parts",
+        json!({ "item_code": "P-1", "properties": { "name": "Bolt" } }),
+    )
+    .await;
+    let (status, body) = submit_and_release(&app, id(&part)).await;
+    assert_eq!(status, StatusCode::OK, "{}", body);
+    let csv = format!("{HEADER}P-1,Bolt v2,1,S1,,,\n");
+    let body = run_import(&app, &csv, false, true).await;
+    assert_eq!(body["summary"]["error"], 1, "{}", body);
+    assert_eq!(
+        row(&body, 2)["errors"]["item_code"],
+        "P-1 is Released; create a new revision first."
+    );
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn test_import_audit_shares_batch_id(pool: PgPool) {
+    let app = import_fixture(pool.clone()).await;
+    let csv = format!("{HEADER}P-1,Bolt,1,S1,ACME,,\nP-2,Nut,2,S2,,,\n");
+    let body = run_import(&app, &csv, false, false).await;
+    let batch = body["batch_id"].as_str().unwrap();
+    let rows: Vec<(String, Option<uuid::Uuid>)> = sqlx::query_as(
+        "SELECT action, import_batch_id FROM audit_logs WHERE action = 'IMPORT' ORDER BY changed_at",
+    )
+    .fetch_all(&pool)
+    .await
+    .unwrap();
+    assert_eq!(rows.len(), 2);
+    for (_, b) in &rows {
+        assert_eq!(b.unwrap().to_string(), batch);
+    }
+    // Activity can filter by the batch
+    let feed = get(&app, &format!("/api/activity?batch={}", batch)).await;
+    assert_eq!(feed["entries"].as_array().unwrap().len(), 2, "{}", feed);
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn test_problems_csv_has_error_column(pool: PgPool) {
+    let app = import_fixture(pool).await;
+    let csv = format!("{HEADER}P-1,Bolt,1,S1,,,keep\nP-2,,1,S2,,,note\n");
+    let (status, bytes, content_type) = upload_raw(
+        &app,
+        "/api/item-types/parts/import?dry_run=true&format=problems_csv",
+        "parts.csv",
+        csv.as_bytes(),
+        Some(parts_options(false)),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(content_type.starts_with("text/csv"), "{}", content_type);
+    let text = String::from_utf8(bytes).unwrap();
+    let lines: Vec<&str> = text.lines().collect();
+    assert_eq!(
+        lines[0].trim_start_matches('\u{feff}'),
+        "Part Number,Name,Weight,Serial,Suppliers,Main Supplier,Notes,error"
+    );
+    assert_eq!(lines.len(), 2, "{}", text);
+    assert!(lines[1].starts_with("P-2,,1,S2,,,note,"), "{}", lines[1]);
+    assert!(lines[1].contains("Name: "), "{}", lines[1]);
+}

@@ -85,6 +85,10 @@ pub fn build_router(pool: PgPool) -> Router {
             "/api/imports/preview",
             post(routes::imports::preview).layer(DefaultBodyLimit::max(IMPORT_FILE_LIMIT)),
         )
+        .route(
+            "/api/item-types/{slug}/import",
+            post(routes::imports::import_items).layer(DefaultBodyLimit::max(IMPORT_FILE_LIMIT)),
+        )
         // Links
         .route(
             "/api/links/{id}/clear-suspect",

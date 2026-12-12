@@ -350,6 +350,8 @@ pub struct ActivityQuery {
     pub from: Option<DateTime<Utc>>,
     pub to: Option<DateTime<Utc>>,
     pub q: Option<String>,
+    /// Only rows written by this spreadsheet import
+    pub batch: Option<Uuid>,
     pub cursor: Option<String>,
     pub format: Option<String>,
 }
