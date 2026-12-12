@@ -25,6 +25,20 @@ in Microsoft Entra ID; then `AUTH_MODE=entra` turns on single sign-on
   the Compose network (`docker-compose.dev.yml` publishes them on 127.0.0.1 for local
   development).
 
+**Windchill connection (`WINDCHILL_URL`, off by default)**
+- Read-only by design: the API sends only `GET` requests to Windchill REST Services, with a
+  service account IT gives read access only (`docs/windchill-setup.md`). Windchill records
+  copied into the app can't be edited, revised, imported over or have columns changed.
+- The service account password lives in `.env` only. It is never logged, returned in an
+  error or stored in the database; a URL with credentials in it is refused at startup.
+- Typed numbers are checked against a strict pattern and quoted as OData strings, so they
+  can't change a query. Redirects are not followed; TLS certificates are always checked.
+- Every change a sync brings in is written with its audit row ("Windchill sync") and
+  outbox event in one transaction, like any other change.
+- The `windchill-mock` stand-in is for demos only: published on 127.0.0.1, it has demo
+  buttons that change its data without sign-in. Remove `COMPOSE_PROFILES=windchill-mock`
+  from `.env` when pointing at a real Windchill.
+
 **Containers**
 - Application containers run as non-root users: the API as `app` (uid 10001) on
   `debian:bookworm-slim`, the web server on `nginx-unprivileged`, backups as `postgres`.
@@ -66,3 +80,5 @@ in Microsoft Entra ID; then `AUTH_MODE=entra` turns on single sign-on
 - TLS termination at the company reverse proxy, with HSTS.
 - Backups copied off the host (the `backups` volume lives on the same machine as the data).
 - Rate limiting and per-user audit of reads, if required.
+- Windchill: a read-only service account from IT, and OAuth instead of basic auth if your
+  Windchill requires it.

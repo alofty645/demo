@@ -36,9 +36,21 @@ services:
       ENTRA_API_SCOPE: ${ENTRA_API_SCOPE:-}
       ENTRA_ENGINEER_ROLE: ${ENTRA_ENGINEER_ROLE:-}
       ENTRA_APPROVER_ROLE: ${ENTRA_APPROVER_ROLE:-}
+      # Windchill, read-only (docs/windchill-setup.md); empty WINDCHILL_URL = off
+      WINDCHILL_URL: ${WINDCHILL_URL:-}
+      WINDCHILL_USER: ${WINDCHILL_USER:-}
+      WINDCHILL_PASSWORD: ${WINDCHILL_PASSWORD:-}
+      WINDCHILL_LINK_URL: ${WINDCHILL_LINK_URL:-}
+      WINDCHILL_ODATA_PATH: ${WINDCHILL_ODATA_PATH:-}
+      WINDCHILL_SYNC_MINUTES: ${WINDCHILL_SYNC_MINUTES:-}
+      WINDCHILL_TIMEOUT_SECS: ${WINDCHILL_TIMEOUT_SECS:-}
     depends_on:
       db:
         condition: service_healthy
+      # Only when the stand-in runs (COMPOSE_PROFILES=windchill-mock)
+      windchill-mock:
+        condition: service_healthy
+        required: false
     healthcheck:
       test: ["CMD", "curl", "-fsS", "http://localhost:8080/api/health"]
       interval: 5s
@@ -56,6 +68,29 @@ services:
     depends_on:
       api:
         condition: service_healthy
+    restart: unless-stopped
+
+  # Stand-in Windchill for demos (profile `windchill-mock`, on in .env.example).
+  # Not a real Windchill: remove COMPOSE_PROFILES from .env once IT connects
+  # the real one. Published on 127.0.0.1 only, so the app's "Open in Windchill"
+  # links work on the demo machine.
+  windchill-mock:
+    profiles: ["windchill-mock"]
+    build:
+      context: ./backend
+      dockerfile: Dockerfile
+    command: ["/app/mock-windchill"]
+    environment:
+      WINDCHILL_MOCK_USER: ${WINDCHILL_USER:-plm-reader}
+      WINDCHILL_MOCK_PASSWORD: ${WINDCHILL_PASSWORD:-}
+      WINDCHILL_MOCK_BIND: 0.0.0.0:8090
+    ports:
+      - "127.0.0.1:${WINDCHILL_MOCK_PORT:-8090}:8090"
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://localhost:8090/health"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
     restart: unless-stopped
 
   backup:

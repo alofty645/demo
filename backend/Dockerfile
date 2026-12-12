@@ -40,8 +40,9 @@ RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates
     && groupadd --system --gid 10001 app \
     && useradd --system --uid 10001 --gid app --no-create-home --shell /usr/sbin/nologin app
 
-# Copy the binary from builder
+# Copy the binaries from builder (mock-windchill is the demo stand-in for Windchill)
 COPY --from=builder /app/target/release/plm-api /app/plm-api
+COPY --from=builder /app/target/release/mock-windchill /app/mock-windchill
 
 # Run as an unprivileged user
 USER app:app

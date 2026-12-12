@@ -492,7 +492,7 @@ async fn change_object(
 }
 
 const PAGE: &str = r##"<!doctype html>
-<html lang="en"><head><meta charset="utf-8"><title>Windchill (stand-in)</title>
+<html lang="en"><head><meta charset="utf-8"><title>Windchill stand-in (demo)</title>
 <style>
 body{font:14px system-ui,sans-serif;margin:0;background:#f4f5f7;color:#1d2433}
 header{background:#3b4a63;color:#fff;padding:10px 20px;display:flex;gap:12px;align-items:center}
@@ -506,7 +506,7 @@ button.secondary{background:#e6e9ee;color:#1d2433}
 .note{background:#fff7e0;border:1px solid #f1d58a;padding:8px 12px;border-radius:4px;font-size:12px;margin-bottom:16px}
 a{color:#2457c5}
 </style></head>
-<body><header><b>Windchill</b><span>Stand-in for demos. Not a real Windchill server.</span></header>
+<body><header><b>Windchill stand-in</b><span>For demos only. Not a real Windchill server.</span></header>
 <main><div class="note">This page imitates a Windchill information page so the app's links have somewhere to go.
 The buttons change the object the way Windchill would, so you can watch the app's sync pick it up.</div>
 <div id="root">Loading...</div></main>

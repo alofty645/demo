@@ -68,6 +68,18 @@ export interface HydratedLink {
   target_type_slug: string
   is_suspect: boolean
   pinned_target_revision: string | null
+  /** Windchill references: the object's page in Windchill. */
+  target_external_url?: string | null
+  /** Set while the link is suspect because the Windchill object changed. */
+  windchill_change?: WindchillChange | null
+}
+
+/** What changed in Windchill when a sync flagged a link suspect. */
+export interface WindchillChange {
+  number: string
+  kind: WindchillKind
+  changes: Record<string, { from: unknown; to: unknown }>
+  at: string
 }
 
 export type LifecycleState = 'Draft' | 'InReview' | 'Released' | 'Obsolete'
@@ -87,6 +99,9 @@ export interface HydratedItem {
   lookups?: Record<string, unknown>
   created_at: string
   updated_at: string
+  /** Records read from Windchill: Windchill's object id and page. */
+  external_id?: string
+  external_url?: string
 }
 
 export interface ItemTypeInfo {
@@ -687,4 +702,66 @@ export interface SavedView {
   state: GridViewState
   created_at: string
   updated_at: string
+}
+
+// Windchill references (read-only)
+
+export type WindchillKind = 'part' | 'document' | 'change_notice'
+
+export interface WindchillHit {
+  kind: WindchillKind
+  number: string
+  name: string
+  revision: string
+  state: string
+  url: string | null
+  /** The record that mirrors it here, when one exists */
+  item_id: string | null
+}
+
+export interface WindchillResolved extends WindchillHit {
+  item_id: string
+  created: boolean
+}
+
+export interface WindchillSyncRun {
+  id: string
+  trigger: 'schedule' | 'manual'
+  started_by: string
+  started_at: string
+  finished_at: string | null
+  status: 'running' | 'ok' | 'partial' | 'failed'
+  checked: number
+  changed: number
+  flagged_links: number
+  missing: number
+  errors: number
+  message: string | null
+  details: {
+    changed?: {
+      kind: WindchillKind
+      number: string
+      item_id: string
+      fields: { key: string; from: unknown; to: unknown }[]
+      flagged_links: number
+    }[]
+    missing?: { kind: WindchillKind; number: string }[]
+  }
+}
+
+export interface WindchillStatus {
+  enabled: boolean
+  server: string | null
+  sync_minutes: number | null
+  running: boolean
+  last_run: WindchillSyncRun | null
+  recent_runs: WindchillSyncRun[]
+  tables: { kind: WindchillKind; slug: string; name: string; record_count: number }[]
+}
+
+export interface WindchillColumnInput {
+  name: string
+  type: WindchillKind
+  show: string[]
+  allow_multiple?: boolean
 }

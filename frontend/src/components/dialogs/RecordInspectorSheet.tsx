@@ -44,6 +44,8 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
 import { ScrollArea } from '@/components/ui/scroll-area'
 import { WhereUsedSection } from '@/components/dialogs/WhereUsedSection'
 import { LifecycleBadge } from '@/components/LifecycleBadge'
+import { OpenInWindchill, WindchillMark } from '@/components/windchill/WindchillMark'
+import { describeWindchillChange } from '@/lib/windchill'
 import { RevisionHistory } from '@/components/history/RevisionHistory'
 import { Separator } from '@/components/ui/separator'
 import {
@@ -231,9 +233,17 @@ export function RecordInspectorSheet({ itemId, onClose }: RecordInspectorSheetPr
   const hasChanges = Object.keys(pendingChanges).length > 0 || Object.keys(pendingLinks).length > 0
   const lifecycle: LifecycleState = item?.lifecycle_state ?? 'Draft'
   const isLatest = item?.is_latest ?? false
+  // Records read from Windchill are changed in Windchill, never here
+  const fromWindchill = !!item?.external_url
   const isEditable = isLatest && lifecycle === 'Draft'
   const canSubmit = isLatest && lifecycle === 'Draft'
-  const canRevise = isLatest && lifecycle === 'Released'
+  const canRevise = isLatest && lifecycle === 'Released' && !fromWindchill
+  const windchillChanges = new Map(
+    Object.values(item?.links ?? {})
+      .flatMap((l) => linkList(l))
+      .filter((l) => l.windchill_change)
+      .map((l) => [l.link_id, l.windchill_change!])
+  )
   const lifecycleBusy =
     submitMutation.isPending ||
     approveMutation.isPending ||
@@ -295,7 +305,7 @@ export function RecordInspectorSheet({ itemId, onClose }: RecordInspectorSheetPr
                     ))}
                   </SelectContent>
                 </Select>
-                <LifecycleBadge state={lifecycle} />
+                {fromWindchill ? <WindchillMark /> : <LifecycleBadge state={lifecycle} />}
                 {!isLatest && (
                   <Badge variant="outline" className="text-xs">
                     Superseded
@@ -345,8 +355,8 @@ export function RecordInspectorSheet({ itemId, onClose }: RecordInspectorSheetPr
                           <span className="font-medium">Suspect Links</span>
                         </div>
                         <p className="text-sm text-muted-foreground mb-2">
-                          Some linked items have been revised. Review and clear if the changes are
-                          acceptable.
+                          Some linked records changed since they were linked (revised here, or
+                          changed in Windchill). Review and clear if the changes are acceptable.
                         </p>
                         {graph?.outbound
                           .filter((l) => l.is_suspect)
@@ -355,7 +365,15 @@ export function RecordInspectorSheet({ itemId, onClose }: RecordInspectorSheetPr
                               key={link.link_id}
                               className="flex items-center justify-between py-1"
                             >
-                              <span className="text-sm font-mono">{link.target_item_code}</span>
+                              <span className="text-sm">
+                                <span className="font-mono">{link.target_item_code}</span>
+                                {windchillChanges.has(link.link_id) && (
+                                  <span className="block text-xs text-muted-foreground">
+                                    Changed in Windchill:{' '}
+                                    {describeWindchillChange(windchillChanges.get(link.link_id)!)}
+                                  </span>
+                                )}
+                              </span>
                               <Button
                                 variant="outline"
                                 size="sm"
@@ -370,7 +388,17 @@ export function RecordInspectorSheet({ itemId, onClose }: RecordInspectorSheetPr
                     )}
 
                     {/* Read-only notice */}
-                    {!isEditable && (
+                    {fromWindchill && (
+                      <div className="p-3 rounded-md bg-info/5 border border-info/30 text-sm text-muted-foreground flex items-start gap-2">
+                        <WindchillMark className="mt-0.5 shrink-0" />
+                        <span>
+                          Read from Windchill, which stays the master. Change it there; the sync
+                          brings the change in and flags records that refer to it.{' '}
+                          <OpenInWindchill url={item.external_url!} />
+                        </span>
+                      </div>
+                    )}
+                    {!isEditable && !fromWindchill && (
                       <div className="p-3 rounded-md bg-muted/50 border text-sm text-muted-foreground flex items-start gap-2">
                         <Lock className="h-4 w-4 mt-0.5 shrink-0" />
                         <span>

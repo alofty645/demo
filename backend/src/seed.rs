@@ -409,6 +409,14 @@ async fn seed(api: &Api, windchill: bool) -> AppResult<()> {
                 wc_parts.insert(code, hit["item_id"].clone());
             }
         }
+        // Analysis over Windchill data, which Windchill itself doesn't make easy
+        api.post(
+            "/api/item-types/windchill-parts/dashboard/charts",
+            SAM,
+            json!({ "title": "Windchill parts by lifecycle state", "kind": "bar",
+                    "config": { "group_by": "state", "measure": "count" } }),
+        )
+        .await?;
     }
 
     let mut parts: Vec<Value> = Vec::new();
