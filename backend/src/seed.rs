@@ -68,7 +68,8 @@ impl Api {
             .header("Content-Type", "application/json")
             .body(Body::from(body.to_string()))
             .map_err(|e| anyhow!(e))?;
-        let res = self.0.clone().oneshot(req).await.map_err(|e| anyhow!(e))?;
+        // The router never fails as a service; errors are responses
+        let Ok(res) = self.0.clone().oneshot(req).await;
         let status = res.status();
         let bytes = res
             .into_body()
