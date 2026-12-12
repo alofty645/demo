@@ -555,6 +555,11 @@ async fn seed(api: &Api) -> AppResult<()> {
     }
 
     // ---------------------------------------------------------------- History
+    // Everything so far is last week's news: start everyone's bell from here
+    for user in [SAM, PRIYA, ALEX, JORDAN] {
+        api.post("/api/notifications/read-all", user, json!({}))
+            .await?;
+    }
     // A rejection for the approvals story
     let gate = parts
         .iter()
@@ -599,6 +604,56 @@ async fn seed(api: &Api) -> AppResult<()> {
         }),
     )
     .await?;
+
+    // ---------------------------------------------------------------- Approval flows
+    // Assemblies need engineering review then quality sign-off; Tests need the
+    // quality lead. Parts keep the default (any approver).
+    api.call(
+        Method::PUT,
+        "/api/item-types/assemblies/approval-flow",
+        PRIYA,
+        json!({ "steps": [
+            { "name": "Engineering review", "rule": "any", "approver_ids": [PRIYA] },
+            { "name": "Quality sign-off", "rule": "any", "approver_ids": [ALEX] }
+        ] }),
+    )
+    .await?;
+    api.call(
+        Method::PUT,
+        "/api/item-types/tests/approval-flow",
+        ALEX,
+        json!({ "steps": [{ "name": "Quality sign-off", "rule": "any", "approver_ids": [ALEX] }] }),
+    )
+    .await?;
+
+    // BRK-1003 Rev B goes for approval: the reviewer sees exactly what changed
+    api.submit(
+        &rev_b,
+        JORDAN,
+        "Stainless for the corrosion requirement (REQ-011)",
+    )
+    .await?;
+
+    // An assembly part-way through its two steps: Priya has reviewed it, Alex
+    // (quality) is next. The first Draft assembly with no suspect links.
+    for asm in assemblies[3..].iter().rev() {
+        if api
+            .submit(asm, SAM, "Parts list frozen for the build")
+            .await
+            .is_ok()
+        {
+            api.post(
+                &format!(
+                    "/api/items/{}/approve",
+                    asm["id"].as_str().unwrap_or_default()
+                ),
+                PRIYA,
+                json!({ "comment": "Parts list matches the GA drawing." }),
+            )
+            .await?;
+            break;
+        }
+    }
 
     // ---------------------------------------------------------------- Dashboards
     let progress = json!({ "series": ["created", "submitted", "released"], "cumulative": true });
@@ -727,6 +782,32 @@ async fn spread_history(pool: &PgPool) -> AppResult<()> {
         r#"UPDATE items i SET created_at = i.created_at - s.shift, updated_at = i.updated_at - s.shift
            FROM seed_shift s
            WHERE i.item_type_id = s.item_type_id AND i.item_code = s.item_code"#,
+    )
+    .execute(&mut *tx)
+    .await?;
+    // Approvals and notifications move with their record
+    sqlx::query(
+        r#"UPDATE approval_requests r SET submitted_at = r.submitted_at - s.shift,
+                                          closed_at = r.closed_at - s.shift
+           FROM items i JOIN seed_shift s USING (item_type_id, item_code)
+           WHERE r.item_id = i.id"#,
+    )
+    .execute(&mut *tx)
+    .await?;
+    sqlx::query(
+        r#"UPDATE approval_decisions d SET decided_at = d.decided_at - s.shift
+           FROM approval_requests r
+           JOIN items i ON i.id = r.item_id
+           JOIN seed_shift s USING (item_type_id, item_code)
+           WHERE d.request_id = r.id"#,
+    )
+    .execute(&mut *tx)
+    .await?;
+    sqlx::query(
+        r#"UPDATE notifications n SET created_at = n.created_at - s.shift,
+                                      read_at = n.read_at - s.shift
+           FROM items i JOIN seed_shift s USING (item_type_id, item_code)
+           WHERE n.item_id = i.id"#,
     )
     .execute(&mut *tx)
     .await?;

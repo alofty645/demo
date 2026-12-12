@@ -393,6 +393,11 @@ pub struct SubmitInput {
 }
 
 #[derive(Debug, Default, Deserialize)]
+pub struct ApproveInput {
+    pub comment: Option<String>,
+}
+
+#[derive(Debug, Default, Deserialize)]
 pub struct RejectInput {
     pub comment: Option<String>,
 }
@@ -407,4 +412,12 @@ pub struct PendingApproval {
     pub submitted_by_id: Option<Uuid>,
     pub submitted_at: DateTime<Utc>,
     pub note: Option<String>,
+    /// Current step of the flow, 1-based for display
+    pub step_number: i32,
+    pub step_count: i32,
+    pub step_name: String,
+    /// Who still has to approve the current step
+    pub waiting_on: Vec<String>,
+    /// The acting user can approve or reject now
+    pub can_decide: bool,
 }

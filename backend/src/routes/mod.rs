@@ -1,4 +1,5 @@
 pub mod activity;
+pub mod approval_flows;
 pub mod baselines;
 pub mod dashboards;
 pub mod graph;
@@ -6,6 +7,7 @@ pub mod health;
 pub mod imports;
 pub mod item_types;
 pub mod items;
+pub mod notifications;
 pub mod quality;
 pub mod search;
 pub mod users;

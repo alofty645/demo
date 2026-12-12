@@ -71,6 +71,39 @@ pub async fn insert_audit_with_comment(
     Ok(())
 }
 
+/// An audit row with explicit values and a comment (approval step decisions).
+#[allow(clippy::too_many_arguments)]
+pub async fn insert_audit_commented(
+    conn: &mut PgConnection,
+    actor: &Actor,
+    item_id: Uuid,
+    action: &str,
+    field_key: Option<&str>,
+    old_value: Option<serde_json::Value>,
+    new_value: Option<serde_json::Value>,
+    comment: Option<&str>,
+    now: DateTime<Utc>,
+) -> AppResult<()> {
+    sqlx::query(
+        r#"INSERT INTO audit_logs (id, item_id, action, field_key, old_value, new_value,
+                                   changed_by, changed_by_id, changed_at, comment)
+           VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)"#,
+    )
+    .bind(Uuid::now_v7())
+    .bind(item_id)
+    .bind(action)
+    .bind(field_key)
+    .bind(old_value)
+    .bind(new_value)
+    .bind(&actor.name)
+    .bind(actor.id)
+    .bind(now)
+    .bind(comment)
+    .execute(conn)
+    .await?;
+    Ok(())
+}
+
 pub async fn insert_outbox(
     conn: &mut PgConnection,
     aggregate_type: &str,

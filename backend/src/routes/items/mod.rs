@@ -1,12 +1,14 @@
 //! Item (record) handlers, split by concern so workstreams can own separate files.
 
+mod approval;
 mod audit;
 pub(crate) mod crud;
 pub(crate) mod hydrate;
 mod lifecycle;
 mod links;
-mod revisions;
+pub(crate) mod revisions;
 
+pub use approval::get_item_approval;
 pub use audit::get_item_audit;
 pub use crud::{bulk_update_items, create_item, get_item, list_items, update_item};
 pub use lifecycle::{
