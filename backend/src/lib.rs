@@ -11,6 +11,7 @@ pub mod routes;
 pub mod schema_validator;
 pub mod seed;
 pub mod snapshot;
+pub mod windchill;
 
 use std::time::Duration;
 
@@ -75,6 +76,15 @@ pub fn build_router(pool: PgPool) -> Router {
 
 /// The router with the given sign-in mode (`main` reads it from `AUTH_MODE`).
 pub fn build_router_with_auth(pool: PgPool, mode: auth::AuthMode) -> Router {
+    build_router_with(pool, mode, windchill::WindchillState::default())
+}
+
+/// The router with a sign-in mode and a Windchill connection (or none).
+pub fn build_router_with(
+    pool: PgPool,
+    mode: auth::AuthMode,
+    windchill: windchill::WindchillState,
+) -> Router {
     let auth_layer = auth::AuthLayer {
         pool: pool.clone(),
         mode,
@@ -212,6 +222,16 @@ pub fn build_router_with_auth(pool: PgPool, mode: auth::AuthMode) -> Router {
             "/api/links/{id}/clear-suspect",
             post(routes::items::clear_suspect),
         )
+        // Windchill references (read-only) and sync
+        .route("/api/windchill/status", get(routes::windchill::status))
+        .route("/api/windchill/search", get(routes::windchill::search))
+        .route("/api/windchill/resolve", post(routes::windchill::resolve))
+        .route("/api/windchill/sync", post(routes::windchill::start_sync))
+        .route("/api/windchill/runs/{id}", get(routes::windchill::get_run))
+        .route(
+            "/api/item-types/{slug}/windchill-columns",
+            post(routes::windchill::create_windchill_column),
+        )
         .layer(DefaultBodyLimit::max(DEFAULT_BODY_LIMIT))
         .layer(TimeoutLayer::with_status_code(
             StatusCode::REQUEST_TIMEOUT,
@@ -237,6 +257,7 @@ pub fn build_router_with_auth(pool: PgPool, mode: auth::AuthMode) -> Router {
             auth_layer,
             auth::require_sign_in,
         ))
+        .layer(axum::Extension(windchill))
         .layer(CatchPanicLayer::custom(error::panic_response))
         // Outside the timeout and panic layers so their bare responses get our JSON shape too.
         .layer(middleware::map_response(error::envelope_bare_errors))

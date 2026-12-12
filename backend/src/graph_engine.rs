@@ -420,6 +420,70 @@ pub async fn propagate_suspects(
     Ok(moved.iter().map(|(_, source_id, _)| *source_id).collect())
 }
 
+/// After a record that other records link to changed outside the app (a
+/// Windchill object got a new revision or state), flag every link to it from a
+/// current record suspect, whether pinned or not: the pin says which revision
+/// the link meant, and the engineer decides whether the change matters.
+/// `change` is kept in the link's metadata (`windchill_change`) until the flag
+/// is cleared. Writes a MARK_SUSPECT audit row on each source record and a
+/// LINK_MARKED_SUSPECT outbox event per link. Returns (link id, source id).
+pub async fn mark_suspect_for_external_change(
+    conn: &mut PgConnection,
+    actor: &Actor,
+    target_id: Uuid,
+    change: &serde_json::Value,
+    now: DateTime<Utc>,
+) -> AppResult<Vec<(Uuid, Uuid)>> {
+    let flagged: Vec<(Uuid, Uuid, String)> = sqlx::query_as(
+        r#"UPDATE item_links l
+           SET is_suspect = true,
+               metadata = l.metadata || jsonb_build_object('windchill_change', $2::jsonb)
+           FROM items s
+           WHERE l.target_item_id = $1 AND s.id = l.source_item_id
+             AND s.is_latest AND s.lifecycle_state <> 'Obsolete'
+           RETURNING l.id, l.source_item_id, l.source_field_key"#,
+    )
+    .bind(target_id)
+    .bind(change)
+    .fetch_all(&mut *conn)
+    .await?;
+
+    for (link_id, source_id, field_key) in &flagged {
+        insert_audit(
+            &mut *conn,
+            actor,
+            *source_id,
+            "MARK_SUSPECT",
+            Some(field_key),
+            None,
+            Some(serde_json::json!({
+                "target_item_id": target_id.to_string(),
+                "reason": "windchill_changed",
+                "windchill_change": change,
+            })),
+            now,
+        )
+        .await?;
+        insert_outbox(
+            &mut *conn,
+            "item_link",
+            *link_id,
+            "LINK_MARKED_SUSPECT",
+            serde_json::json!({
+                "source_item_id": source_id,
+                "field_key": field_key,
+                "target_item_id": target_id,
+                "reason": "windchill_changed",
+            }),
+        )
+        .await?;
+    }
+    Ok(flagged
+        .into_iter()
+        .map(|(link, source, _)| (link, source))
+        .collect())
+}
+
 /// Clear the suspect flag on a link, with a CLEAR_SUSPECT audit row on its
 /// source item. 404 if the link does not exist.
 pub async fn clear_suspect(
@@ -437,7 +501,9 @@ pub async fn clear_suspect(
     .await?
     .ok_or_else(|| AppError::NotFound("Link not found".to_string()))?;
 
-    sqlx::query("UPDATE item_links SET is_suspect = false WHERE id = $1")
+    sqlx::query(
+        "UPDATE item_links SET is_suspect = false, metadata = metadata - 'windchill_change' WHERE id = $1",
+    )
         .bind(link_id)
         .execute(&mut *conn)
         .await?;

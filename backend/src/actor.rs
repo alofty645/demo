@@ -32,6 +32,22 @@ pub struct Actor {
 }
 
 impl Actor {
+    /// The Windchill sync, which writes the read-only Windchill records. It is
+    /// not a `users` row: its audit rows have no `changed_by_id`.
+    pub fn windchill_sync() -> Actor {
+        Actor {
+            id: Uuid::nil(),
+            name: "Windchill sync".to_string(),
+            title: "Service".to_string(),
+            role: Role::Engineer,
+        }
+    }
+
+    /// The `users` row to reference from audit and record rows; none for the sync.
+    pub fn user_ref(&self) -> Option<Uuid> {
+        (!self.id.is_nil()).then_some(self.id)
+    }
+
     pub async fn load(pool: &PgPool, id: Uuid) -> Result<Option<Actor>, AppError> {
         Ok(
             sqlx::query_as::<_, Actor>("SELECT id, name, title, role FROM users WHERE id = $1")
