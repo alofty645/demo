@@ -26,6 +26,7 @@ import {
   updateItem,
   bulkUpdateItems,
   getIssueItems,
+  getBucketRecords,
   ApiRequestError,
 } from '@/api/client'
 import type {
@@ -143,6 +144,25 @@ export function TableView() {
     enabled: !!slug && !!issueKind,
   })
 
+  // Dashboard click-through: only the records behind one bar or pie slice
+  const chartBy = searchParams.get('chart_by')
+  const chartKey = searchParams.get('chart_key')
+  const chartLabel = searchParams.get('chart_label')
+  const { data: bucketIds } = useQuery({
+    queryKey: ['bucketItems', slug, chartBy, chartKey],
+    queryFn: () => getBucketRecords(slug!, chartBy!, chartKey),
+    enabled: !!slug && !!chartBy,
+  })
+  const clearChartFilter = useCallback(() => {
+    setSearchParams((prev) => {
+      const next = new URLSearchParams(prev)
+      next.delete('chart_by')
+      next.delete('chart_key')
+      next.delete('chart_label')
+      return next
+    })
+  }, [setSearchParams])
+
   const clearIssueFilter = useCallback(() => {
     setSearchParams((prev) => {
       const next = new URLSearchParams(prev)
@@ -156,6 +176,8 @@ export function TableView() {
   const invalidateQuality = useCallback(() => {
     queryClient.invalidateQueries({ queryKey: ['quality'] })
     queryClient.invalidateQueries({ queryKey: ['issueItems', slug] })
+    queryClient.invalidateQueries({ queryKey: ['bucketItems', slug] })
+    queryClient.invalidateQueries({ queryKey: ['dashboard', slug] })
   }, [queryClient, slug])
 
   // Grid edits to one row run one at a time, each sending the updated_at the
@@ -476,15 +498,17 @@ export function TableView() {
 
   const rowData = useMemo(() => {
     const only = issueKind && issueIds ? new Set(issueIds) : null
+    const inBucket = chartBy && bucketIds ? new Set(bucketIds) : null
     return items
       .filter((item) => !only || only.has(item.id))
+      .filter((item) => !inBucket || inBucket.has(item.id))
       .map((item) => ({
         ...item,
         ...item.properties,
         _links: item.links,
       }))
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [items, rowDataVersion, issueKind, issueIds])
+  }, [items, rowDataVersion, issueKind, issueIds, chartBy, bucketIds])
 
   const getRowId = useCallback((params: { data: HydratedItem }) => params.data.id, [])
 
@@ -593,6 +617,26 @@ export function TableView() {
             )}
           </span>
           <Button variant="ghost" size="sm" className="ml-auto h-7" onClick={clearIssueFilter}>
+            <X className="h-3 w-3 mr-1" />
+            Show all records
+          </Button>
+        </div>
+      )}
+
+      {view === 'table' && chartBy && (
+        <div className="px-4 py-2 border-b bg-info/10 text-sm flex items-center gap-2 shrink-0">
+          <Filter className="h-4 w-4 text-info" />
+          <span>
+            {`Showing ${bucketIds?.length ?? '…'} record${bucketIds?.length === 1 ? '' : 's'} where `}
+            <span className="font-medium">
+              {chartBy === 'lifecycle_state'
+                ? 'Lifecycle state'
+                : (itemType.fields.find((f) => f.key === chartBy)?.name ?? chartBy)}
+            </span>
+            {chartKey === null ? ' is blank' : ' is '}
+            {chartKey !== null && <span className="font-medium">{chartLabel ?? chartKey}</span>}
+          </span>
+          <Button variant="ghost" size="sm" className="ml-auto h-7" onClick={clearChartFilter}>
             <X className="h-3 w-3 mr-1" />
             Show all records
           </Button>

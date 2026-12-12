@@ -228,27 +228,65 @@ async fn chart_data(
         },
         _ => None,
     };
+    let grouping = match grouping(pool, fields, records, group_by).await? {
+        Ok(g) => g,
+        Err(message) => return Ok(problem(message)),
+    };
+    Ok(grouped(records, value_field, measure, &grouping))
+}
+
+/// How a column splits records into buckets.
+struct Grouping {
+    /// Each record's bucket keys, by record id; None is the blank bucket.
+    /// A record with several links has several keys.
+    keys: HashMap<Uuid, Vec<Option<String>>>,
+    /// Bucket order for enum options, lifecycle states and yes/no
+    order: Option<Vec<String>>,
+    labels: Labels,
+}
+
+enum Labels {
+    Plain,
+    Lifecycle,
+    YesNo,
+}
+
+impl Labels {
+    fn label(&self, key: &str) -> String {
+        match self {
+            Labels::Plain => key.to_string(),
+            Labels::Lifecycle => LIFECYCLE_ORDER
+                .iter()
+                .find(|(k, _)| *k == key)
+                .map(|(_, label)| label.to_string())
+                .unwrap_or_else(|| key.to_string()),
+            Labels::YesNo => if key == "true" { "Yes" } else { "No" }.to_string(),
+        }
+    }
+}
+
+/// The buckets of `group_by` for these records, or a message when the column is gone.
+async fn grouping(
+    pool: &PgPool,
+    fields: &[FieldDefinition],
+    records: &[Record],
+    group_by: &str,
+) -> AppResult<Result<Grouping, &'static str>> {
+    let each = |f: &dyn Fn(&Record) -> Option<String>| -> HashMap<Uuid, Vec<Option<String>>> {
+        records.iter().map(|r| (r.id, vec![f(r)])).collect()
+    };
     if group_by == LIFECYCLE_KEY {
-        return Ok(grouped(
-            records,
-            value_field,
-            measure,
-            |r| vec![Some(r.state.clone())],
-            |key| {
-                LIFECYCLE_ORDER
-                    .iter()
-                    .find(|(k, _)| *k == key)
-                    .map(|(_, label)| label.to_string())
-                    .unwrap_or_else(|| key.to_string())
-            },
-            Some(LIFECYCLE_ORDER.iter().map(|(k, _)| k.to_string()).collect()),
-        ));
+        return Ok(Ok(Grouping {
+            keys: each(&|r| Some(r.state.clone())),
+            order: Some(LIFECYCLE_ORDER.iter().map(|(k, _)| k.to_string()).collect()),
+            labels: Labels::Lifecycle,
+        }));
     }
     let Some(field) = fields.iter().find(|f| f.key == group_by) else {
-        return Ok(problem("The column this chart groups by was removed."));
+        return Ok(Err("The column this chart groups by was removed."));
     };
-    let key = field.key.clone();
-    match field.data_type.as_str() {
+    let key = field.key.as_str();
+    Ok(Ok(match field.data_type.as_str() {
         "record_link" => {
             let ids: Vec<Uuid> = records.iter().map(|r| r.id).collect();
             let rows: Vec<(Uuid, String)> = sqlx::query_as(
@@ -258,38 +296,33 @@ async fn chart_data(
                    ORDER BY l.position"#,
             )
             .bind(&ids)
-            .bind(&key)
+            .bind(key)
             .fetch_all(pool)
             .await?;
-            let mut targets: HashMap<Uuid, Vec<Option<String>>> = HashMap::new();
+            let mut keys: HashMap<Uuid, Vec<Option<String>>> =
+                records.iter().map(|r| (r.id, Vec::new())).collect();
             for (source, code) in rows {
-                targets.entry(source).or_default().push(Some(code));
+                keys.entry(source).or_default().push(Some(code));
             }
-            Ok(grouped(
-                records,
-                value_field,
-                measure,
-                |r| targets.get(&r.id).cloned().unwrap_or_else(|| vec![None]),
-                |k| k.to_string(),
-                None,
-            ))
-        }
-        "boolean" => Ok(grouped(
-            records,
-            value_field,
-            measure,
-            |r| vec![r.properties[&key].as_bool().map(|b| b.to_string())],
-            |k| {
-                if k == "true" {
-                    "Yes".into()
-                } else {
-                    "No".into()
+            for k in keys.values_mut() {
+                if k.is_empty() {
+                    k.push(None);
                 }
-            },
-            Some(vec!["true".into(), "false".into()]),
-        )),
-        data_type => {
-            let order = (data_type == "enum").then(|| {
+            }
+            Grouping {
+                keys,
+                order: None,
+                labels: Labels::Plain,
+            }
+        }
+        "boolean" => Grouping {
+            keys: each(&|r| r.properties[key].as_bool().map(|b| b.to_string())),
+            order: Some(vec!["true".into(), "false".into()]),
+            labels: Labels::YesNo,
+        },
+        data_type => Grouping {
+            keys: each(&|r| text_value(&r.properties[key])),
+            order: (data_type == "enum").then(|| {
                 field.config["options"]
                     .as_array()
                     .map(|o| {
@@ -298,17 +331,10 @@ async fn chart_data(
                             .collect()
                     })
                     .unwrap_or_default()
-            });
-            Ok(grouped(
-                records,
-                value_field,
-                measure,
-                |r| vec![text_value(&r.properties[&key])],
-                |k| k.to_string(),
-                order,
-            ))
-        }
-    }
+            }),
+            labels: Labels::Plain,
+        },
+    }))
 }
 
 fn problem(message: &str) -> Value {
@@ -335,24 +361,23 @@ fn number_value(v: &Value) -> Option<f64> {
     }
 }
 
-/// Count (or sum / average `value_field`) per bucket. A record whose key
-/// function returns several keys (a multi-record link) counts under each.
+/// Count (or sum / average `value_field`) per bucket. A record with
+/// several keys (a multi-record link) counts under each.
 /// Buckets follow `order` when given (enum options, lifecycle), else largest
 /// first; blanks come last.
 fn grouped(
     records: &[Record],
     value_field: Option<&FieldDefinition>,
     measure: &str,
-    keys: impl Fn(&Record) -> Vec<Option<String>>,
-    label: impl Fn(&str) -> String,
-    order: Option<Vec<String>>,
+    grouping: &Grouping,
 ) -> Value {
+    let order = &grouping.order;
     // key -> (records, sum of values, records with a value)
     let mut acc: BTreeMap<Option<String>, (u64, f64, u64)> = BTreeMap::new();
     for record in records {
         let value = value_field.and_then(|f| number_value(&record.properties[&f.key]));
-        for key in keys(record) {
-            let entry = acc.entry(key).or_default();
+        for key in grouping.keys.get(&record.id).into_iter().flatten() {
+            let entry = acc.entry(key.clone()).or_default();
             entry.0 += 1;
             if let Some(v) = value {
                 entry.1 += v;
@@ -373,7 +398,7 @@ fn grouped(
         })
         .collect();
     let rank = |key: &Option<String>| -> usize {
-        match (key, &order) {
+        match (key, order) {
             (None, _) => usize::MAX,
             (Some(k), Some(order)) => order.iter().position(|o| o == k).unwrap_or(order.len()),
             _ => 0,
@@ -398,7 +423,7 @@ fn grouped(
         "records": records.len(),
         "buckets": buckets.into_iter().map(|(key, count, value)| json!({
             "key": key,
-            "label": key.as_deref().map(&label).unwrap_or_else(|| "(blank)".into()),
+            "label": key.as_deref().map(|k| grouping.labels.label(k)).unwrap_or_else(|| "(blank)".into()),
             "count": count,
             "value": value,
         })).collect::<Vec<_>>(),
@@ -492,6 +517,41 @@ async fn progress_data(
         "dates": dates.iter().map(|d| d.to_string()).collect::<Vec<_>>(),
         "series": out,
     }))
+}
+
+#[derive(Debug, Deserialize)]
+pub struct BucketQuery {
+    pub group_by: String,
+    /// The bucket's key; absent for the blank bucket
+    pub key: Option<String>,
+}
+
+/// `GET /api/item-types/{slug}/dashboard/records?group_by=&key=`: ids of the
+/// current records in one bar or slice (the blank bucket when `key` is absent).
+pub async fn bucket_records(
+    State(pool): State<PgPool>,
+    Path(slug): Path<String>,
+    Query(query): Query<BucketQuery>,
+) -> AppResult<Json<Vec<Uuid>>> {
+    let item_type = get_item_type_by_slug(&pool, &slug).await?;
+    let fields = get_fields_for_type(&pool, item_type.id).await?;
+    let records = load_records(&pool, item_type.id).await?;
+    let grouping = grouping(&pool, &fields, &records, &query.group_by)
+        .await?
+        .map_err(|message| AppError::field("group_by", message))?;
+    let wanted = query.key.filter(|k| !k.is_empty());
+    Ok(Json(
+        records
+            .iter()
+            .filter(|r| {
+                grouping
+                    .keys
+                    .get(&r.id)
+                    .is_some_and(|keys| keys.contains(&wanted))
+            })
+            .map(|r| r.id)
+            .collect(),
+    ))
 }
 
 // ---------------------------------------------------------------- Writes

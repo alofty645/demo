@@ -65,6 +65,11 @@ function fold(buckets: ChartBucket[], keep: number, additive: boolean): ChartBuc
   return [...shown, other, ...(blank ? [blank] : [])]
 }
 
+/** "Other" folds several values together, so it has no single set of records to open. */
+function selectable(b: ChartBucket) {
+  return b.key !== '__other__'
+}
+
 function isMuted(b: ChartBucket) {
   return b.key === null || b.key === '__other__'
 }
@@ -91,7 +96,14 @@ function measureText(data: GroupedChartData, b: ChartBucket) {
 // ---------------------------------------------------------------- Bar
 
 /** Horizontal bars, one per value, labels on the left and the number at the tip. */
-export function BarChart({ data }: { data: GroupedChartData }) {
+export function BarChart({
+  data,
+  onSelect,
+}: {
+  data: GroupedChartData
+  /** Open the records behind a bar */
+  onSelect?: (bucket: ChartBucket) => void
+}) {
   const [ref, width] = useWidth<HTMLDivElement>()
   const [hover, setHover] = useState<number | null>(null)
   const [mouse, setMouse] = useState({ x: 0, y: 0 })
@@ -123,7 +135,12 @@ export function BarChart({ data }: { data: GroupedChartData }) {
             const radius = Math.min(4, w)
             const by = y + (ROW - BAR) / 2
             return (
-              <g key={r.key ?? '__blank__'} onMouseEnter={() => setHover(i)}>
+              <g
+                key={r.key ?? '__blank__'}
+                onMouseEnter={() => setHover(i)}
+                onClick={() => selectable(r) && onSelect?.(r)}
+                style={{ cursor: onSelect && selectable(r) ? 'pointer' : undefined }}
+              >
                 {/* hit target: the whole row */}
                 <rect
                   x={0}
@@ -168,6 +185,9 @@ export function BarChart({ data }: { data: GroupedChartData }) {
         <Tooltip x={mouse.x} y={mouse.y - 4}>
           <div className="font-medium">{rows[hover].label}</div>
           <div className="text-muted-foreground">{measureText(data, rows[hover])}</div>
+          {onSelect && selectable(rows[hover]) && (
+            <div className="text-muted-foreground mt-0.5">Click to see these records</div>
+          )}
         </Tooltip>
       )}
       {data.buckets.length > rows.length && data.measure === 'avg' && (
@@ -192,7 +212,16 @@ function arc(cx: number, cy: number, r: number, inner: number, a0: number, a1: n
 }
 
 /** Donut with the total in the middle and a legend carrying each value and share. */
-export function PieChart({ data }: { data: GroupedChartData }) {
+export function PieChart({
+  data,
+  onSelect,
+}: {
+  data: GroupedChartData
+  /** Open the records behind a slice */
+  onSelect?: (bucket: ChartBucket) => void
+}) {
+  const pick = (b: ChartBucket) => selectable(b) && onSelect?.(b)
+  const pointer = (b: ChartBucket) => (onSelect && selectable(b) ? 'pointer' : undefined)
   const [hover, setHover] = useState<number | null>(null)
   const slices = fold(data.buckets, PIE_SLICES + 1, true).filter((s) => s.value > 0)
   const total = slices.reduce((n, s) => n + s.value, 0)
@@ -222,6 +251,8 @@ export function PieChart({ data }: { data: GroupedChartData }) {
               stroke={colors[0]}
               strokeWidth={R - INNER}
               onMouseEnter={() => setHover(0)}
+              onClick={() => pick(slices[0])}
+              style={{ cursor: pointer(slices[0]) }}
             />
           ) : (
             slices.map((s, i) => (
@@ -233,6 +264,8 @@ export function PieChart({ data }: { data: GroupedChartData }) {
                 strokeWidth={2}
                 strokeLinejoin="round"
                 onMouseEnter={() => setHover(i)}
+                onClick={() => pick(s)}
+                style={{ cursor: pointer(s) }}
               />
             ))
           )}
@@ -266,6 +299,8 @@ export function PieChart({ data }: { data: GroupedChartData }) {
               hover === i && 'bg-accent'
             )}
             onMouseEnter={() => setHover(i)}
+            onClick={() => pick(s)}
+            style={{ cursor: pointer(s) }}
           >
             <span className="h-2.5 w-2.5 rounded-sm shrink-0" style={{ background: colors[i] }} />
             <span className={cn('truncate', isMuted(s) && 'text-muted-foreground')}>{s.label}</span>

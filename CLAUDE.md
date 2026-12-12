@@ -201,6 +201,7 @@ docker run --rm -v "$PWD/frontend:/app" -w /app node:22-alpine sh -c "npm ci && 
 - `POST /api/item-types/{slug}/dashboard/charts` `{ title, kind, config }`; `PATCH|DELETE .../charts/{id}`; `PUT .../dashboard/order` `{ chart_ids }` (409 unless it names every chart once)
 - `bar`/`pie` config `{ group_by: <text|enum|boolean|record_link key> | "lifecycle_state", measure: count|sum|avg, value_field: <number key> }` (no `avg` on pie) → `data { buckets: [{ key, label, count, value }], measure, unit, records }`; enum and lifecycle buckets follow their order, others largest first, blank last; a multi-link record counts under each target
 - `line` config `{ series: [created|submitted|released], cumulative }` → `data { dates, series: [{ key, label, values }] }`, one point per day (in `tz`) from the first event to today, max 365 days; created = CREATE or a new-record IMPORT, released = RELEASE or APPROVE
+- `GET /api/item-types/{slug}/dashboard/records?group_by=&key=` → ids of the current records in one bar/slice (no `key` = blank bucket); the grid opens them via `?view=table&chart_by=&chart_key=&chart_label=`
 - A chart whose column was removed returns `data: { problem }` instead of failing
 
 ### Baselines

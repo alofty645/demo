@@ -451,6 +451,18 @@ export async function deleteChart(slug: string, id: string): Promise<void> {
   await handleResponse(response)
 }
 
+/** Ids of the current records in one bar or slice; a null key is the blank bucket. */
+export async function getBucketRecords(
+  slug: string,
+  groupBy: string,
+  key: string | null
+): Promise<string[]> {
+  const params = new URLSearchParams({ group_by: groupBy })
+  if (key !== null) params.set('key', key)
+  const response = await apiFetch(`${API_BASE}/item-types/${slug}/dashboard/records?${params}`)
+  return handleResponse(response)
+}
+
 export async function reorderCharts(slug: string, chartIds: string[]): Promise<void> {
   const response = await apiFetch(`${API_BASE}/item-types/${slug}/dashboard/order`, {
     method: 'PUT',
