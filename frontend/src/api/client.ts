@@ -32,6 +32,7 @@ import type {
   BaselineDetail,
   BaselineCompare,
   CreateBaseline,
+  CreateMultiBaseline,
   RelationshipGraph,
   ApprovalFlow,
   ApprovalFlowStepInput,
@@ -251,6 +252,16 @@ export async function listBaselines(typeSlug?: string): Promise<BaselineSummary[
 
 export async function createBaseline(slug: string, data: CreateBaseline): Promise<BaselineSummary> {
   const response = await apiFetch(`${API_BASE}/item-types/${slug}/baselines`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(data),
+  })
+  return handleResponse(response)
+}
+
+/** One baseline across several whole tables (a product). */
+export async function createMultiBaseline(data: CreateMultiBaseline): Promise<BaselineSummary> {
+  const response = await apiFetch(`${API_BASE}/baselines`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(data),

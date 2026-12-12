@@ -17,6 +17,7 @@ import { LifecycleBadge } from '@/components/LifecycleBadge'
 import { ChangeList } from '@/components/history/ChangeList'
 import { formatValue } from '@/lib/activity'
 import { cn, formatDate } from '@/lib/utils'
+import { tableIcon } from '@/lib/tableIcons'
 
 const STATUS: Record<
   BaselineRowStatus,
@@ -52,17 +53,23 @@ export function BaselineView() {
         <h2 className="text-lg font-semibold flex items-center gap-2">
           <Camera className="h-5 w-5" />
           {baseline.name}
-          <Badge variant="outline" className="text-xs font-normal">
-            {baseline.type_name}
-          </Badge>
+          {baseline.tables.map((t) => (
+            <Badge key={t.slug} variant="outline" className="text-xs font-normal">
+              {t.name}
+            </Badge>
+          ))}
         </h2>
         {baseline.description && (
           <p className="text-sm text-muted-foreground">{baseline.description}</p>
         )}
         <p className="text-xs text-muted-foreground">
           {baseline.record_count} record{baseline.record_count === 1 ? '' : 's'}
-          {baseline.scope === 'selection' ? ' picked from the table' : ', the whole table'} · saved
-          by {baseline.created_by} · {formatDate(baseline.created_at)}
+          {baseline.scope === 'selection'
+            ? ' picked from the table'
+            : baseline.scope === 'tables'
+              ? ` across ${baseline.tables.length} tables`
+              : ', the whole table'}{' '}
+          · saved by {baseline.created_by} · {formatDate(baseline.created_at)}
         </p>
       </div>
 
@@ -103,6 +110,16 @@ function CompareTab({ baseline }: { baseline: BaselineDetail }) {
   return (
     <ScrollArea className="h-full">
       <div className="p-6 space-y-4 max-w-5xl">
+        {data.tables.length > 1 && (
+          <p className="text-sm text-muted-foreground">
+            {data.tables
+              .map((t) => {
+                const d = t.counts.changed + t.counts.added + t.counts.removed
+                return `${t.name}: ${d === 0 ? 'no differences' : d}`
+              })
+              .join(' · ')}
+          </p>
+        )}
         <div className="flex flex-wrap gap-2" role="group" aria-label="Show records">
           <FilterChip active={shown === 'all'} onClick={() => setShown('all')}>
             All differences ({differences})
@@ -123,10 +140,31 @@ function CompareTab({ baseline }: { baseline: BaselineDetail }) {
               : 'No records here.'}
           </p>
         ) : (
-          <div className="space-y-2">
-            {rows.map((row) => (
-              <CompareRowCard key={row.item_code} row={row} slug={baseline.type_slug} />
-            ))}
+          <div className="space-y-6">
+            {data.tables.map((t) => {
+              const tableRows = rows.filter((r) => r.type_slug === t.slug)
+              if (tableRows.length === 0) return null
+              const Icon = tableIcon(t.icon)
+              const diff = t.counts.changed + t.counts.added + t.counts.removed
+              return (
+                <section key={t.slug} className="space-y-2" aria-label={t.name}>
+                  {data.tables.length > 1 && (
+                    <h3 className="flex items-center gap-2 text-sm font-medium">
+                      <Icon className="h-4 w-4 text-muted-foreground" />
+                      {t.name}
+                      <span className="text-xs font-normal text-muted-foreground">
+                        {diff === 0
+                          ? 'no differences'
+                          : `${diff} difference${diff === 1 ? '' : 's'}`}
+                      </span>
+                    </h3>
+                  )}
+                  {tableRows.map((row) => (
+                    <CompareRowCard key={row.item_code} row={row} slug={t.slug} />
+                  ))}
+                </section>
+              )
+            })}
           </div>
         )}
       </div>
@@ -214,49 +252,68 @@ function linkCell(value: LinkRef[] | undefined) {
 }
 
 function SnapshotTab({ baseline }: { baseline: BaselineDetail }) {
-  const fields: FieldDefinition[] = baseline.fields.filter((f) => f.data_type !== 'lookup')
   return (
     <ScrollArea className="h-full">
-      <div className="p-6">
-        <table className="text-sm border-collapse">
-          <thead>
-            <tr className="text-left text-xs text-muted-foreground border-b">
-              <th className="py-2 pr-4 font-medium">ID</th>
-              <th className="py-2 pr-4 font-medium">Rev</th>
-              <th className="py-2 pr-4 font-medium">State</th>
-              {fields.map((f) => (
-                <th key={f.key} className="py-2 pr-4 font-medium whitespace-nowrap">
-                  {f.name}
-                </th>
-              ))}
-            </tr>
-          </thead>
-          <tbody>
-            {baseline.entries.map((e) => (
-              <tr key={e.item_id} className="border-b last:border-0">
-                <td className="py-1.5 pr-4 font-mono">
-                  <Link
-                    to={`/t/${baseline.type_slug}?item=${e.item_id}`}
-                    className="text-primary hover:underline"
-                  >
-                    {e.item_code}
-                  </Link>
-                </td>
-                <td className="py-1.5 pr-4">{e.revision}</td>
-                <td className="py-1.5 pr-4">
-                  <LifecycleBadge state={e.lifecycle_state} />
-                </td>
-                {fields.map((f) => (
-                  <td key={f.key} className="py-1.5 pr-4 whitespace-nowrap">
-                    {f.data_type === 'record_link'
-                      ? linkCell(e.links[f.key])
-                      : formatValue(e.properties[f.key])}
-                  </td>
-                ))}
-              </tr>
-            ))}
-          </tbody>
-        </table>
+      <div className="p-6 space-y-8">
+        {baseline.tables.map((t) => {
+          const fields: FieldDefinition[] = (
+            baseline.columns.find((c) => c.slug === t.slug)?.fields ?? []
+          ).filter((f) => f.data_type !== 'lookup')
+          const entries = baseline.entries.filter((e) => e.type_slug === t.slug)
+          const Icon = tableIcon(t.icon)
+          return (
+            <section key={t.slug} aria-label={t.name}>
+              {baseline.tables.length > 1 && (
+                <h3 className="flex items-center gap-2 text-sm font-medium mb-2">
+                  <Icon className="h-4 w-4 text-muted-foreground" />
+                  {t.name}
+                  <span className="text-xs font-normal text-muted-foreground">
+                    {entries.length} records
+                  </span>
+                </h3>
+              )}
+              <table className="text-sm border-collapse">
+                <thead>
+                  <tr className="text-left text-xs text-muted-foreground border-b">
+                    <th className="py-2 pr-4 font-medium">ID</th>
+                    <th className="py-2 pr-4 font-medium">Rev</th>
+                    <th className="py-2 pr-4 font-medium">State</th>
+                    {fields.map((f) => (
+                      <th key={f.key} className="py-2 pr-4 font-medium whitespace-nowrap">
+                        {f.name}
+                      </th>
+                    ))}
+                  </tr>
+                </thead>
+                <tbody>
+                  {entries.map((e) => (
+                    <tr key={e.item_id} className="border-b last:border-0">
+                      <td className="py-1.5 pr-4 font-mono">
+                        <Link
+                          to={`/t/${t.slug}?view=table&item=${e.item_id}`}
+                          className="text-primary hover:underline"
+                        >
+                          {e.item_code}
+                        </Link>
+                      </td>
+                      <td className="py-1.5 pr-4">{e.revision}</td>
+                      <td className="py-1.5 pr-4">
+                        <LifecycleBadge state={e.lifecycle_state} />
+                      </td>
+                      {fields.map((f) => (
+                        <td key={f.key} className="py-1.5 pr-4 whitespace-nowrap">
+                          {f.data_type === 'record_link'
+                            ? linkCell(e.links[f.key])
+                            : formatValue(e.properties[f.key])}
+                        </td>
+                      ))}
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </section>
+          )
+        })}
       </div>
     </ScrollArea>
   )
