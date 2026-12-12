@@ -53,6 +53,8 @@ export interface FieldConfig {
   // Lookup columns
   link_field_key?: string
   target_field_key?: string
+  /** Rollups: summarise the linked records' values instead of listing them */
+  aggregate?: 'sum' | 'avg' | 'min' | 'max' | 'count' | null
   // Calculated columns: expression over column keys, and the keys it reads
   expression?: string
   refs?: string[]
@@ -825,6 +827,8 @@ export interface GridViewState {
   }[]
   /** AG Grid filter model, keyed by column id */
   filter: Record<string, unknown>
+  /** Column the rows are grouped by (with subtotals), if any */
+  groupBy?: string | null
 }
 
 export interface SavedView {
@@ -895,4 +899,27 @@ export interface WindchillColumnInput {
   type: WindchillKind
   show: string[]
   allow_multiple?: boolean
+}
+
+// Conditional formatting (shared per table)
+
+export type FormatOperator =
+  'lt' | 'lte' | 'gt' | 'gte' | 'eq' | 'ne' | 'contains' | 'blank' | 'not_blank'
+
+export type FormatColor = 'red' | 'amber' | 'green' | 'blue' | 'purple' | 'grey'
+
+export interface FormatRule {
+  field_key: string
+  operator: FormatOperator
+  /** A number, ISO date, text or yes/no; absent when comparing with another column */
+  value?: string | number | boolean | null
+  /** Another column of the same record to compare with */
+  compare_to?: string | null
+  color: FormatColor
+  apply_to: 'cell' | 'row'
+}
+
+export interface FormatRules {
+  rules: FormatRule[]
+  updated_at: string | null
 }

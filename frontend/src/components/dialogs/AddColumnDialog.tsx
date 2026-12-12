@@ -69,6 +69,24 @@ function reportViolations(result: FieldWithViolations) {
   }
 }
 
+/** How a lookup column summarises its linked records ('' = list the values). */
+const AGGREGATES = [
+  { value: '', label: 'Show the values' },
+  { value: 'sum', label: 'Total (sum)' },
+  { value: 'avg', label: 'Average' },
+  { value: 'min', label: 'Lowest' },
+  { value: 'max', label: 'Highest' },
+  { value: 'count', label: 'Count of records with a value' },
+]
+const AGGREGATE_PREFIX: Record<string, string> = {
+  sum: 'Total',
+  avg: 'Average',
+  min: 'Lowest',
+  max: 'Highest',
+  count: 'Count of',
+}
+const NUMERIC_TYPES = ['number', 'unit_number', 'formula', 'lookup']
+
 const DATA_TYPES = [
   { value: 'text', label: 'Text' },
   { value: 'number', label: 'Number' },
@@ -78,6 +96,7 @@ const DATA_TYPES = [
   { value: 'unit_number', label: 'Unit Number' },
   { value: 'record_link', label: 'Link to Table' },
   { value: 'formula', label: 'Calculated (formula)' },
+  { value: 'lookup', label: 'From linked records (lookup or rollup)' },
   { value: 'windchill', label: 'Windchill reference' },
 ]
 
@@ -216,6 +235,11 @@ export function AddColumnDialog({ open, onOpenChange, itemType, field }: AddColu
         fieldConfig.expression = expression.trim()
         if (config.unit?.trim()) fieldConfig.unit = config.unit.trim()
         break
+      case 'lookup':
+        fieldConfig.link_field_key = config.link_field_key
+        fieldConfig.target_field_key = config.target_field_key
+        if (config.aggregate) fieldConfig.aggregate = config.aggregate
+        break
     }
 
     // Rules: send every rule the type supports so turning one off clears it
@@ -271,9 +295,34 @@ export function AddColumnDialog({ open, onOpenChange, itemType, field }: AddColu
         return true
       case 'formula':
         return !!expression.trim()
+      case 'lookup':
+        return !!config.link_field_key && !!config.target_field_key
       default:
         return true
     }
+  }
+
+  // Lookups and rollups: a link column here, a column on the table it links to
+  const linkColumns = itemType.fields.filter((f) => f.data_type === 'record_link')
+  const lookupLink = linkColumns.find((f) => f.key === config.link_field_key)
+  const lookupTable = allItemTypes.find((t) => t.id === lookupLink?.config.target_item_type_id)
+  const lookupTargets = (lookupTable?.fields ?? []).filter(
+    (f) =>
+      f.data_type !== 'record_link' &&
+      (!config.aggregate || config.aggregate === 'count' || NUMERIC_TYPES.includes(f.data_type))
+  )
+  const suggestLookupName = (next: FieldConfig) => {
+    const link = linkColumns.find((f) => f.key === next.link_field_key)
+    const table = allItemTypes.find((t) => t.id === link?.config.target_item_type_id)
+    const target = table?.fields.find((f) => f.key === next.target_field_key)
+    if (!link || !target) return
+    const prefix = next.aggregate ? AGGREGATE_PREFIX[next.aggregate] : ''
+    setName(prefix ? `${prefix} ${target.name}` : `${link.name} ${target.name}`)
+  }
+  const setLookup = (patch: Partial<FieldConfig>) => {
+    const next = { ...config, ...patch }
+    setConfig(next)
+    suggestLookupName(next)
   }
 
   // Columns a formula can use
@@ -414,6 +463,86 @@ export function AddColumnDialog({ open, onOpenChange, itemType, field }: AddColu
                       Add
                     </Button>
                   </div>
+                </div>
+              )}
+
+              {dataType === 'lookup' && (
+                <div className="space-y-3">
+                  {linkColumns.length === 0 ? (
+                    <p className="text-sm text-muted-foreground">
+                      Add a link column first: a lookup reads values through it.
+                    </p>
+                  ) : (
+                    <>
+                      <div className="grid gap-2">
+                        <Label>Through the link column</Label>
+                        <Select
+                          value={config.link_field_key ?? ''}
+                          onValueChange={(v) =>
+                            setLookup({ link_field_key: v, target_field_key: undefined })
+                          }
+                        >
+                          <SelectTrigger aria-label="Link column">
+                            <SelectValue placeholder="Pick a link column" />
+                          </SelectTrigger>
+                          <SelectContent>
+                            {linkColumns.map((f) => (
+                              <SelectItem key={f.key} value={f.key}>
+                                {f.name}
+                              </SelectItem>
+                            ))}
+                          </SelectContent>
+                        </Select>
+                      </div>
+                      <div className="grid gap-2">
+                        <Label>Summary</Label>
+                        <Select
+                          value={config.aggregate ?? 'list'}
+                          onValueChange={(v) =>
+                            setLookup({
+                              aggregate: v === 'list' ? null : (v as FieldConfig['aggregate']),
+                              target_field_key: undefined,
+                            })
+                          }
+                        >
+                          <SelectTrigger aria-label="Summary">
+                            <SelectValue />
+                          </SelectTrigger>
+                          <SelectContent>
+                            {AGGREGATES.map((a) => (
+                              <SelectItem key={a.value || 'list'} value={a.value || 'list'}>
+                                {a.label}
+                              </SelectItem>
+                            ))}
+                          </SelectContent>
+                        </Select>
+                      </div>
+                      <div className="grid gap-2">
+                        <Label>Column on {lookupTable?.name ?? 'the linked table'}</Label>
+                        <Select
+                          value={config.target_field_key ?? ''}
+                          onValueChange={(v) => setLookup({ target_field_key: v })}
+                          disabled={!lookupTable}
+                        >
+                          <SelectTrigger aria-label="Linked column">
+                            <SelectValue placeholder="Pick a column" />
+                          </SelectTrigger>
+                          <SelectContent>
+                            {lookupTargets.map((f) => (
+                              <SelectItem key={f.key} value={f.key}>
+                                {f.name}
+                              </SelectItem>
+                            ))}
+                          </SelectContent>
+                        </Select>
+                      </div>
+                      <p className="text-xs text-muted-foreground">
+                        {config.aggregate
+                          ? 'A rollup adds up every linked record, e.g. the total weight of an assembly’s parts. It updates whenever a linked record changes.'
+                          : 'Shows the linked records’ values here; several links show them separated by commas.'}
+                      </p>
+                    </>
+                  )}
                 </div>
               )}
 
@@ -632,7 +761,7 @@ export function AddColumnDialog({ open, onOpenChange, itemType, field }: AddColu
             </div>
           )}
 
-          {!['record_link', 'windchill', 'formula'].includes(dataType) && (
+          {!['record_link', 'windchill', 'formula', 'lookup'].includes(dataType) && (
             <div className="flex items-center justify-between">
               <Label htmlFor="required">Required</Label>
               <Switch id="required" checked={isRequired} onCheckedChange={setIsRequired} />

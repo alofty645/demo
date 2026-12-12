@@ -126,7 +126,8 @@ export function planPaste(
     }
     const node = api.getDisplayedRowAtIndex(index) as IRowNode<HydratedItem> | undefined
     const row = node?.data
-    if (!row) return
+    // Group header rows are skipped; the block carries on into the records below
+    if (!row || '__group' in row) return
     if (isLocked(row.lifecycle_state)) {
       plan.skippedLocked++
       return

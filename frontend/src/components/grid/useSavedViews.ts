@@ -15,7 +15,7 @@ const LAYOUT_EVENTS = [
   'filterChanged',
 ] as const
 
-function captureState(api: GridApi): GridViewState {
+function captureState(api: GridApi, groupBy: string | null): GridViewState {
   return {
     version: 1,
     columns: api.getColumnState().map((c) => ({
@@ -28,6 +28,7 @@ function captureState(api: GridApi): GridViewState {
       sortIndex: c.sortIndex,
     })),
     filter: api.getFilterModel() ?? {},
+    groupBy,
   }
 }
 
@@ -36,7 +37,14 @@ function captureState(api: GridApi): GridViewState {
  * signed-in (or acting-as) user. The view last used on a table opens again
  * next time, in this browser.
  */
-export function useSavedViews(api: GridApi | null, slug: string | undefined, ready: boolean) {
+export function useSavedViews(
+  api: GridApi | null,
+  slug: string | undefined,
+  ready: boolean,
+  /** Grouping is part of a view too */
+  grouping: { groupBy: string | null; setGroupBy: (key: string | null) => void }
+) {
+  const { groupBy, setGroupBy } = grouping
   const actorId = useActorId()
   const queryClient = useQueryClient()
   const storageKey = `plm.gridView.${actorId}.${slug}`
@@ -79,6 +87,7 @@ export function useSavedViews(api: GridApi | null, slug: string | undefined, rea
         api.resetColumnState()
         api.setFilterModel(null)
       }
+      setGroupBy(view?.state.groupBy ?? null)
       remember(view?.id ?? null)
       setDirty(false)
       // The default layout fits widths to the content once the rows are drawn
@@ -87,7 +96,7 @@ export function useSavedViews(api: GridApi | null, slug: string | undefined, rea
         applying.current = false
       }, 50)
     },
-    [api, remember]
+    [api, remember, setGroupBy]
   )
 
   // Open the table on the view used last time (or a fitted default layout)
@@ -122,7 +131,7 @@ export function useSavedViews(api: GridApi | null, slug: string | undefined, rea
   const invalidate = () => queryClient.invalidateQueries({ queryKey: ['views', slug, actorId] })
 
   const saveAs = useMutation({
-    mutationFn: (name: string) => createView(slug!, { name, state: captureState(api!) }),
+    mutationFn: (name: string) => createView(slug!, { name, state: captureState(api!, groupBy) }),
     onSuccess: (view) => {
       invalidate()
       remember(view.id)
@@ -132,7 +141,8 @@ export function useSavedViews(api: GridApi | null, slug: string | undefined, rea
   })
 
   const overwrite = useMutation({
-    mutationFn: (view: SavedView) => updateView(slug!, view.id, { state: captureState(api!) }),
+    mutationFn: (view: SavedView) =>
+      updateView(slug!, view.id, { state: captureState(api!, groupBy) }),
     onSuccess: (view) => {
       invalidate()
       setDirty(false)
@@ -161,6 +171,10 @@ export function useSavedViews(api: GridApi | null, slug: string | undefined, rea
     views,
     active: views.find((v) => v.id === activeId) ?? null,
     dirty,
+    /** A layout change the grid doesn't report itself (grouping) */
+    markDirty: () => {
+      if (!applying.current) setDirty(true)
+    },
     apply,
     saveAs,
     overwrite,

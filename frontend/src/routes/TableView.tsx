@@ -1,14 +1,28 @@
-import { useState, useEffect, useMemo, useCallback } from 'react'
+import { useState, useEffect, useMemo, useCallback, useRef } from 'react'
 import { useParams, useSearchParams } from 'react-router-dom'
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
 import { AgGridReact } from 'ag-grid-react'
-import type { ColDef, CellValueChangedEvent, GridReadyEvent, GridApi } from 'ag-grid-community'
+import type {
+  ColDef,
+  CellClassParams,
+  CellValueChangedEvent,
+  GridReadyEvent,
+  GridApi,
+  IFilter,
+  IRowNode,
+  PostSortRowsParams,
+  RowClassParams,
+} from 'ag-grid-community'
 import { themeQuartz } from 'ag-grid-community'
 import { toast } from 'sonner'
 import {
   Camera,
+  ChevronDown,
+  ChevronRight,
   Download,
   Eye,
+  Paintbrush,
+  Search,
   FileSpreadsheet,
   Filter,
   LayoutDashboard,
@@ -39,6 +53,7 @@ import type {
 import { formatDate, formatNumber } from '@/lib/dashboard'
 import { Button } from '@/components/ui/button'
 import { Badge } from '@/components/ui/badge'
+import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover'
 import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip'
 import { Tabs, TabsList, TabsTrigger } from '@/components/ui/tabs'
 import { DashboardView } from '@/components/dashboard/DashboardView'
@@ -61,6 +76,22 @@ import { suppressExcelKeys, useCellRange } from '@/components/grid/useCellRange'
 import { StatusBar } from '@/components/grid/StatusBar'
 import { ColumnsMenu } from '@/components/grid/ColumnsMenu'
 import { ViewsMenu } from '@/components/grid/ViewsMenu'
+import { FormattingDialog } from '@/components/grid/FormattingDialog'
+import { FindReplaceDialog, type Match } from '@/components/grid/FindReplaceDialog'
+import {
+  type GridRow,
+  type Subtotal,
+  SUBTOTAL_TYPES,
+  LIFECYCLE_GROUP,
+  computeSubtotals,
+  groupRows,
+  groupableFields,
+  isGroupRow,
+  regroupAfterSort,
+} from '@/components/grid/grouping'
+import { exportGridToExcel } from '@/components/grid/excelExport'
+import { getFormatRules } from '@/api/client'
+import { type RowColours, rowColours } from '@/lib/formatRules'
 import { useSavedViews } from '@/components/grid/useSavedViews'
 import { ISSUE_LABELS } from '@/lib/quality'
 import { LinkCellEditor } from '@/components/grid/LinkCellEditor'
@@ -126,6 +157,15 @@ export function TableView() {
   )
 
   const [addColumnOpen, setAddColumnOpen] = useState(false)
+  const [formattingOpen, setFormattingOpen] = useState(false)
+  const [findOpen, setFindOpen] = useState<null | 'find' | 'replace'>(null)
+  // Group by a column, with subtotals; collapsed groups by key
+  const [groupBy, setGroupByState] = useState<string | null>(null)
+  const [collapsed, setCollapsed] = useState<Set<string>>(new Set())
+  const setGroupBy = useCallback((key: string | null) => {
+    setGroupByState(key)
+    setCollapsed(new Set())
+  }, [])
   const [rulesField, setRulesField] = useState<FieldDefinition | null>(null)
   const [newRecordOpen, setNewRecordOpen] = useState(false)
   const [gridApi, setGridApi] = useState<GridApi | null>(null)
@@ -487,6 +527,20 @@ export function TableView() {
     })
   }, [gridApi, slug])
 
+  /** Find next: scroll to the match and select its cell. */
+  const revealMatch = useCallback(
+    (m: Match) => {
+      if (!gridApi || m.node.rowIndex == null) return
+      gridApi.ensureNodeVisible(m.node, 'middle')
+      gridApi.ensureColumnVisible(m.field.key)
+      const cell = { rowIndex: m.node.rowIndex, colId: m.field.key }
+      cells.setRange({ anchor: cell, end: cell })
+      gridApi.flashCells({ rowNodes: [m.node], columns: [m.field.key] })
+    },
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [gridApi, cells.setRange]
+  )
+
   const onGridReady = useCallback((params: GridReadyEvent) => {
     setGridApi(params.api)
   }, [])
@@ -496,7 +550,10 @@ export function TableView() {
   }, [gridApi])
 
   // Each person's saved layouts; the last one used opens again (else widths fit the content)
-  const savedViews = useSavedViews(gridApi, slug, view === 'table' && !itemsLoading)
+  const savedViews = useSavedViews(gridApi, slug, view === 'table' && !itemsLoading, {
+    groupBy,
+    setGroupBy,
+  })
 
   const cellClassRules = cells.cellClassRules
   const selection = cells.range
@@ -512,6 +569,119 @@ export function TableView() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [gridApi, selection, itemType, items])
   const [shownCount, setShownCount] = useState(0)
+
+  // Conditional formatting: the table's shared colour rules
+  const { data: formatRules } = useQuery({
+    queryKey: ['formatRules', slug],
+    queryFn: () => getFormatRules(slug!),
+    enabled: !!slug,
+  })
+  const rules = useMemo(() => formatRules?.rules ?? [], [formatRules])
+  // Colours per row object, per rule set; a saved row is a new object, so it is worked out again
+  const coloursOf = useMemo(() => {
+    const cache = new WeakMap<object, RowColours>()
+    return (api: GridApi, node: IRowNode): RowColours | null => {
+      if (!node.data) return null
+      let c = cache.get(node.data)
+      if (!c) {
+        c = rowColours(api, node, rules)
+        cache.set(node.data, c)
+      }
+      return c
+    }
+  }, [rules])
+  useEffect(() => {
+    // Row classes (whole-row colours) are only read when a row is drawn
+    gridApi?.redrawRows()
+  }, [coloursOf, gridApi])
+  const formatClassRules = useMemo(() => {
+    const out: Record<string, (p: CellClassParams) => boolean> = {}
+    for (const c of ['red', 'amber', 'green', 'blue', 'purple', 'grey']) {
+      out[`fmt-${c}`] = (p) => coloursOf(p.api, p.node)?.cells.get(p.colDef.field ?? '') === c
+    }
+    return out
+  }, [coloursOf])
+  const getRowClass = useCallback(
+    (p: RowClassParams) => {
+      if (isGroupRow(p.data)) return 'group-row'
+      const row = coloursOf(p.api, p.node)?.row
+      return row ? `fmt-row-${row}` : undefined
+    },
+    [coloursOf]
+  )
+
+  // Subtotals per group, over the records that pass the column filters
+  const subtotals = useRef<{
+    totals: Map<string, Map<string, Subtotal>>
+    counts: Map<string, number>
+  }>({
+    totals: new Map(),
+    counts: new Map(),
+  })
+  const filterInstances = useRef<IFilter[]>([])
+  const subtotalColumns = useMemo(
+    () =>
+      (itemType?.fields ?? [])
+        .filter((f) => SUBTOTAL_TYPES.includes(f.data_type))
+        .map((f) => f.key),
+    [itemType]
+  )
+  const refreshSubtotals = useCallback(() => {
+    if (!gridApi || !groupBy) return
+    const passes = (node: IRowNode) =>
+      filterInstances.current.every((f) => f.doesFilterPass({ node, data: node.data }))
+    subtotals.current = computeSubtotals(gridApi, subtotalColumns, passes)
+    const headers: IRowNode[] = []
+    gridApi.forEachNode((n) => isGroupRow(n.data) && headers.push(n))
+    gridApi.refreshCells({ rowNodes: headers, force: true })
+  }, [gridApi, groupBy, subtotalColumns])
+  const onFilterChanged = useCallback(async () => {
+    if (!gridApi) return
+    const model = gridApi.getFilterModel() ?? {}
+    const found = await Promise.all(
+      Object.keys(model).map((col) => gridApi.getColumnFilterInstance(col))
+    )
+    filterInstances.current = found.filter((f): f is IFilter => !!f)
+    refreshSubtotals()
+  }, [gridApi, refreshSubtotals])
+  const toggleGroup = useCallback((key: string) => {
+    setCollapsed((prev) => {
+      const next = new Set(prev)
+      if (next.has(key)) next.delete(key)
+      else next.add(key)
+      return next
+    })
+  }, [])
+  useEffect(() => {
+    gridApi?.onFilterChanged()
+  }, [collapsed, gridApi])
+  // Stable callbacks: the grid re-filters and redraws when these change
+  const groupByRef = useRef(groupBy)
+  groupByRef.current = groupBy
+  const collapsedRef = useRef(collapsed)
+  collapsedRef.current = collapsed
+  const postSortRows = useCallback((p: PostSortRowsParams) => {
+    if (groupByRef.current) regroupAfterSort(p, groupOrder.current)
+  }, [])
+  const alwaysPassFilter = useCallback((node: IRowNode) => isGroupRow(node.data), [])
+  const isExternalFilterPresent = useCallback(
+    () => !!groupByRef.current && collapsedRef.current.size > 0,
+    []
+  )
+  const doesExternalFilterPass = useCallback(
+    (node: IRowNode) =>
+      isGroupRow(node.data) ||
+      !collapsedRef.current.has((node.data as { __groupKey?: string }).__groupKey ?? ''),
+    []
+  )
+
+  const exportExcel = useCallback(() => {
+    if (!gridApi || !itemType || !slug) return
+    exportGridToExcel(gridApi, itemType, coloursOf, subtotals.current)
+    toast.success('Exported to Excel', {
+      description: 'Rows, columns, sorting and colours as shown in the grid.',
+    })
+  }, [gridApi, itemType, slug, coloursOf])
 
   const columnDefs = useMemo<ColDef[]>(() => {
     if (!itemType) return []
@@ -585,10 +755,72 @@ export function TableView() {
     })
 
     // The code and revision columns can be selected and copied too
-    for (const col of cols) if (!col.cellClassRules) col.cellClassRules = cellClassRules
+    for (const col of cols) {
+      col.cellClassRules = { ...formatClassRules, ...cellClassRules, ...(col.cellClassRules ?? {}) }
+      // Group header rows: the label spans the left columns, number columns show subtotals
+      const colId = col.field ?? ''
+      const numeric = subtotalColumns.includes(colId)
+      col.cellRendererSelector = (p) => {
+        const g = isGroupRow(p.data) ? p.data.__group : null
+        if (!g) return undefined
+        if (colId === '_lock') {
+          return {
+            component: GroupLabelCell,
+            params: {
+              group: g,
+              count: subtotals.current.counts.get(g.key) ?? 0,
+              collapsed: collapsed.has(g.key),
+              onToggle: toggleGroup,
+            },
+          }
+        }
+        if (numeric) {
+          const field = itemType.fields.find((f) => f.key === colId)
+          return {
+            component: SubtotalCell,
+            params: {
+              total: subtotals.current.totals.get(g.key)?.get(colId) ?? null,
+              unit: field?.config.unit ?? null,
+            },
+          }
+        }
+        return { component: EmptyCell }
+      }
+      const editable = col.editable
+      col.editable = (p) =>
+        !isGroupRow(p.data) &&
+        (typeof editable === 'function'
+          ? editable(p)
+          : (editable ?? !isLocked(p.data?.lifecycle_state)))
+      if (colId === '_lock') {
+        col.colSpan = (p) => {
+          if (!isGroupRow(p.data)) return 1
+          // Span the lock, ID and revision columns while they stay pinned left
+          const left = p.api.getDisplayedLeftColumns().map((c) => c.getColId())
+          let n = 0
+          for (const id of left) {
+            if (['_lock', 'item_code', 'revision'].includes(id)) n++
+            else break
+          }
+          return Math.max(n, 1)
+        }
+      }
+    }
 
     return cols
-  }, [itemType, fromWindchill, allItemTypes, handleInspect, saveLinks, cellErrors, cellClassRules])
+  }, [
+    itemType,
+    fromWindchill,
+    allItemTypes,
+    handleInspect,
+    saveLinks,
+    cellErrors,
+    cellClassRules,
+    formatClassRules,
+    subtotalColumns,
+    collapsed,
+    toggleGroup,
+  ])
 
   const rowData = useMemo(() => {
     const only = issueKind && issueIds ? new Set(issueIds) : null
@@ -604,14 +836,28 @@ export function TableView() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [items, rowDataVersion, issueKind, issueIds, chartBy, bucketIds])
 
-  const getRowId = useCallback((params: { data: HydratedItem }) => params.data.id, [])
+  // Grouped: a header row in front of each group's records
+  const groupOrder = useRef<string[]>([])
+  const gridRows = useMemo<GridRow[]>(() => {
+    if (!groupBy || !itemType) return rowData
+    const { rows, order } = groupRows(rowData, groupBy, itemType.fields)
+    groupOrder.current = order
+    return rows
+  }, [rowData, groupBy, itemType])
+  useEffect(() => {
+    setTimeout(refreshSubtotals, 0)
+  }, [gridRows, refreshSubtotals])
+
+  const getRowId = useCallback((params: { data: GridRow }) => params.data.id, [])
 
   /** Offer the filtered records too when a column filter or issue filter hides some. */
   const openBaseline = () => {
     let filteredIds: string[] | null = null
     if (gridApi) {
       const shown: string[] = []
-      gridApi.forEachNodeAfterFilter((node) => node.data && shown.push(node.data.id))
+      gridApi.forEachNodeAfterFilter(
+        (node) => node.data && !isGroupRow(node.data) && shown.push(node.data.id)
+      )
       if (shown.length > 0 && shown.length < items.length) filteredIds = shown
     }
     setBaselineScope({ filteredIds })
@@ -671,10 +917,34 @@ export function TableView() {
             <Camera className="h-4 w-4 mr-1" />
             Save baseline
           </Button>
-          <Button variant="outline" size="sm" onClick={exportCsv}>
-            <Download className="h-4 w-4 mr-1" />
-            Export CSV
-          </Button>
+          <Popover>
+            <PopoverTrigger asChild>
+              <Button variant="outline" size="sm">
+                <Download className="h-4 w-4 mr-1" />
+                Export
+              </Button>
+            </PopoverTrigger>
+            <PopoverContent align="end" className="w-64 p-1">
+              <button
+                type="button"
+                className="w-full text-left px-2 py-1.5 rounded hover:bg-accent text-sm"
+                onClick={exportExcel}
+              >
+                Excel (.xlsx)
+                <span className="block text-xs text-muted-foreground">
+                  Keeps colours, groups, number formats and dates
+                </span>
+              </button>
+              <button
+                type="button"
+                className="w-full text-left px-2 py-1.5 rounded hover:bg-accent text-sm"
+                onClick={exportCsv}
+              >
+                CSV
+                <span className="block text-xs text-muted-foreground">Plain values only</span>
+              </button>
+            </PopoverContent>
+          </Popover>
           {!fromWindchill && (
             <>
               <Button variant="outline" size="sm" onClick={() => setAddColumnOpen(true)}>
@@ -748,9 +1018,50 @@ export function TableView() {
           </div>
           <ViewsMenu views={savedViews} />
           <ColumnsMenu api={gridApi} onAutoSize={autoSize} />
-          <p className="ml-auto text-xs text-muted-foreground hidden lg:block">
-            Drag across cells to select · drag the corner square to fill · Ctrl+C / Ctrl+V with
-            Excel · Delete clears · Ctrl+Z undoes
+          <label className="flex items-center gap-1.5 text-sm text-muted-foreground">
+            Group by
+            <select
+              aria-label="Group by"
+              className="h-8 rounded-md border border-input bg-transparent px-2 text-sm text-foreground"
+              value={groupBy ?? ''}
+              onChange={(e) => {
+                setGroupBy(e.target.value || null)
+                savedViews.markDirty()
+              }}
+            >
+              <option value="">None</option>
+              <option value={LIFECYCLE_GROUP}>Lifecycle state</option>
+              {groupableFields(itemType.fields).map((f) => (
+                <option key={f.key} value={f.key}>
+                  {f.name}
+                </option>
+              ))}
+            </select>
+          </label>
+          {groupBy && (
+            <Button
+              variant="ghost"
+              size="sm"
+              onClick={() =>
+                setCollapsed(collapsed.size > 0 ? new Set() : new Set(groupOrder.current))
+              }
+            >
+              {collapsed.size > 0 ? 'Expand all' : 'Collapse all'}
+            </Button>
+          )}
+          <Button variant="outline" size="sm" onClick={() => setFormattingOpen(true)}>
+            <Paintbrush className="h-4 w-4 mr-1" />
+            Formatting
+            {rules.length > 0 && (
+              <span className="ml-1 text-xs text-muted-foreground">({rules.length})</span>
+            )}
+          </Button>
+          <Button variant="outline" size="sm" onClick={() => setFindOpen('replace')}>
+            <Search className="h-4 w-4 mr-1" />
+            Find
+          </Button>
+          <p className="ml-auto text-xs text-muted-foreground hidden 2xl:block">
+            Drag to select · drag the corner square to fill · Ctrl+Z undoes · Ctrl+F finds
           </p>
         </div>
       )}
@@ -806,16 +1117,42 @@ export function TableView() {
         className={cn('excel-grid flex-1 min-h-0', view !== 'table' && 'hidden')}
         onPaste={handlePaste}
         {...cells.handlers}
+        onKeyDown={(e) => {
+          // Ctrl+F finds and Ctrl+H replaces while the grid has the keyboard
+          const key = e.key.toLowerCase()
+          if ((e.ctrlKey || e.metaKey) && (key === 'f' || key === 'h')) {
+            const target = e.target as HTMLElement
+            if (!target.closest('input, textarea')) {
+              e.preventDefault()
+              setFindOpen(key === 'h' ? 'replace' : 'find')
+              return
+            }
+          }
+          cells.handlers.onKeyDown(e)
+        }}
       >
         <AgGridReact
           theme={darkTheme}
           columnDefs={columnDefs}
-          rowData={rowData}
+          rowData={gridRows}
           getRowId={getRowId}
+          getRowClass={getRowClass}
+          onFilterChanged={onFilterChanged}
+          // Grouping: headers stay put through sorts and filters; collapsed groups hide their records
+          postSortRows={postSortRows}
+          alwaysPassFilter={alwaysPassFilter}
+          isExternalFilterPresent={isExternalFilterPresent}
+          doesExternalFilterPass={doesExternalFilterPass}
           onGridReady={onGridReady}
           onCellValueChanged={handleCellValueChanged}
           onCellFocused={cells.onCellFocused}
-          onModelUpdated={(e) => setShownCount(e.api.getDisplayedRowCount())}
+          onModelUpdated={(e) => {
+            let n = 0
+            e.api.forEachNodeAfterFilter((node) => {
+              if (!isGroupRow(node.data)) n++
+            })
+            setShownCount(n)
+          }}
           // Excel keys: Enter moves down (F2 or typing edits), Tab moves right
           enterNavigatesVertically={true}
           enterNavigatesVerticallyAfterEdit={true}
@@ -861,6 +1198,23 @@ export function TableView() {
         open={importOpen}
         onOpenChange={setImportOpen}
         itemType={itemType}
+      />
+
+      <FormattingDialog
+        open={formattingOpen}
+        onOpenChange={setFormattingOpen}
+        itemType={itemType}
+        rules={rules}
+      />
+
+      <FindReplaceDialog
+        open={!!findOpen}
+        onOpenChange={(o) => !o && setFindOpen(null)}
+        startInReplace={findOpen === 'replace'}
+        api={gridApi}
+        fields={itemType.fields}
+        onReplace={writeCells}
+        onReveal={revealMatch}
       />
 
       <SaveBaselineDialog
@@ -987,14 +1341,23 @@ function createColumnDef(field: FieldDefinition, ctx: ColumnContext): ColDef {
         minWidth: 150,
         headerTooltip: field.name,
         editable: false,
+        // Numbers stay numbers (for sorting, sums and formatting rules); the unit is display only
         valueGetter: (params) => {
           const v = (params.data as HydratedItem | undefined)?.lookups?.[field.key]
           if (v == null) return ''
           if (typeof v === 'object' && 'value' in (v as object)) {
-            const u = v as { value: number; unit?: string }
-            return `${formatNumber(u.value)} ${u.unit ?? ''}`.trim()
+            return (v as { value: number }).value
           }
-          return typeof v === 'number' ? formatNumber(v) : String(v)
+          return typeof v === 'number' ? v : String(v)
+        },
+        valueFormatter: (params) => {
+          if (typeof params.value !== 'number') return String(params.value ?? '')
+          const v = (params.data as HydratedItem | undefined)?.lookups?.[field.key]
+          const unit =
+            v && typeof v === 'object' && 'unit' in (v as object)
+              ? (v as { unit?: string }).unit
+              : undefined
+          return `${formatNumber(params.value)} ${unit ?? ''}`.trim()
         },
         cellClass: 'text-muted-foreground',
       }
@@ -1159,4 +1522,45 @@ function ColumnHeader(props: {
       )}
     </span>
   )
+}
+
+// Group header rows
+
+function GroupLabelCell(props: {
+  group: { key: string; label: string }
+  count: number
+  collapsed: boolean
+  onToggle: (key: string) => void
+}) {
+  const { group, count, collapsed, onToggle } = props
+  return (
+    <button
+      type="button"
+      className="w-full h-full flex items-center gap-1.5 px-2 text-left font-semibold"
+      title={collapsed ? 'Show this group' : 'Hide this group'}
+      onClick={() => onToggle(group.key)}
+    >
+      {collapsed ? (
+        <ChevronRight className="h-4 w-4 shrink-0" />
+      ) : (
+        <ChevronDown className="h-4 w-4 shrink-0" />
+      )}
+      <span className="truncate">{group.label}</span>
+      <span className="text-xs font-normal text-muted-foreground tabular-nums">({count})</span>
+    </button>
+  )
+}
+
+function SubtotalCell(props: { total: Subtotal | null; unit: string | null }) {
+  if (!props.total) return null
+  return (
+    <span className="font-semibold tabular-nums" title="Sum of the group">
+      {formatNumber(Math.round(props.total.sum * 1e6) / 1e6)}
+      {props.unit ? ` ${props.unit}` : ''}
+    </span>
+  )
+}
+
+function EmptyCell() {
+  return null
 }
