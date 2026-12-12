@@ -1,0 +1,247 @@
+use chrono::{DateTime, Utc};
+use serde::{Deserialize, Serialize};
+use sqlx::FromRow;
+use uuid::Uuid;
+
+// ============================================================================
+// Item Types (Table Blueprints)
+// ============================================================================
+
+#[derive(Debug, Clone, Serialize, Deserialize, FromRow)]
+pub struct ItemType {
+    pub id: Uuid,
+    pub name: String,
+    pub slug: String,
+    pub code_prefix: String,
+    pub description: Option<String>,
+    pub icon: String,
+    pub label_field_key: Option<String>,
+    pub next_item_number: i32,
+    pub is_external: bool,
+    pub external_source: Option<String>,
+    pub created_at: DateTime<Utc>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ItemTypeWithFields {
+    #[serde(flatten)]
+    pub item_type: ItemType,
+    pub fields: Vec<FieldDefinition>,
+    pub item_count: i64,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct CreateItemType {
+    pub name: String,
+    pub code_prefix: String,
+    pub description: Option<String>,
+    pub icon: Option<String>,
+    pub fields: Option<Vec<CreateFieldDefinition>>,
+}
+
+// ============================================================================
+// Field Definitions (Custom Columns)
+// ============================================================================
+
+#[derive(Debug, Clone, Serialize, Deserialize, FromRow)]
+pub struct FieldDefinition {
+    pub id: Uuid,
+    pub item_type_id: Uuid,
+    pub name: String,
+    pub key: String,
+    pub data_type: String,
+    pub config: serde_json::Value,
+    pub is_required: bool,
+    pub display_order: i32,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct CreateFieldDefinition {
+    pub name: String,
+    pub data_type: String,
+    #[serde(default)]
+    pub config: serde_json::Value,
+    #[serde(default)]
+    pub is_required: bool,
+    pub display_order: Option<i32>,
+}
+
+// ============================================================================
+// Items (Records)
+// ============================================================================
+
+#[derive(Debug, Clone, Serialize, Deserialize, FromRow)]
+pub struct Item {
+    pub id: Uuid,
+    pub item_type_id: Uuid,
+    pub item_code: String,
+    pub revision: String,
+    pub is_latest: bool,
+    pub external_id: Option<String>,
+    pub external_url: Option<String>,
+    pub properties: serde_json::Value,
+    pub search_text: String,
+    pub created_by: String,
+    pub created_at: DateTime<Utc>,
+    pub updated_at: DateTime<Utc>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct HydratedItem {
+    pub id: Uuid,
+    pub item_code: String,
+    pub revision: String,
+    pub is_latest: bool,
+    pub label: String,
+    pub properties: serde_json::Value,
+    pub links: serde_json::Value,
+    pub created_at: DateTime<Utc>,
+    pub updated_at: DateTime<Utc>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct HydratedItemWithType {
+    #[serde(flatten)]
+    pub item: HydratedItem,
+    pub item_type: ItemTypeInfo,
+    pub revisions: Vec<RevisionInfo>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ItemTypeInfo {
+    pub name: String,
+    pub slug: String,
+    pub icon: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, FromRow)]
+pub struct RevisionInfo {
+    pub id: Uuid,
+    pub revision: String,
+    pub is_latest: bool,
+    pub created_at: DateTime<Utc>,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct CreateItem {
+    #[serde(default)]
+    pub properties: serde_json::Value,
+    #[serde(default)]
+    pub links: serde_json::Value,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct UpdateItem {
+    pub properties: Option<serde_json::Value>,
+    pub links: Option<serde_json::Value>,
+}
+
+// ============================================================================
+// Item Links (Graph Edges)
+// ============================================================================
+
+#[derive(Debug, Clone, Serialize, Deserialize, FromRow)]
+pub struct ItemLink {
+    pub id: Uuid,
+    pub source_item_id: Uuid,
+    pub source_field_key: String,
+    pub target_item_id: Uuid,
+    pub pinned_target_revision: Option<String>,
+    pub is_suspect: bool,
+    pub metadata: serde_json::Value,
+    pub created_at: DateTime<Utc>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct HydratedLink {
+    pub link_id: Uuid,
+    pub target_id: Uuid,
+    pub target_item_code: String,
+    pub target_revision: String,
+    pub target_label: String,
+    pub display_value: serde_json::Value,
+    pub target_type_slug: String,
+    pub is_suspect: bool,
+    pub pinned_target_revision: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct InboundLinkGroup {
+    pub item_type: ItemTypeInfo,
+    pub items: Vec<InboundLink>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct InboundLink {
+    pub link_id: Uuid,
+    pub source_id: Uuid,
+    pub source_item_code: String,
+    pub source_revision: String,
+    pub source_label: String,
+    pub source_field_key: String,
+    pub is_suspect: bool,
+    pub pinned_target_revision: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ItemGraph {
+    pub outbound: Vec<HydratedLink>,
+    pub inbound: Vec<InboundLinkGroup>,
+}
+
+// ============================================================================
+// Audit Logs
+// ============================================================================
+
+#[derive(Debug, Clone, Serialize, Deserialize, FromRow)]
+pub struct AuditLog {
+    pub id: Uuid,
+    pub item_id: Uuid,
+    pub action: String,
+    pub field_key: Option<String>,
+    pub old_value: Option<serde_json::Value>,
+    pub new_value: Option<serde_json::Value>,
+    pub changed_by: String,
+    pub changed_at: DateTime<Utc>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AuditLogWithRevision {
+    #[serde(flatten)]
+    pub log: AuditLog,
+    pub revision: String,
+}
+
+// ============================================================================
+// Outbox Events
+// ============================================================================
+
+#[derive(Debug, Clone, Serialize, Deserialize, FromRow)]
+pub struct OutboxEvent {
+    pub id: Uuid,
+    pub aggregate_type: String,
+    pub aggregate_id: Uuid,
+    pub event_type: String,
+    pub payload: serde_json::Value,
+    pub published_at: Option<DateTime<Utc>>,
+    pub created_at: DateTime<Utc>,
+}
+
+// ============================================================================
+// Search
+// ============================================================================
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SearchResult {
+    pub id: Uuid,
+    pub item_code: String,
+    pub revision: String,
+    pub label: String,
+    pub item_type: ItemTypeInfo,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct SearchQuery {
+    pub q: String,
+    pub limit: Option<i64>,
+}

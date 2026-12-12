@@ -1,0 +1,47 @@
+pub mod error;
+pub mod models;
+pub mod routes;
+pub mod schema_validator;
+pub mod seed;
+
+use axum::{
+    routing::{delete, get, patch, post},
+    Router,
+};
+use sqlx::PgPool;
+use tower_http::{
+    cors::{Any, CorsLayer},
+    trace::TraceLayer,
+};
+
+pub fn build_router(pool: PgPool) -> Router {
+    let cors = CorsLayer::new()
+        .allow_origin(Any)
+        .allow_methods(Any)
+        .allow_headers(Any);
+
+    Router::new()
+        // Health
+        .route("/api/health", get(routes::health::health_check))
+        // Search
+        .route("/api/search", get(routes::search::search))
+        // Item Types
+        .route("/api/item-types", get(routes::item_types::list_item_types))
+        .route("/api/item-types", post(routes::item_types::create_item_type))
+        .route("/api/item-types/{slug}", get(routes::item_types::get_item_type))
+        .route("/api/item-types/{slug}/fields", post(routes::item_types::create_field))
+        .route("/api/item-types/{slug}/fields/{field_id}", delete(routes::item_types::delete_field))
+        // Items by type
+        .route("/api/item-types/{slug}/items", get(routes::items::list_items))
+        .route("/api/item-types/{slug}/items", post(routes::items::create_item))
+        // Items by ID
+        .route("/api/items/{id}", get(routes::items::get_item))
+        .route("/api/items/{id}", patch(routes::items::update_item))
+        .route("/api/items/{id}/graph", get(routes::items::get_item_graph))
+        .route("/api/items/{id}/audit", get(routes::items::get_item_audit))
+        // Links
+        .route("/api/links/{id}/clear-suspect", post(routes::items::clear_suspect))
+        .layer(cors)
+        .layer(TraceLayer::new_for_http())
+        .with_state(pool)
+}
