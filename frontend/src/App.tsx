@@ -12,7 +12,7 @@ function App() {
     <TooltipProvider>
       <Layout>
         <Routes>
-          <Route path="/" element={<Navigate to="/t/design-zones" replace />} />
+          <Route path="/" element={<Navigate to="/quality" replace />} />
           <Route path="/t/:slug" element={<TableView />} />
           <Route path="/activity" element={<ActivityView />} />
           <Route path="/approvals" element={<ApprovalsView />} />

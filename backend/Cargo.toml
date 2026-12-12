@@ -30,6 +30,8 @@ calamine = { version = "0.40.0", features = ["dates"] }
 csv = "1.4.0"
 encoding_rs = "0.8.44"
 
-[dev-dependencies]
+# The demo seeder drives the API in-process, so seeded data passes the same rules
 tower = { version = "0.5", features = ["util"] }
 http-body-util = "0.1"
+
+[dev-dependencies]

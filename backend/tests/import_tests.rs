@@ -112,7 +112,10 @@ async fn test_preview_csv(pool: PgPool) {
     assert_eq!(body["row_count"], 25);
     assert_eq!(body["sample_rows"].as_array().unwrap().len(), 20);
     assert_eq!(body["guessed_types"]["Status"], "enum");
-    assert_eq!(body["enum_options"]["Status"], json!(["Open", "Closed", "Hold"]));
+    assert_eq!(
+        body["enum_options"]["Status"],
+        json!(["Open", "Closed", "Hold"])
+    );
     assert_eq!(body["guessed_types"]["Active"], "boolean");
     assert_eq!(body["guessed_types"]["Code"], "text");
 }

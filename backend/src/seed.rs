@@ -1,492 +1,608 @@
+//! Demo data for the executive walkthrough: one product's Suppliers, Parts,
+//! Assemblies, Requirements and Tests, linked, in a mix of Draft, In Review
+//! and Released, with activity from all four demo users.
+//!
+//! The seeder drives the API in-process, so every record, link, approval and
+//! audit row goes through the same rules and transactions as a real user.
+//! Parts carry a few legacy data problems (added before their column rules,
+//! as with an imported spreadsheet) so the data quality dashboard has
+//! something to fix on stage.
+
+use anyhow::anyhow;
+use axum::{
+    body::Body,
+    http::{Method, Request},
+    Router,
+};
+use http_body_util::BodyExt;
+use serde_json::{json, Value};
 use sqlx::PgPool;
+use tower::ServiceExt;
 use tracing::info;
-use uuid::Uuid;
 
 use crate::error::AppResult;
 
-/// Run seeder if database is empty. Uses advisory lock to prevent races.
+const SAM: &str = "00000000-0000-7000-8000-000000000001";
+const PRIYA: &str = "00000000-0000-7000-8000-000000000002";
+const ALEX: &str = "00000000-0000-7000-8000-000000000003";
+const JORDAN: &str = "00000000-0000-7000-8000-000000000004";
+
+/// Seed the demo data if the database has no tables yet. A session advisory
+/// lock keeps two starting API containers from seeding twice.
 pub async fn run_seeder(pool: &PgPool) -> AppResult<()> {
-    let mut tx = pool.begin().await?;
-
-    // Acquire advisory lock to prevent concurrent seeding
-    sqlx::query("SELECT pg_advisory_xact_lock(1)")
-        .execute(&mut *tx)
+    let mut lock = pool.acquire().await?;
+    sqlx::query("SELECT pg_advisory_lock(1)")
+        .execute(&mut *lock)
         .await?;
+    let result = seed_if_empty(pool).await;
+    sqlx::query("SELECT pg_advisory_unlock(1)")
+        .execute(&mut *lock)
+        .await?;
+    result
+}
 
-    // Check if item_types is empty
+async fn seed_if_empty(pool: &PgPool) -> AppResult<()> {
     let count: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM item_types")
-        .fetch_one(&mut *tx)
+        .fetch_one(pool)
         .await?;
-
     if count > 0 {
         info!("Database already seeded, skipping");
-        tx.commit().await?;
         return Ok(());
     }
-
     info!("Seeding database with demo data...");
+    let api = Api(crate::build_router(pool.clone()));
+    seed(&api).await?;
+    spread_history(pool).await?;
+    info!("Demo data seeded");
+    Ok(())
+}
 
-    let now = chrono::Utc::now();
+struct Api(Router);
 
-    // =========================================================================
-    // Table 1: Design Zones
-    // =========================================================================
-    let design_zones_id = Uuid::now_v7();
-    sqlx::query(
-        r#"INSERT INTO item_types (id, name, slug, code_prefix, description, icon, label_field_key, next_item_number, created_at)
-           VALUES ($1, 'Design Zones', 'design-zones', 'ZONE', 'Ship compartment and zone definitions', 'layers', 'zone_name', 4, $2)"#,
+impl Api {
+    async fn call(&self, method: Method, uri: &str, actor: &str, body: Value) -> AppResult<Value> {
+        let req = Request::builder()
+            .method(method.clone())
+            .uri(uri)
+            .header("X-Acting-As", actor)
+            .header("Content-Type", "application/json")
+            .body(Body::from(body.to_string()))
+            .map_err(|e| anyhow!(e))?;
+        let res = self.0.clone().oneshot(req).await.map_err(|e| anyhow!(e))?;
+        let status = res.status();
+        let bytes = res
+            .into_body()
+            .collect()
+            .await
+            .map_err(|e| anyhow!(e))?
+            .to_bytes();
+        let value: Value = serde_json::from_slice(&bytes).unwrap_or(Value::Null);
+        if !status.is_success() {
+            return Err(anyhow!("seed {} {} -> {}: {}", method, uri, status, value).into());
+        }
+        Ok(value)
+    }
+
+    async fn post(&self, uri: &str, actor: &str, body: Value) -> AppResult<Value> {
+        self.call(Method::POST, uri, actor, body).await
+    }
+
+    async fn table(&self, body: Value) -> AppResult<Value> {
+        self.post("/api/item-types", SAM, body).await
+    }
+
+    async fn record(&self, slug: &str, actor: &str, body: Value) -> AppResult<Value> {
+        self.post(&format!("/api/item-types/{}/items", slug), actor, body)
+            .await
+    }
+
+    /// Submit (engineer) and approve (a different approver): Draft → Released.
+    async fn release(&self, item: &Value, submitter: &str, approver: &str) -> AppResult<()> {
+        let id = item["id"].as_str().unwrap_or_default();
+        self.post(&format!("/api/items/{}/submit", id), submitter, json!({}))
+            .await?;
+        self.post(&format!("/api/items/{}/approve", id), approver, json!({}))
+            .await?;
+        Ok(())
+    }
+
+    async fn submit(&self, item: &Value, submitter: &str, note: &str) -> AppResult<()> {
+        let id = item["id"].as_str().unwrap_or_default();
+        self.post(
+            &format!("/api/items/{}/submit", id),
+            submitter,
+            json!({ "note": note }),
+        )
+        .await?;
+        Ok(())
+    }
+
+    /// Change a column's rules after the data is in, as a team would after import.
+    async fn set_rules(&self, table: &Value, key: &str, body: Value) -> AppResult<()> {
+        let field = table["fields"]
+            .as_array()
+            .and_then(|f| f.iter().find(|f| f["key"] == key))
+            .ok_or_else(|| anyhow!("seed: no field {}", key))?;
+        self.call(
+            Method::PATCH,
+            &format!(
+                "/api/item-types/{}/fields/{}",
+                table["slug"].as_str().unwrap_or_default(),
+                field["id"].as_str().unwrap_or_default()
+            ),
+            SAM,
+            body,
+        )
+        .await?;
+        Ok(())
+    }
+}
+
+fn ids(items: &[&Value]) -> Value {
+    Value::Array(items.iter().map(|i| i["id"].clone()).collect())
+}
+
+/// (ID, name, country, lead time days, status)
+const SUPPLIERS: [(&str, &str, &str, f64, &str); 8] = [
+    ("ACME", "Acme Ltd", "United Kingdom", 21.0, "Approved"),
+    ("BOLTCO", "Bolt Co", "Germany", 14.0, "Approved"),
+    (
+        "CASTEC",
+        "Castec Foundry",
+        "United Kingdom",
+        56.0,
+        "Approved",
+    ),
+    (
+        "DYNAFLEX",
+        "Dynaflex Seals",
+        "United States",
+        35.0,
+        "Approved",
+    ),
+    ("ELM", "Elm Precision", "United Kingdom", 28.0, "Approved"),
+    ("NFORGE", "Northern Forge", "Sweden", 42.0, "Probation"),
+    (
+        "GALVATEK",
+        "Galvatek Coatings",
+        "Netherlands",
+        10.0,
+        "Approved",
+    ),
+    ("HYDROFIT", "Hydro Fittings Ltd", "Italy", 30.0, "Probation"),
+];
+
+/// Part families: (ID prefix, start number, material, supplier indexes, names)
+const PART_FAMILIES: [(&str, u32, &str, [usize; 2], [&str; 12]); 5] = [
+    (
+        "BRK",
+        1001,
+        "Steel S355",
+        [2, 5],
+        [
+            "Pump mounting bracket",
+            "Motor bracket",
+            "Pipe support bracket",
+            "Valve actuator bracket",
+            "Cable tray bracket",
+            "Sensor bracket",
+            "Panel hinge bracket",
+            "Filter housing bracket",
+            "Gearbox foot bracket",
+            "Tank strap bracket",
+            "Damper bracket",
+            "Handrail bracket",
+        ],
+    ),
+    (
+        "FST",
+        2001,
+        "Stainless 316",
+        [1, 0],
+        [
+            "Hex bolt M12x40",
+            "Hex bolt M16x60",
+            "Hex nut M12",
+            "Hex nut M16",
+            "Flat washer M12",
+            "Spring washer M16",
+            "Socket cap screw M8x25",
+            "Stud M20x120",
+            "U-bolt 2in",
+            "Anchor bolt M24",
+            "Clevis pin 12mm",
+            "Split pin 4mm",
+        ],
+    ),
+    (
+        "SEA",
+        3001,
+        "EPDM",
+        [3, 0],
+        [
+            "Pump shaft seal",
+            "Flange gasket DN50",
+            "Flange gasket DN100",
+            "O-ring 45x3",
+            "O-ring 80x4",
+            "Hatch seal strip",
+            "Valve stem packing",
+            "Lip seal 60mm",
+            "Cover gasket",
+            "Bulkhead gland seal",
+            "Filter lid seal",
+            "Sight glass gasket",
+        ],
+    ),
+    (
+        "VLV",
+        4001,
+        "Bronze",
+        [7, 2],
+        [
+            "Gate valve DN50",
+            "Gate valve DN100",
+            "Ball valve DN25",
+            "Butterfly valve DN150",
+            "Check valve DN80",
+            "Relief valve 10 bar",
+            "Globe valve DN40",
+            "Needle valve 1/4in",
+            "Solenoid valve 24V",
+            "Strainer DN50",
+            "Sea chest valve",
+            "Drain cock",
+        ],
+    ),
+    (
+        "PIP",
+        5001,
+        "Aluminium 6082",
+        [4, 6],
+        [
+            "Pipe spool DN50 2m",
+            "Pipe spool DN100 3m",
+            "Elbow 90 DN50",
+            "Elbow 45 DN100",
+            "Tee DN80",
+            "Reducer DN100-50",
+            "Flange DN50 PN16",
+            "Flange DN100 PN16",
+            "Coupling DN25",
+            "Expansion joint DN150",
+            "Pipe clamp DN50",
+            "Blind flange DN80",
+        ],
+    ),
+];
+
+async fn seed(api: &Api) -> AppResult<()> {
+    // ---------------------------------------------------------------- Suppliers
+    let suppliers_table = api
+        .table(json!({
+            "name": "Suppliers", "id_mode": "user", "icon": "users",
+            "description": "Approved supplier list",
+            "fields": [
+                { "name": "Name", "data_type": "text", "is_required": true },
+                { "name": "Country", "data_type": "text" },
+                { "name": "Lead Time (days)", "data_type": "number", "config": { "min": 0, "max": 365 } },
+                { "name": "Status", "data_type": "enum",
+                  "config": { "options": ["Approved", "Probation", "Inactive"] } }
+            ]
+        }))
+        .await?;
+    let mut suppliers = Vec::new();
+    for (i, (code, name, country, lead, status)) in SUPPLIERS.iter().enumerate() {
+        let actor = if i % 2 == 0 { JORDAN } else { SAM };
+        let s = api
+            .record(
+                "suppliers",
+                actor,
+                json!({ "item_code": code, "properties": {
+                    "name": name, "country": country, "lead_time_days": lead, "status": status
+                }}),
+            )
+            .await?;
+        if i < 7 {
+            api.release(&s, actor, if i % 3 == 0 { ALEX } else { PRIYA })
+                .await?;
+        }
+        suppliers.push(s);
+    }
+
+    // ---------------------------------------------------------------- Parts
+    let parts_table = api
+        .table(json!({
+            "name": "Parts", "id_mode": "user", "icon": "box",
+            "description": "Part master list for the HX-200 pump skid",
+            "fields": [
+                { "name": "Name", "data_type": "text", "is_required": true },
+                { "name": "Drawing No.", "data_type": "text" },
+                { "name": "Material", "data_type": "enum",
+                  "config": { "options": ["Steel S355", "Stainless 316", "Aluminium 6082", "Bronze", "Nylon", "EPDM"] } },
+                { "name": "Weight kg", "data_type": "number" },
+                { "name": "Approved Suppliers", "data_type": "record_link",
+                  "config": { "target_item_type_id": suppliers_table["id"], "allow_multiple": true } }
+            ]
+        }))
+        .await?;
+
+    let mut parts: Vec<Value> = Vec::new();
+    for (f, (prefix, start, material, sup, names)) in PART_FAMILIES.iter().enumerate() {
+        for (n, name) in names.iter().enumerate() {
+            let k = f * 12 + n;
+            let code = format!("{}-{}", prefix, start + n as u32);
+            let weight = ((k * 37 % 230) as f64 + 5.0) / 10.0 * (f as f64 + 1.0);
+            let mut props = json!({
+                "name": name,
+                "drawing_no": format!("DWG-{:04}", 1000 + k * 7),
+                "material": material,
+                "weight_kg": (weight * 10.0).round() / 10.0,
+            });
+            // Legacy problems carried over from the old spreadsheet
+            match code.as_str() {
+                "BRK-1005" | "FST-2009" => props["drawing_no"] = json!("DWG-1211"),
+                "SEA-3004" => props["drawing_no"] = json!("dwg 77"),
+                "VLV-4008" => props["drawing_no"] = json!("TBC"),
+                "PIP-5010" => props["weight_kg"] = json!(650),
+                "FST-2011" | "SEA-3009" => {
+                    props.as_object_mut().map(|o| o.remove("material"));
+                }
+                _ => {}
+            }
+            let mut linked = vec![&suppliers[sup[0]]];
+            if k % 3 != 0 {
+                linked.push(&suppliers[sup[1]]);
+            }
+            let actor = [SAM, JORDAN, SAM, JORDAN, SAM][f];
+            let part = api
+                .record(
+                    "parts",
+                    actor,
+                    json!({ "item_code": code, "properties": props,
+                            "links": { "approved_suppliers": ids(&linked) } }),
+                )
+                .await?;
+            parts.push(part);
+        }
+    }
+    // Rules the team added once the list moved here
+    api.set_rules(
+        &parts_table,
+        "drawing_no",
+        json!({ "config": { "unique": true, "pattern": "DWG-\\d{4}",
+                            "pattern_hint": "DWG- and four digits, e.g. DWG-0042" } }),
     )
-    .bind(design_zones_id)
-    .bind(now)
-    .execute(&mut *tx)
     .await?;
-
-    // Design Zones fields
-    let field_zone_name_id = Uuid::now_v7();
-    sqlx::query(
-        r#"INSERT INTO field_definitions (id, item_type_id, name, key, data_type, config, is_required, display_order)
-           VALUES ($1, $2, 'Zone Name', 'zone_name', 'text', '{}', true, 0)"#,
+    api.set_rules(
+        &parts_table,
+        "weight_kg",
+        json!({ "config": { "min": 0, "max": 500 } }),
     )
-    .bind(field_zone_name_id)
-    .bind(design_zones_id)
-    .execute(&mut *tx)
     .await?;
+    api.set_rules(&parts_table, "material", json!({ "is_required": true }))
+        .await?;
 
-    let field_deck_level_id = Uuid::now_v7();
-    sqlx::query(
-        r#"INSERT INTO field_definitions (id, item_type_id, name, key, data_type, config, is_required, display_order)
-           VALUES ($1, $2, 'Deck Level', 'deck_level', 'enum', $3, false, 1)"#,
-    )
-    .bind(field_deck_level_id)
-    .bind(design_zones_id)
-    .bind(serde_json::json!({ "options": ["01 Deck", "Main Deck", "2nd Deck", "Tank Top"] }))
-    .execute(&mut *tx)
-    .await?;
+    // Clean parts get released; the problem ones stay Draft to be fixed
+    let dirty = [
+        "BRK-1005", "FST-2009", "SEA-3004", "VLV-4008", "PIP-5010", "FST-2011", "SEA-3009",
+    ];
+    let code = |v: &Value| v["item_code"].as_str().unwrap_or_default().to_string();
+    for (i, part) in parts.iter().enumerate() {
+        if dirty.contains(&code(part).as_str()) {
+            continue;
+        }
+        if i % 12 < 5 {
+            let approver = if i % 2 == 0 { PRIYA } else { ALEX };
+            let submitter = if i % 2 == 0 { SAM } else { JORDAN };
+            api.release(part, submitter, approver).await?;
+        } else if i % 12 == 6 && i < 40 {
+            api.submit(part, SAM, "Ready for review after supplier check")
+                .await?;
+        }
+    }
 
-    let field_fire_rating_id = Uuid::now_v7();
-    sqlx::query(
-        r#"INSERT INTO field_definitions (id, item_type_id, name, key, data_type, config, is_required, display_order)
-           VALUES ($1, $2, 'Fire Rating', 'fire_rating', 'enum', $3, false, 2)"#,
-    )
-    .bind(field_fire_rating_id)
-    .bind(design_zones_id)
-    .bind(serde_json::json!({ "options": ["A-60", "A-30", "B-15"] }))
-    .execute(&mut *tx)
-    .await?;
+    // ---------------------------------------------------------------- Assemblies
+    let assemblies_table = api
+        .table(json!({
+            "name": "Assemblies", "id_mode": "user", "icon": "layers",
+            "description": "HX-200 pump skid build structure",
+            "fields": [
+                { "name": "Name", "data_type": "text", "is_required": true },
+                { "name": "Parts", "data_type": "record_link",
+                  "config": { "target_item_type_id": parts_table["id"], "allow_multiple": true } },
+                { "name": "Build Stage", "data_type": "enum",
+                  "config": { "options": ["Concept", "Detailed design", "Production"] } }
+            ]
+        }))
+        .await?;
+    let assembly_names = [
+        "Pump skid frame",
+        "Main pump unit",
+        "Suction manifold",
+        "Discharge manifold",
+        "Valve block",
+        "Seal kit",
+        "Instrument panel",
+        "Drain line",
+        "Relief line",
+        "Lifting frame",
+    ];
+    let mut assemblies = Vec::new();
+    for (a, name) in assembly_names.iter().enumerate() {
+        let members: Vec<&Value> = (0..5).map(|j| &parts[(a * 6 + j * 11) % 60]).collect();
+        let stage = ["Production", "Detailed design", "Concept"][a % 3];
+        let asm = api
+            .record(
+                "assemblies",
+                if a % 2 == 0 { JORDAN } else { SAM },
+                json!({ "item_code": format!("ASM-{}", 100 + a), "properties": { "name": name, "build_stage": stage },
+                        "links": { "parts": ids(&members) } }),
+            )
+            .await?;
+        if a < 3 {
+            api.release(&asm, JORDAN, PRIYA).await?;
+        }
+        assemblies.push(asm);
+    }
 
-    let field_max_weight_id = Uuid::now_v7();
-    sqlx::query(
-        r#"INSERT INTO field_definitions (id, item_type_id, name, key, data_type, config, is_required, display_order)
-           VALUES ($1, $2, 'Max Weight Budget', 'max_weight_budget', 'unit_number', $3, false, 3)"#,
-    )
-    .bind(field_max_weight_id)
-    .bind(design_zones_id)
-    .bind(serde_json::json!({ "unit": "tonnes" }))
-    .execute(&mut *tx)
-    .await?;
+    // ---------------------------------------------------------------- Requirements
+    let requirements_table = api
+        .table(json!({
+            "name": "Requirements", "id_mode": "user", "icon": "file-text",
+            "description": "Customer and class requirements for the skid",
+            "fields": [
+                { "name": "Title", "data_type": "text", "is_required": true },
+                { "name": "Category", "data_type": "enum",
+                  "config": { "options": ["Safety", "Performance", "Regulatory", "Environmental"] } },
+                { "name": "Assembly", "data_type": "record_link",
+                  "config": { "target_item_type_id": assemblies_table["id"] } }
+            ]
+        }))
+        .await?;
+    let requirement_titles = [
+        ("Skid shall withstand 2g vertical lifting load", "Safety"),
+        ("Pump shall deliver 120 m3/h at 6 bar", "Performance"),
+        ("All pressure parts to class rules", "Regulatory"),
+        ("No leakage at 1.5x design pressure", "Safety"),
+        ("Noise below 85 dB(A) at 1 m", "Environmental"),
+        ("Seals rated for 25 C to 90 C", "Performance"),
+        ("Relief valve set at 10 bar", "Safety"),
+        ("Drain to sump without dead legs", "Environmental"),
+        ("Instrument panel IP56", "Regulatory"),
+        ("Valve block replaceable in 4 hours", "Performance"),
+        ("Corrosion protection 15 years C5-M", "Environmental"),
+        ("Fasteners to ISO 4014 / 4032", "Regulatory"),
+        ("Lifting points proof tested", "Safety"),
+        ("Suction manifold NPSH margin 1 m", "Performance"),
+        ("Bonding and earthing of all frames", "Safety"),
+    ];
+    let mut requirements = Vec::new();
+    for (r, (title, category)) in requirement_titles.iter().enumerate() {
+        let req = api
+            .record(
+                "requirements",
+                if r % 3 == 0 { ALEX } else { SAM },
+                json!({ "item_code": format!("REQ-{:03}", r + 1),
+                        "properties": { "title": title, "category": category },
+                        "links": { "assembly": assemblies[r % 10]["id"] } }),
+            )
+            .await?;
+        if r < 8 {
+            api.release(&req, SAM, if r % 2 == 0 { ALEX } else { PRIYA })
+                .await?;
+        }
+        requirements.push(req);
+    }
 
-    // Design Zone Items
-    // ZONE-001: Aft Engine Room
-    let zone_001_id = Uuid::now_v7();
-    let zone_001_props = serde_json::json!({
-        "zone_name": "Aft Engine Room",
-        "deck_level": "Tank Top",
-        "fire_rating": "A-60",
-        "max_weight_budget": { "value": 450.0, "unit": "tonnes" }
-    });
-    let zone_001_search = "zone-001 1.a aft engine room tank top a-60 450 tonnes".to_string();
-
-    sqlx::query(
-        r#"INSERT INTO items (id, item_type_id, item_code, revision, is_latest,
-                              properties, search_text, created_by, created_at, updated_at)
-           VALUES ($1, $2, 'ZONE-001', 'A', true, $3, $4, 'engineer', $5, $5)"#,
-    )
-    .bind(zone_001_id)
-    .bind(design_zones_id)
-    .bind(&zone_001_props)
-    .bind(&zone_001_search)
-    .bind(now)
-    .execute(&mut *tx)
-    .await?;
-
-    let audit_id = Uuid::now_v7();
-    sqlx::query(
-        r#"INSERT INTO audit_logs (id, item_id, action, new_value, changed_by, changed_at)
-           VALUES ($1, $2, 'CREATE', $3, 'engineer', $4)"#,
-    )
-    .bind(audit_id)
-    .bind(zone_001_id)
-    .bind(&zone_001_props)
-    .bind(now)
-    .execute(&mut *tx)
-    .await?;
-
-    // ZONE-002: Combat Information Center
-    let zone_002_id = Uuid::now_v7();
-    let zone_002_props = serde_json::json!({
-        "zone_name": "Combat Information Center",
-        "deck_level": "01 Deck",
-        "fire_rating": "A-60",
-        "max_weight_budget": { "value": 85.0, "unit": "tonnes" }
-    });
-    let zone_002_search =
-        "zone-002 1.a combat information center 01 deck a-60 85 tonnes".to_string();
-
-    sqlx::query(
-        r#"INSERT INTO items (id, item_type_id, item_code, revision, is_latest,
-                              properties, search_text, created_by, created_at, updated_at)
-           VALUES ($1, $2, 'ZONE-002', 'A', true, $3, $4, 'engineer', $5, $5)"#,
-    )
-    .bind(zone_002_id)
-    .bind(design_zones_id)
-    .bind(&zone_002_props)
-    .bind(&zone_002_search)
-    .bind(now)
-    .execute(&mut *tx)
-    .await?;
-
-    let audit_id = Uuid::now_v7();
-    sqlx::query(
-        r#"INSERT INTO audit_logs (id, item_id, action, new_value, changed_by, changed_at)
-           VALUES ($1, $2, 'CREATE', $3, 'engineer', $4)"#,
-    )
-    .bind(audit_id)
-    .bind(zone_002_id)
-    .bind(&zone_002_props)
-    .bind(now)
-    .execute(&mut *tx)
-    .await?;
-
-    // ZONE-003: Forward Magazine
-    let zone_003_id = Uuid::now_v7();
-    let zone_003_props = serde_json::json!({
-        "zone_name": "Forward Magazine",
-        "deck_level": "2nd Deck",
-        "fire_rating": "A-60",
-        "max_weight_budget": { "value": 210.0, "unit": "tonnes" }
-    });
-    let zone_003_search = "zone-003 1.a forward magazine 2nd deck a-60 210 tonnes".to_string();
-
-    sqlx::query(
-        r#"INSERT INTO items (id, item_type_id, item_code, revision, is_latest,
-                              properties, search_text, created_by, created_at, updated_at)
-           VALUES ($1, $2, 'ZONE-003', 'A', true, $3, $4, 'engineer', $5, $5)"#,
-    )
-    .bind(zone_003_id)
-    .bind(design_zones_id)
-    .bind(&zone_003_props)
-    .bind(&zone_003_search)
-    .bind(now)
-    .execute(&mut *tx)
-    .await?;
-
-    let audit_id = Uuid::now_v7();
-    sqlx::query(
-        r#"INSERT INTO audit_logs (id, item_id, action, new_value, changed_by, changed_at)
-           VALUES ($1, $2, 'CREATE', $3, 'engineer', $4)"#,
-    )
-    .bind(audit_id)
-    .bind(zone_003_id)
-    .bind(&zone_003_props)
-    .bind(now)
-    .execute(&mut *tx)
-    .await?;
-
-    // =========================================================================
-    // Table 2: Hazard Register
-    // =========================================================================
-    let hazard_register_id = Uuid::now_v7();
-    sqlx::query(
-        r#"INSERT INTO item_types (id, name, slug, code_prefix, description, icon, label_field_key, next_item_number, created_at)
-           VALUES ($1, 'Hazard Register', 'hazard-register', 'HAZ', 'Safety hazard tracking and mitigation', 'shield-alert', 'hazard_title', 5, $2)"#,
-    )
-    .bind(hazard_register_id)
-    .bind(now)
-    .execute(&mut *tx)
-    .await?;
-
-    // Hazard Register fields
-    let field_hazard_title_id = Uuid::now_v7();
-    sqlx::query(
-        r#"INSERT INTO field_definitions (id, item_type_id, name, key, data_type, config, is_required, display_order)
-           VALUES ($1, $2, 'Hazard Title', 'hazard_title', 'text', '{}', true, 0)"#,
-    )
-    .bind(field_hazard_title_id)
-    .bind(hazard_register_id)
-    .execute(&mut *tx)
-    .await?;
-
-    let field_severity_id = Uuid::now_v7();
-    sqlx::query(
-        r#"INSERT INTO field_definitions (id, item_type_id, name, key, data_type, config, is_required, display_order)
-           VALUES ($1, $2, 'Severity', 'severity', 'enum', $3, false, 1)"#,
-    )
-    .bind(field_severity_id)
-    .bind(hazard_register_id)
-    .bind(serde_json::json!({ "options": ["Catastrophic", "Critical", "Marginal"] }))
-    .execute(&mut *tx)
-    .await?;
-
-    let field_design_zone_id = Uuid::now_v7();
-    sqlx::query(
-        r#"INSERT INTO field_definitions (id, item_type_id, name, key, data_type, config, is_required, display_order)
-           VALUES ($1, $2, 'Design Zones', 'design_zones', 'record_link', $3, false, 2)"#,
-    )
-    .bind(field_design_zone_id)
-    .bind(hazard_register_id)
-    .bind(serde_json::json!({
-        "target_item_type_id": design_zones_id.to_string(),
-        "display_field_key": "zone_name"
+    // ---------------------------------------------------------------- Tests
+    api.table(json!({
+        "name": "Tests", "id_mode": "user", "icon": "shield-alert",
+        "description": "Verification of requirements",
+        "fields": [
+            { "name": "Title", "data_type": "text", "is_required": true },
+            { "name": "Method", "data_type": "enum",
+              "config": { "options": ["Inspection", "Analysis", "Demonstration", "Test"] } },
+            { "name": "Result", "data_type": "enum",
+              "config": { "options": ["Not run", "Pass", "Fail"] } },
+            { "name": "Requirements", "data_type": "record_link",
+              "config": { "target_item_type_id": requirements_table["id"], "allow_multiple": true } }
+        ]
     }))
-    .execute(&mut *tx)
     .await?;
+    for t in 0..20 {
+        let covers: Vec<&Value> = if t % 4 == 0 {
+            vec![&requirements[t % 15], &requirements[(t + 5) % 15]]
+        } else {
+            vec![&requirements[t % 15]]
+        };
+        let method = ["Test", "Inspection", "Analysis", "Demonstration"][t % 4];
+        let result = if t < 9 {
+            "Pass"
+        } else if t == 11 {
+            "Fail"
+        } else {
+            "Not run"
+        };
+        let test = api
+            .record(
+                "tests",
+                if t % 2 == 0 { ALEX } else { JORDAN },
+                json!({ "item_code": format!("TST-{:03}", t + 1),
+                        "properties": { "title": format!("{} of {}", method,
+                            requirement_titles[t % 15].0.to_lowercase()), "method": method, "result": result },
+                        "links": { "requirements": ids(&covers) } }),
+            )
+            .await?;
+        if t < 6 {
+            api.release(&test, JORDAN, ALEX).await?;
+        } else if t == 9 {
+            api.submit(&test, JORDAN, "Witnessed by class surveyor")
+                .await?;
+        }
+    }
 
-    let field_mitigation_status_id = Uuid::now_v7();
-    sqlx::query(
-        r#"INSERT INTO field_definitions (id, item_type_id, name, key, data_type, config, is_required, display_order)
-           VALUES ($1, $2, 'Mitigation Status', 'mitigation_status', 'enum', $3, false, 3)"#,
+    // ---------------------------------------------------------------- History
+    // A rejection for the approvals story
+    let gate = parts
+        .iter()
+        .find(|p| code(p) == "VLV-4006")
+        .ok_or_else(|| anyhow!("seed: no VLV-4006"))?;
+    api.submit(gate, SAM, "New supplier pricing").await?;
+    api.post(
+        &format!(
+            "/api/items/{}/reject",
+            gate["id"].as_str().unwrap_or_default()
+        ),
+        ALEX,
+        json!({ "comment": "Weight doesn't match the drawing; please check before resubmitting." }),
     )
-    .bind(field_mitigation_status_id)
-    .bind(hazard_register_id)
-    .bind(serde_json::json!({ "options": ["Open", "In Progress", "Mitigated"] }))
-    .execute(&mut *tx)
     .await?;
 
-    // HAZ-001: Fuel oil spray fire (linked to ZONE-001)
-    let haz_001_id = Uuid::now_v7();
-    let haz_001_props = serde_json::json!({
-        "hazard_title": "Fuel oil spray fire",
-        "severity": "Catastrophic",
-        "mitigation_status": "In Progress"
-    });
-    let haz_001_search = "haz-001 1.a fuel oil spray fire catastrophic in progress".to_string();
-
-    sqlx::query(
-        r#"INSERT INTO items (id, item_type_id, item_code, revision, is_latest,
-                              properties, search_text, created_by, created_at, updated_at)
-           VALUES ($1, $2, 'HAZ-001', 'A', true, $3, $4, 'engineer', $5, $5)"#,
+    // A released part revised: assemblies still in Draft that use it get a suspect link
+    let bracket = parts
+        .iter()
+        .find(|p| code(p) == "BRK-1003")
+        .ok_or_else(|| anyhow!("seed: no BRK-1003"))?;
+    api.post(
+        &format!(
+            "/api/items/{}/revise",
+            bracket["id"].as_str().unwrap_or_default()
+        ),
+        JORDAN,
+        json!({}),
     )
-    .bind(haz_001_id)
-    .bind(hazard_register_id)
-    .bind(&haz_001_props)
-    .bind(&haz_001_search)
-    .bind(now)
-    .execute(&mut *tx)
     .await?;
+    Ok(())
+}
 
-    // Link HAZ-001 to ZONE-001
-    let link_001_id = Uuid::now_v7();
+/// Spread the seeded history over the past days so the activity log reads
+/// like a team's week rather than one second. Every row of one record moves
+/// by the same amount, so its own order and edit-conflict checks still hold.
+async fn spread_history(pool: &PgPool) -> AppResult<()> {
+    let mut tx = pool.begin().await?;
     sqlx::query(
-        r#"INSERT INTO item_links (id, source_item_id, source_field_key, target_item_id, created_at)
-           VALUES ($1, $2, 'design_zones', $3, $4)"#,
+        r#"CREATE TEMP TABLE seed_shift ON COMMIT DROP AS
+           SELECT item_type_id, item_code,
+                  make_interval(mins => (row_number() OVER (ORDER BY min(created_at) DESC))::int * 47) AS shift
+           FROM items GROUP BY item_type_id, item_code"#,
     )
-    .bind(link_001_id)
-    .bind(haz_001_id)
-    .bind(zone_001_id)
-    .bind(now)
     .execute(&mut *tx)
     .await?;
-
-    let audit_id = Uuid::now_v7();
     sqlx::query(
-        r#"INSERT INTO audit_logs (id, item_id, action, new_value, changed_by, changed_at)
-           VALUES ($1, $2, 'CREATE', $3, 'engineer', $4)"#,
+        r#"UPDATE audit_logs a SET changed_at = a.changed_at - s.shift
+           FROM items i JOIN seed_shift s USING (item_type_id, item_code)
+           WHERE a.item_id = i.id"#,
     )
-    .bind(audit_id)
-    .bind(haz_001_id)
-    .bind(&haz_001_props)
-    .bind(now)
     .execute(&mut *tx)
     .await?;
-
-    let audit_id = Uuid::now_v7();
     sqlx::query(
-        r#"INSERT INTO audit_logs (id, item_id, action, field_key, new_value, changed_by, changed_at)
-           VALUES ($1, $2, 'ADD_LINK', 'design_zones', $3, 'engineer', $4)"#,
+        r#"UPDATE items i SET created_at = i.created_at - s.shift, updated_at = i.updated_at - s.shift
+           FROM seed_shift s
+           WHERE i.item_type_id = s.item_type_id AND i.item_code = s.item_code"#,
     )
-    .bind(audit_id)
-    .bind(haz_001_id)
-    .bind(serde_json::json!(zone_001_id.to_string()))
-    .bind(now)
     .execute(&mut *tx)
     .await?;
-
-    // HAZ-002: Magazine thermal runaway (linked to ZONE-001)
-    let haz_002_id = Uuid::now_v7();
-    let haz_002_props = serde_json::json!({
-        "hazard_title": "Magazine thermal runaway",
-        "severity": "Catastrophic",
-        "mitigation_status": "Open"
-    });
-    let haz_002_search = "haz-002 1.a magazine thermal runaway catastrophic open".to_string();
-
-    sqlx::query(
-        r#"INSERT INTO items (id, item_type_id, item_code, revision, is_latest,
-                              properties, search_text, created_by, created_at, updated_at)
-           VALUES ($1, $2, 'HAZ-002', 'A', true, $3, $4, 'engineer', $5, $5)"#,
-    )
-    .bind(haz_002_id)
-    .bind(hazard_register_id)
-    .bind(&haz_002_props)
-    .bind(&haz_002_search)
-    .bind(now)
-    .execute(&mut *tx)
-    .await?;
-
-    let link_002_id = Uuid::now_v7();
-    sqlx::query(
-        r#"INSERT INTO item_links (id, source_item_id, source_field_key, target_item_id, created_at)
-           VALUES ($1, $2, 'design_zones', $3, $4)"#,
-    )
-    .bind(link_002_id)
-    .bind(haz_002_id)
-    .bind(zone_001_id)
-    .bind(now)
-    .execute(&mut *tx)
-    .await?;
-
-    let audit_id = Uuid::now_v7();
-    sqlx::query(
-        r#"INSERT INTO audit_logs (id, item_id, action, new_value, changed_by, changed_at)
-           VALUES ($1, $2, 'CREATE', $3, 'engineer', $4)"#,
-    )
-    .bind(audit_id)
-    .bind(haz_002_id)
-    .bind(&haz_002_props)
-    .bind(now)
-    .execute(&mut *tx)
-    .await?;
-
-    let audit_id = Uuid::now_v7();
-    sqlx::query(
-        r#"INSERT INTO audit_logs (id, item_id, action, field_key, new_value, changed_by, changed_at)
-           VALUES ($1, $2, 'ADD_LINK', 'design_zones', $3, 'engineer', $4)"#,
-    )
-    .bind(audit_id)
-    .bind(haz_002_id)
-    .bind(serde_json::json!(zone_001_id.to_string()))
-    .bind(now)
-    .execute(&mut *tx)
-    .await?;
-
-    // HAZ-003: CIC cable-tray fire (linked to ZONE-002)
-    let haz_003_id = Uuid::now_v7();
-    let haz_003_props = serde_json::json!({
-        "hazard_title": "CIC cable-tray fire",
-        "severity": "Critical",
-        "mitigation_status": "Mitigated"
-    });
-    let haz_003_search = "haz-003 1.a cic cable-tray fire critical mitigated".to_string();
-
-    sqlx::query(
-        r#"INSERT INTO items (id, item_type_id, item_code, revision, is_latest,
-                              properties, search_text, created_by, created_at, updated_at)
-           VALUES ($1, $2, 'HAZ-003', 'A', true, $3, $4, 'engineer', $5, $5)"#,
-    )
-    .bind(haz_003_id)
-    .bind(hazard_register_id)
-    .bind(&haz_003_props)
-    .bind(&haz_003_search)
-    .bind(now)
-    .execute(&mut *tx)
-    .await?;
-
-    let link_003_id = Uuid::now_v7();
-    sqlx::query(
-        r#"INSERT INTO item_links (id, source_item_id, source_field_key, target_item_id, created_at)
-           VALUES ($1, $2, 'design_zones', $3, $4)"#,
-    )
-    .bind(link_003_id)
-    .bind(haz_003_id)
-    .bind(zone_002_id)
-    .bind(now)
-    .execute(&mut *tx)
-    .await?;
-
-    let audit_id = Uuid::now_v7();
-    sqlx::query(
-        r#"INSERT INTO audit_logs (id, item_id, action, new_value, changed_by, changed_at)
-           VALUES ($1, $2, 'CREATE', $3, 'engineer', $4)"#,
-    )
-    .bind(audit_id)
-    .bind(haz_003_id)
-    .bind(&haz_003_props)
-    .bind(now)
-    .execute(&mut *tx)
-    .await?;
-
-    let audit_id = Uuid::now_v7();
-    sqlx::query(
-        r#"INSERT INTO audit_logs (id, item_id, action, field_key, new_value, changed_by, changed_at)
-           VALUES ($1, $2, 'ADD_LINK', 'design_zones', $3, 'engineer', $4)"#,
-    )
-    .bind(audit_id)
-    .bind(haz_003_id)
-    .bind(serde_json::json!(zone_002_id.to_string()))
-    .bind(now)
-    .execute(&mut *tx)
-    .await?;
-
-    // HAZ-004: Lube-oil flooding (linked to ZONE-003)
-    let haz_004_id = Uuid::now_v7();
-    let haz_004_props = serde_json::json!({
-        "hazard_title": "Lube-oil flooding",
-        "severity": "Marginal",
-        "mitigation_status": "Mitigated"
-    });
-    let haz_004_search = "haz-004 1.a lube-oil flooding marginal mitigated".to_string();
-
-    sqlx::query(
-        r#"INSERT INTO items (id, item_type_id, item_code, revision, is_latest,
-                              properties, search_text, created_by, created_at, updated_at)
-           VALUES ($1, $2, 'HAZ-004', 'A', true, $3, $4, 'engineer', $5, $5)"#,
-    )
-    .bind(haz_004_id)
-    .bind(hazard_register_id)
-    .bind(&haz_004_props)
-    .bind(&haz_004_search)
-    .bind(now)
-    .execute(&mut *tx)
-    .await?;
-
-    let link_004_id = Uuid::now_v7();
-    sqlx::query(
-        r#"INSERT INTO item_links (id, source_item_id, source_field_key, target_item_id, created_at)
-           VALUES ($1, $2, 'design_zones', $3, $4)"#,
-    )
-    .bind(link_004_id)
-    .bind(haz_004_id)
-    .bind(zone_003_id)
-    .bind(now)
-    .execute(&mut *tx)
-    .await?;
-
-    let audit_id = Uuid::now_v7();
-    sqlx::query(
-        r#"INSERT INTO audit_logs (id, item_id, action, new_value, changed_by, changed_at)
-           VALUES ($1, $2, 'CREATE', $3, 'engineer', $4)"#,
-    )
-    .bind(audit_id)
-    .bind(haz_004_id)
-    .bind(&haz_004_props)
-    .bind(now)
-    .execute(&mut *tx)
-    .await?;
-
-    let audit_id = Uuid::now_v7();
-    sqlx::query(
-        r#"INSERT INTO audit_logs (id, item_id, action, field_key, new_value, changed_by, changed_at)
-           VALUES ($1, $2, 'ADD_LINK', 'design_zones', $3, 'engineer', $4)"#,
-    )
-    .bind(audit_id)
-    .bind(haz_004_id)
-    .bind(serde_json::json!(zone_003_id.to_string()))
-    .bind(now)
-    .execute(&mut *tx)
-    .await?;
-
     tx.commit().await?;
-
-    info!("Database seeding complete!");
     Ok(())
 }
