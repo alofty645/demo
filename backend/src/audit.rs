@@ -38,6 +38,37 @@ pub async fn insert_audit(
     Ok(())
 }
 
+/// An audit row carrying a free-text comment (submit note, reject reason).
+#[allow(clippy::too_many_arguments)]
+pub async fn insert_audit_with_comment(
+    conn: &mut PgConnection,
+    actor: &Actor,
+    item_id: Uuid,
+    action: &str,
+    old_state: &str,
+    new_state: &str,
+    comment: Option<&str>,
+    now: DateTime<Utc>,
+) -> AppResult<()> {
+    sqlx::query(
+        r#"INSERT INTO audit_logs (id, item_id, action, field_key, old_value, new_value,
+                                   changed_by, changed_by_id, changed_at, comment)
+           VALUES ($1, $2, $3, 'lifecycle_state', $4, $5, $6, $7, $8, $9)"#,
+    )
+    .bind(Uuid::now_v7())
+    .bind(item_id)
+    .bind(action)
+    .bind(serde_json::json!(old_state))
+    .bind(serde_json::json!(new_state))
+    .bind(&actor.name)
+    .bind(actor.id)
+    .bind(now)
+    .bind(comment)
+    .execute(conn)
+    .await?;
+    Ok(())
+}
+
 pub async fn insert_outbox(
     conn: &mut PgConnection,
     aggregate_type: &str,

@@ -92,6 +92,15 @@ async fn test_write_records_acting_user(pool: PgPool) {
     let (status, _) = send(
         &app,
         Method::POST,
+        &format!("/api/items/{}/submit", id),
+        Some(SAM),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let (status, _) = send(
+        &app,
+        Method::POST,
         &format!("/api/items/{}/release", id),
         Some(SAM),
         None,

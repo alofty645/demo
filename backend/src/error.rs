@@ -16,6 +16,13 @@ pub enum AppError {
     #[error("Conflict: {0}")]
     Conflict(String),
 
+    /// The record's lifecycle state (In Review, Released, Obsolete) forbids edits.
+    #[error("Locked: {0}")]
+    Locked(String),
+
+    #[error("Forbidden: {0}")]
+    Forbidden(String),
+
     /// The record changed since the client loaded it.
     #[error("Edit conflict")]
     EditConflict {
@@ -42,6 +49,8 @@ impl IntoResponse for AppError {
         let (status, code, message, details) = match &self {
             AppError::NotFound(msg) => (StatusCode::NOT_FOUND, "NOT_FOUND", msg.clone(), None),
             AppError::Conflict(msg) => (StatusCode::CONFLICT, "CONFLICT", msg.clone(), None),
+            AppError::Locked(msg) => (StatusCode::CONFLICT, "RECORD_LOCKED", msg.clone(), None),
+            AppError::Forbidden(msg) => (StatusCode::FORBIDDEN, "FORBIDDEN", msg.clone(), None),
             AppError::Validation(errors) => (
                 StatusCode::UNPROCESSABLE_ENTITY,
                 "VALIDATION_FAILED",

@@ -94,6 +94,7 @@ pub const ITEM_COLUMNS: &str = "id, item_type_id, item_code, revision, is_latest
      created_by, created_at, updated_at, lifecycle_state, classification";
 
 pub const LIFECYCLE_DRAFT: &str = "Draft";
+pub const LIFECYCLE_IN_REVIEW: &str = "InReview";
 pub const LIFECYCLE_RELEASED: &str = "Released";
 pub const LIFECYCLE_OBSOLETE: &str = "Obsolete";
 
@@ -233,7 +234,10 @@ pub struct AuditLog {
     pub old_value: Option<serde_json::Value>,
     pub new_value: Option<serde_json::Value>,
     pub changed_by: String,
+    pub changed_by_id: Option<Uuid>,
     pub changed_at: DateTime<Utc>,
+    /// Submit note or reject reason
+    pub comment: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -275,4 +279,70 @@ pub struct SearchResult {
 pub struct SearchQuery {
     pub q: String,
     pub limit: Option<i64>,
+}
+
+// ============================================================================
+// Activity log and approvals (Workstream C)
+// ============================================================================
+
+/// One row of the central activity log: an audit entry with its record and table.
+#[derive(Debug, Clone, Serialize, Deserialize, FromRow)]
+pub struct ActivityEntry {
+    pub id: Uuid,
+    pub changed_at: DateTime<Utc>,
+    pub user_name: String,
+    pub user_id: Option<Uuid>,
+    pub action: String,
+    pub item_id: Uuid,
+    pub item_code: String,
+    pub revision: String,
+    pub type_slug: String,
+    pub type_name: String,
+    pub field_key: Option<String>,
+    pub old_value: Option<serde_json::Value>,
+    pub new_value: Option<serde_json::Value>,
+    pub comment: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ActivityPage {
+    pub entries: Vec<ActivityEntry>,
+    pub next_cursor: Option<String>,
+}
+
+#[derive(Debug, Default, Deserialize)]
+pub struct ActivityQuery {
+    #[serde(rename = "type")]
+    pub type_slug: Option<String>,
+    pub item_code: Option<String>,
+    pub user_id: Option<Uuid>,
+    /// Comma-separated list, e.g. `SUBMIT,APPROVE`
+    pub action: Option<String>,
+    pub from: Option<DateTime<Utc>>,
+    pub to: Option<DateTime<Utc>>,
+    pub q: Option<String>,
+    pub cursor: Option<String>,
+    pub format: Option<String>,
+}
+
+#[derive(Debug, Default, Deserialize)]
+pub struct SubmitInput {
+    pub note: Option<String>,
+}
+
+#[derive(Debug, Default, Deserialize)]
+pub struct RejectInput {
+    pub comment: Option<String>,
+}
+
+/// A record waiting in the approvals inbox.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PendingApproval {
+    pub item: HydratedItem,
+    pub type_slug: String,
+    pub type_name: String,
+    pub submitted_by: String,
+    pub submitted_by_id: Option<Uuid>,
+    pub submitted_at: DateTime<Utc>,
+    pub note: Option<String>,
 }

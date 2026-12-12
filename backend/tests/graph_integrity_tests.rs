@@ -17,6 +17,17 @@ async fn setup_app(pool: PgPool) -> axum::Router {
     build_router(pool)
 }
 
+/// Releases go through review: submit first, then `/release` (or `/approve`).
+async fn submit(app: &axum::Router, id: &str) {
+    let req = Request::builder()
+        .method(Method::POST)
+        .uri(format!("/api/items/{}/submit", id))
+        .body(Body::empty())
+        .unwrap();
+    let res = app.clone().oneshot(req).await.unwrap();
+    assert_eq!(res.status(), StatusCode::OK, "submit {} failed", id);
+}
+
 #[sqlx::test(migrations = "./migrations")]
 async fn test_create_table_and_items_with_links(pool: PgPool) {
     let app = setup_app(pool).await;
@@ -173,6 +184,7 @@ async fn test_revise_marks_unpinned_links_suspect(pool: PgPool) {
     let zone_id = zone["id"].as_str().unwrap();
 
     // Release zone
+    submit(&app, zone_id).await;
     let req = Request::builder()
         .method(Method::POST)
         .uri(format!("/api/items/{}/release", zone_id))
@@ -313,6 +325,8 @@ async fn test_released_item_link_stays_pinned_on_revision(pool: PgPool) {
     let zone: Value = body_json(res.into_body()).await;
     let zone_id = zone["id"].as_str().unwrap();
 
+    submit(&app, zone_id).await;
+
     let req = Request::builder()
         .method(Method::POST)
         .uri(format!("/api/items/{}/release", zone_id))
@@ -360,6 +374,7 @@ async fn test_released_item_link_stays_pinned_on_revision(pool: PgPool) {
     let hazard_id = hazard["id"].as_str().unwrap();
 
     // Release hazard (this pins the link)
+    submit(&app, hazard_id).await;
     let req = Request::builder()
         .method(Method::POST)
         .uri(format!("/api/items/{}/release", hazard_id))
@@ -439,6 +454,8 @@ async fn test_release_blocked_with_suspect_links(pool: PgPool) {
     let zone: Value = body_json(res.into_body()).await;
     let zone_id = zone["id"].as_str().unwrap();
 
+    submit(&app, zone_id).await;
+
     let req = Request::builder()
         .method(Method::POST)
         .uri(format!("/api/items/{}/release", zone_id))
@@ -494,10 +511,10 @@ async fn test_release_blocked_with_suspect_links(pool: PgPool) {
 
     app.clone().oneshot(req).await.unwrap();
 
-    // Try to release hazard - should fail
+    // Submitting (and so releasing) the hazard is refused while its link is suspect
     let req = Request::builder()
         .method(Method::POST)
-        .uri(format!("/api/items/{}/release", hazard_id))
+        .uri(format!("/api/items/{}/submit", hazard_id))
         .body(Body::empty())
         .unwrap();
 
@@ -526,6 +543,7 @@ async fn test_release_blocked_with_suspect_links(pool: PgPool) {
     assert_eq!(res.status(), StatusCode::NO_CONTENT);
 
     // Now release should succeed
+    submit(&app, hazard_id).await;
     let req = Request::builder()
         .method(Method::POST)
         .uri(format!("/api/items/{}/release", hazard_id))
@@ -574,6 +592,7 @@ async fn test_patch_released_item_returns_409(pool: PgPool) {
     let item_id = item["id"].as_str().unwrap();
 
     // Release
+    submit(&app, item_id).await;
     let req = Request::builder()
         .method(Method::POST)
         .uri(format!("/api/items/{}/release", item_id))
@@ -594,6 +613,8 @@ async fn test_patch_released_item_returns_409(pool: PgPool) {
 
     let res = app.clone().oneshot(req).await.unwrap();
     assert_eq!(res.status(), StatusCode::CONFLICT);
+    let body = body_json(res.into_body()).await;
+    assert_eq!(body["error"]["code"], "RECORD_LOCKED");
 }
 
 #[sqlx::test(migrations = "./migrations")]
@@ -981,6 +1002,7 @@ async fn test_lifecycle_transitions(pool: PgPool) {
     .await;
     assert_eq!(status, StatusCode::CONFLICT);
 
+    submit(&app, &a_id).await;
     let (status, released) = send(
         &app,
         Method::POST,
@@ -1027,6 +1049,7 @@ async fn test_lifecycle_transitions(pool: PgPool) {
     assert_eq!(status, StatusCode::CONFLICT);
 
     // Releasing B obsoletes A
+    submit(&app, &b_id).await;
     let (status, _) = send(
         &app,
         Method::POST,
@@ -1052,7 +1075,14 @@ async fn test_lifecycle_transitions(pool: PgPool) {
         .iter()
         .filter_map(|e| e["action"].as_str())
         .collect();
-    for expected in ["CREATE", "UPDATE_FIELD", "RELEASE", "REVISE", "OBSOLETE"] {
+    for expected in [
+        "CREATE",
+        "UPDATE_FIELD",
+        "SUBMIT",
+        "RELEASE",
+        "REVISE",
+        "OBSOLETE",
+    ] {
         assert!(
             actions.contains(&expected),
             "missing {} in {:?}",

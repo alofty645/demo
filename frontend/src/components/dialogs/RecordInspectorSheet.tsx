@@ -1,6 +1,6 @@
 import { useState, useEffect } from 'react'
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
-import { useNavigate } from 'react-router-dom'
+import { Link as RouterLink, useNavigate } from 'react-router-dom'
 import { toast } from 'sonner'
 import {
   AlertTriangle,
@@ -9,6 +9,11 @@ import {
   CheckCircle,
   Lock,
   GitBranch,
+  Send,
+  Check,
+  X,
+  Clock,
+  MessageSquareWarning,
 } from 'lucide-react'
 import {
   getItem,
@@ -17,9 +22,7 @@ import {
   updateItem,
   clearSuspect,
   listItems,
-  releaseItem,
   reviseItem,
-  ApiRequestError,
 } from '@/api/client'
 import type { FieldDefinition, HydratedLink, LifecycleState, UpdateItem } from '@/api/types'
 import { Button } from '@/components/ui/button'
@@ -53,7 +56,11 @@ import {
   DialogTitle,
 } from '@/components/ui/dialog'
 import { formatDate, cn, stringToColor } from '@/lib/utils'
-import { notifySaveRefused } from '@/lib/editConflict'
+import { notifySaveRefused, relativeTime } from '@/lib/editConflict'
+import { lifecycleLabel } from '@/lib/lifecycle'
+import { useCurrentUser } from '@/lib/actor'
+import { TextConfirmDialog } from '@/components/dialogs/ApprovalDialogs'
+import { useApprove, useReject, useSubmitForApproval } from '@/lib/approvalActions'
 
 interface RecordInspectorSheetProps {
   itemId: string | null
@@ -65,7 +72,9 @@ export function RecordInspectorSheet({ itemId, onClose }: RecordInspectorSheetPr
   const queryClient = useQueryClient()
   const [pendingChanges, setPendingChanges] = useState<Record<string, unknown>>({})
   const [pendingLinks, setPendingLinks] = useState<Record<string, string | null>>({})
-  const [confirmAction, setConfirmAction] = useState<'release' | 'revise' | null>(null)
+  const [confirmAction, setConfirmAction] = useState<'revise' | null>(null)
+  const [decisionDialog, setDecisionDialog] = useState<'submit' | 'reject' | null>(null)
+  const currentUser = useCurrentUser()
 
   const { data: item, isLoading } = useQuery({
     queryKey: ['item', itemId],
@@ -90,6 +99,7 @@ export function RecordInspectorSheet({ itemId, onClose }: RecordInspectorSheetPr
     setPendingChanges({})
     setPendingLinks({})
     setConfirmAction(null)
+    setDecisionDialog(null)
   }, [itemId])
 
   const invalidateItemQueries = () => {
@@ -137,27 +147,14 @@ export function RecordInspectorSheet({ itemId, onClose }: RecordInspectorSheetPr
     },
   })
 
-  const releaseMutation = useMutation({
-    mutationFn: () => releaseItem(itemId!),
-    onSuccess: (released) => {
-      invalidateItemQueries()
-      setConfirmAction(null)
-      setPendingChanges({})
-      setPendingLinks({})
-      toast.success(`${released.item_code} Rev ${released.revision} released`)
-    },
-    onError: (error: Error) => {
-      setConfirmAction(null)
-      if (error instanceof ApiRequestError && error.status === 409) {
-        // Most likely suspect links; refresh the graph so the warning panel is current.
-        queryClient.invalidateQueries({ queryKey: ['itemGraph', itemId] })
-        queryClient.invalidateQueries({ queryKey: ['item', itemId] })
-        toast.error('Cannot release yet', { description: error.message })
-      } else {
-        toast.error(error.message)
-      }
-    },
-  })
+  const closeDecision = () => {
+    setDecisionDialog(null)
+    setPendingChanges({})
+    setPendingLinks({})
+  }
+  const submitMutation = useSubmitForApproval(closeDecision)
+  const approveMutation = useApprove(closeDecision)
+  const rejectMutation = useReject(closeDecision)
 
   const reviseMutation = useMutation({
     mutationFn: () => reviseItem(itemId!),
@@ -202,9 +199,24 @@ export function RecordInspectorSheet({ itemId, onClose }: RecordInspectorSheetPr
   const lifecycle: LifecycleState = item?.lifecycle_state ?? 'Draft'
   const isLatest = item?.is_latest ?? false
   const isEditable = isLatest && lifecycle === 'Draft'
-  const canRelease = isLatest && lifecycle === 'Draft'
+  const canSubmit = isLatest && lifecycle === 'Draft'
   const canRevise = isLatest && lifecycle === 'Released'
-  const lifecycleBusy = releaseMutation.isPending || reviseMutation.isPending
+  const lifecycleBusy =
+    submitMutation.isPending ||
+    approveMutation.isPending ||
+    rejectMutation.isPending ||
+    reviseMutation.isPending
+
+  // Latest approval event on this revision: who submitted (and when), or why it was rejected.
+  const approvalEvents = audit.filter(
+    (e) => e.item_id === item?.id && ['SUBMIT', 'REJECT', 'APPROVE', 'RELEASE'].includes(e.action)
+  )
+  const lastApprovalEvent = approvalEvents[approvalEvents.length - 1]
+  const submission = lifecycle === 'InReview' && lastApprovalEvent?.action === 'SUBMIT' ? lastApprovalEvent : undefined
+  const rejection = lifecycle === 'Draft' && lastApprovalEvent?.action === 'REJECT' ? lastApprovalEvent : undefined
+  const isApprover = currentUser?.role === 'Approver'
+  const isOwnSubmission = !!submission && !!currentUser && submission.changed_by_id === currentUser.id
+  const canDecide = isLatest && lifecycle === 'InReview' && isApprover && !isOwnSubmission
 
   if (!itemId) return null
 
@@ -309,8 +321,33 @@ export function RecordInspectorSheet({ itemId, onClose }: RecordInspectorSheetPr
                             ? 'This is an older revision and is read-only. Switch to the latest revision to make changes.'
                             : lifecycle === 'Released'
                               ? 'Released items are read-only. Create a new revision to make changes.'
-                              : 'This item is obsolete and read-only.'}
+                              : lifecycle === 'InReview'
+                                ? 'Waiting for approval, so it is read-only. An approver can reject it back to Draft if it needs changes.'
+                                : 'This item is obsolete and read-only.'}
                         </span>
+                      </div>
+                    )}
+
+                    {/* Approval status */}
+                    {submission && (
+                      <div className="p-3 rounded-md bg-warning/10 border border-warning/20 text-sm space-y-1">
+                        <div className="flex items-center gap-2 font-medium">
+                          <Clock className="h-4 w-4 text-warning" />
+                          Waiting for approval since {formatDate(submission.changed_at)}
+                        </div>
+                        <p className="text-muted-foreground">
+                          Submitted by {submission.changed_by} {relativeTime(submission.changed_at)}
+                        </p>
+                        {submission.comment && <p className="italic">“{submission.comment}”</p>}
+                      </div>
+                    )}
+                    {rejection && (
+                      <div className="p-3 rounded-md bg-destructive/10 border border-destructive/20 text-sm space-y-1">
+                        <div className="flex items-center gap-2 font-medium">
+                          <MessageSquareWarning className="h-4 w-4 text-destructive" />
+                          Rejected by {rejection.changed_by} {relativeTime(rejection.changed_at)}
+                        </div>
+                        {rejection.comment && <p>“{rejection.comment}”</p>}
                       </div>
                     )}
 
@@ -333,28 +370,56 @@ export function RecordInspectorSheet({ itemId, onClose }: RecordInspectorSheetPr
                           {updateMutation.isPending ? 'Saving...' : 'Save Changes'}
                         </Button>
                       )}
-                      {canRelease && (
+                      {canSubmit && (
                         <>
                           <Button
                             className="w-full"
                             variant="outline"
-                            onClick={() => setConfirmAction('release')}
+                            onClick={() => setDecisionDialog('submit')}
                             disabled={lifecycleBusy || hasChanges || hasSuspectLinks}
                           >
-                            <Lock className="h-4 w-4 mr-1" />
-                            Release Rev {item.revision}
+                            <Send className="h-4 w-4 mr-1" />
+                            Submit for approval
                           </Button>
                           {hasSuspectLinks && (
                             <p className="text-xs text-muted-foreground">
-                              Clear the suspect links above before releasing.
+                              Clear the suspect links above before submitting.
                             </p>
                           )}
                           {!hasSuspectLinks && hasChanges && (
                             <p className="text-xs text-muted-foreground">
-                              Save or discard your changes before releasing.
+                              Save or discard your changes before submitting.
                             </p>
                           )}
                         </>
+                      )}
+                      {canDecide && (
+                        <div className="flex gap-2">
+                          <Button
+                            className="flex-1"
+                            onClick={() => approveMutation.mutate(item.id)}
+                            disabled={lifecycleBusy}
+                          >
+                            <Check className="h-4 w-4 mr-1" />
+                            Approve
+                          </Button>
+                          <Button
+                            className="flex-1"
+                            variant="outline"
+                            onClick={() => setDecisionDialog('reject')}
+                            disabled={lifecycleBusy}
+                          >
+                            <X className="h-4 w-4 mr-1" />
+                            Reject
+                          </Button>
+                        </div>
+                      )}
+                      {isLatest && lifecycle === 'InReview' && !canDecide && currentUser && (
+                        <p className="text-xs text-muted-foreground">
+                          {isOwnSubmission
+                            ? 'You submitted this, so another approver must decide.'
+                            : 'Only approvers can approve or reject. Switch "Acting as" to an approver to decide.'}
+                        </p>
                       )}
                       {canRevise && (
                         <Button
@@ -458,6 +523,12 @@ export function RecordInspectorSheet({ itemId, onClose }: RecordInspectorSheetPr
               <TabsContent value="audit" className="flex-1 overflow-hidden">
                 <ScrollArea className="h-full pr-4">
                   <div className="space-y-2 py-4">
+                    <RouterLink
+                      to={`/activity?item_code=${encodeURIComponent(item.item_code)}`}
+                      className="text-sm text-primary hover:underline"
+                    >
+                      See all activity for {item.item_code} →
+                    </RouterLink>
                     {audit.map((entry) => (
                       <div key={entry.id} className="p-2 rounded-md bg-muted/50 text-sm">
                         <div className="flex items-center gap-2 mb-1">
@@ -481,6 +552,8 @@ export function RecordInspectorSheet({ itemId, onClose }: RecordInspectorSheetPr
                             {JSON.stringify(entry.old_value)} → {JSON.stringify(entry.new_value)}
                           </p>
                         )}
+                        {entry.comment && <p className="text-xs italic mt-1">“{entry.comment}”</p>}
+                        <p className="text-xs text-muted-foreground mt-1">by {entry.changed_by}</p>
                       </div>
                     ))}
                   </div>
@@ -498,14 +571,10 @@ export function RecordInspectorSheet({ itemId, onClose }: RecordInspectorSheetPr
         <DialogContent>
           <DialogHeader>
             <DialogTitle>
-              {confirmAction === 'release'
-                ? `Release ${item?.item_code} Rev ${item?.revision}?`
-                : `Create a new revision of ${item?.item_code}?`}
+              {`Create a new revision of ${item?.item_code}?`}
             </DialogTitle>
             <DialogDescription>
-              {confirmAction === 'release'
-                ? 'Released items cannot be edited. Links from this item will be pinned to the current revisions of their targets.'
-                : `Rev ${item?.revision} stays released. A new Draft revision will be created for you to edit, and unpinned links that point to this item will be flagged as suspect.`}
+              {`Rev ${item?.revision} stays released. A new Draft revision will be created for you to edit, and unpinned links that point to this item will be flagged as suspect.`}
             </DialogDescription>
           </DialogHeader>
           <DialogFooter>
@@ -517,29 +586,55 @@ export function RecordInspectorSheet({ itemId, onClose }: RecordInspectorSheetPr
               Cancel
             </Button>
             <Button
-              onClick={() =>
-                confirmAction === 'release' ? releaseMutation.mutate() : reviseMutation.mutate()
-              }
+              onClick={() => reviseMutation.mutate()}
               disabled={lifecycleBusy}
             >
-              {lifecycleBusy
-                ? 'Working...'
-                : confirmAction === 'release'
-                  ? 'Release'
-                  : 'Create Revision'}
+              {lifecycleBusy ? 'Working...' : 'Create Revision'}
             </Button>
           </DialogFooter>
         </DialogContent>
       </Dialog>
+
+      <TextConfirmDialog
+        open={decisionDialog === 'submit'}
+        onOpenChange={(open) => !open && setDecisionDialog(null)}
+        title={`Submit ${item?.item_code} Rev ${item?.revision} for approval?`}
+        description="The record locks while it waits. An approver releases it, or rejects it back to Draft with a reason."
+        label="Note for the approver"
+        placeholder="What changed and why"
+        required={false}
+        confirmLabel="Submit"
+        busy={submitMutation.isPending}
+        onConfirm={(note) => item && submitMutation.mutate({ id: item.id, note })}
+      />
+      <TextConfirmDialog
+        open={decisionDialog === 'reject'}
+        onOpenChange={(open) => !open && setDecisionDialog(null)}
+        title={`Reject ${item?.item_code} Rev ${item?.revision}?`}
+        description="It goes back to Draft so the engineer can fix it. Your reason is kept in the activity log."
+        label="Reason"
+        placeholder="What needs to change"
+        required
+        confirmLabel="Reject"
+        busy={rejectMutation.isPending}
+        onConfirm={(comment) => item && rejectMutation.mutate({ id: item.id, comment })}
+      />
     </Sheet>
   )
 }
 
 function LifecycleBadge({ state }: { state: LifecycleState }) {
-  const variant = state === 'Released' ? 'success' : state === 'Obsolete' ? 'secondary' : 'info'
+  const variant =
+    state === 'Released'
+      ? 'success'
+      : state === 'Obsolete'
+        ? 'secondary'
+        : state === 'InReview'
+          ? 'warning'
+          : 'info'
   return (
     <Badge variant={variant} className="text-xs">
-      {state}
+      {lifecycleLabel(state)}
     </Badge>
   )
 }

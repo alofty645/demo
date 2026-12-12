@@ -38,9 +38,9 @@ pub async fn get_item_audit(
 
     // Get all audit logs for all revisions
     let logs = sqlx::query_as::<_, AuditLog>(
-        r#"SELECT id, item_id, action, field_key, old_value, new_value, changed_by, changed_at
+        r#"SELECT id, item_id, action, field_key, old_value, new_value, changed_by, changed_by_id, changed_at, comment
            FROM audit_logs WHERE item_id = ANY($1)
-           ORDER BY changed_at"#,
+           ORDER BY changed_at, id"#,
     )
     .bind(&item_ids)
     .fetch_all(&pool)

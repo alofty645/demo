@@ -20,6 +20,7 @@ uuid = { version = "1", features = ["v7", "serde"] }
 chrono = { version = "0.4", features = ["serde"] }
 petgraph = "0.6"
 regex = "1"
+base64 = "0.22"
 thiserror = "1"
 anyhow = "1"
 tower-http = { version = "0.6", features = ["cors", "trace"] }
