@@ -22,6 +22,9 @@ pub struct ItemType {
     pub created_at: DateTime<Utc>,
     /// `auto` = generated codes (PRT-001); `user` = the team's own numbers.
     pub id_mode: String,
+    /// Default owner of the table's records: one person or one group (or none)
+    pub owner_user_id: Option<Uuid>,
+    pub owner_group_id: Option<Uuid>,
 }
 
 pub const ID_MODE_AUTO: &str = "auto";
@@ -115,16 +118,22 @@ pub struct Item {
     pub updated_at: DateTime<Utc>,
     pub lifecycle_state: String,
     pub classification: Option<String>,
+    pub created_by_id: Option<Uuid>,
+    /// The record's own owner, overriding its table's (at most one is set)
+    pub owner_user_id: Option<Uuid>,
+    pub owner_group_id: Option<Uuid>,
 }
 
 /// Column list matching `Item`'s `FromRow` field set.
 pub const ITEM_COLUMNS: &str = "id, item_type_id, item_code, revision, is_latest, \
      external_id, external_url, properties, search_text, \
-     created_by, created_at, updated_at, lifecycle_state, classification";
+     created_by, created_at, updated_at, lifecycle_state, classification, \
+     created_by_id, owner_user_id, owner_group_id";
 
 /// Column list matching `ItemType`'s `FromRow` field set.
 pub const ITEM_TYPE_COLUMNS: &str = "id, name, slug, code_prefix, description, icon, \
-     label_field_key, next_item_number, is_external, external_source, created_at, id_mode";
+     label_field_key, next_item_number, is_external, external_source, created_at, id_mode, \
+     owner_user_id, owner_group_id";
 
 /// Column list matching `FieldDefinition`'s `FromRow` field set.
 pub const FIELD_COLUMNS: &str =
@@ -158,6 +167,10 @@ pub struct HydratedItem {
     pub external_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub external_url: Option<String>,
+    /// Who owns the record: its own owner, its table's, or whoever created
+    /// the revision
+    #[serde(default)]
+    pub owner: Option<crate::owners::OwnerView>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

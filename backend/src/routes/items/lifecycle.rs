@@ -692,8 +692,8 @@ pub async fn revise_item(
         r#"INSERT INTO items (id, item_type_id, item_code, revision, is_latest, lifecycle_state,
                               classification, external_id, external_url,
                               properties, search_text, created_by, created_by_id,
-                              created_at, updated_at)
-           VALUES ($1, $2, $3, $4, true, 'Draft', $5, $6, $7, $8, $9, $10, $11, $12, $12)"#,
+                              created_at, updated_at, owner_user_id, owner_group_id)
+           VALUES ($1, $2, $3, $4, true, 'Draft', $5, $6, $7, $8, $9, $10, $11, $12, $12, $13, $14)"#,
     )
     .bind(new_id)
     .bind(item.item_type_id)
@@ -707,6 +707,9 @@ pub async fn revise_item(
     .bind(&actor.name)
     .bind(actor.id)
     .bind(now)
+    // The record's own owner carries over to the new revision
+    .bind(item.owner_user_id)
+    .bind(item.owner_group_id)
     .execute(&mut *tx)
     .await?;
 
@@ -731,18 +734,21 @@ pub async fn revise_item(
         graph_engine::propagate_suspects(&mut tx, &actor, id, new_id, now).await?;
     let suspect_link_count = suspect_sources.len();
 
-    // Tell whoever started each record that now has a suspect link
-    let owners: Vec<(Uuid, String, String, Option<Uuid>)> = sqlx::query_as(
-        "SELECT id, item_code, revision, created_by_id FROM items WHERE id = ANY($1) ORDER BY item_code",
+    // Tell the owner of each record that now has a suspect link
+    let sources: Vec<(Uuid, String, String)> = sqlx::query_as(
+        "SELECT id, item_code, revision FROM items WHERE id = ANY($1) ORDER BY item_code",
     )
     .bind(&suspect_sources)
     .fetch_all(&mut *tx)
     .await?;
-    for (source_id, source_code, source_rev, owner) in owners {
-        let Some(owner) = owner else { continue };
+    let recipients = crate::owners::owner_recipients(&mut tx, &suspect_sources).await?;
+    for (source_id, source_code, source_rev) in sources {
+        let Some(people) = recipients.get(&source_id) else {
+            continue;
+        };
         approvals::notify(
             &mut tx,
-            &[owner],
+            people,
             approvals::NOTIFY_SUSPECT,
             Some(source_id),
             &format!("{} Rev {} has a suspect link", source_code, source_rev),

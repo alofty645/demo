@@ -176,6 +176,10 @@ pub(crate) async fn hydrate_item(
 
     let mut lookups = graph_engine::compute_lookups(pool, &item, fields, 0).await?;
     lookups.extend(crate::formula::compute_all(fields, &item.properties));
+    let owner = {
+        let mut conn = pool.acquire().await?;
+        crate::owners::effective_owner(&mut conn, &item, item_type).await?
+    };
 
     Ok(HydratedItem {
         id: item.id,
@@ -192,6 +196,7 @@ pub(crate) async fn hydrate_item(
         updated_at: item.updated_at,
         external_id: item.external_id,
         external_url: item.external_url,
+        owner,
     })
 }
 

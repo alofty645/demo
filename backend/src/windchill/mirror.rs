@@ -269,17 +269,20 @@ pub async fn upsert(
             .collect::<Vec<_>>()
             .join(", ");
         let sources: Vec<Uuid> = flagged.iter().map(|(_, source)| *source).collect();
-        let owners: Vec<(Uuid, String, String, Option<Uuid>)> = sqlx::query_as(
-            "SELECT id, item_code, revision, created_by_id FROM items WHERE id = ANY($1) ORDER BY item_code",
+        let rows: Vec<(Uuid, String, String)> = sqlx::query_as(
+            "SELECT id, item_code, revision FROM items WHERE id = ANY($1) ORDER BY item_code",
         )
         .bind(&sources)
         .fetch_all(&mut *tx)
         .await?;
-        for (source_id, code, rev, owner) in owners {
-            let Some(owner) = owner else { continue };
+        let recipients = crate::owners::owner_recipients(&mut tx, &sources).await?;
+        for (source_id, code, rev) in rows {
+            let Some(people) = recipients.get(&source_id) else {
+                continue;
+            };
             approvals::notify(
                 &mut tx,
-                &[owner],
+                people,
                 approvals::NOTIFY_SUSPECT,
                 Some(source_id),
                 &format!("{} Rev {} has a suspect link", code, rev),

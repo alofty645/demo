@@ -22,9 +22,19 @@ pub struct FlowStep {
     pub name: String,
     /// `any`: one approval completes the step; `all`: every named approver
     pub rule: String,
-    /// Named approvers; empty = anyone with the Approver role
+    /// Named approvers; with no groups either, anyone with the Approver role
     #[serde(default)]
     pub approver_ids: Vec<Uuid>,
+    /// Groups whose current members may decide the step
+    #[serde(default)]
+    pub group_ids: Vec<Uuid>,
+}
+
+impl FlowStep {
+    /// Nobody named: anyone with the Approver role decides.
+    pub fn is_open_to_approvers(&self) -> bool {
+        self.approver_ids.is_empty() && self.group_ids.is_empty()
+    }
 }
 
 /// The flow a table uses when nobody has configured one: one step, any approver.
@@ -33,6 +43,7 @@ pub fn default_flow() -> Vec<FlowStep> {
         name: "Approval".to_string(),
         rule: RULE_ANY.to_string(),
         approver_ids: Vec::new(),
+        group_ids: Vec::new(),
     }]
 }
 
@@ -41,8 +52,8 @@ pub async fn configured_flow(
     conn: &mut PgConnection,
     item_type_id: Uuid,
 ) -> AppResult<Option<Vec<FlowStep>>> {
-    let rows: Vec<(String, String, Vec<Uuid>)> = sqlx::query_as(
-        "SELECT name, rule, approver_ids FROM approval_steps WHERE item_type_id = $1 ORDER BY position",
+    let rows: Vec<(String, String, Vec<Uuid>, Vec<Uuid>)> = sqlx::query_as(
+        "SELECT name, rule, approver_ids, group_ids FROM approval_steps WHERE item_type_id = $1 ORDER BY position",
     )
     .bind(item_type_id)
     .fetch_all(&mut *conn)
@@ -52,10 +63,11 @@ pub async fn configured_flow(
     }
     Ok(Some(
         rows.into_iter()
-            .map(|(name, rule, approver_ids)| FlowStep {
+            .map(|(name, rule, approver_ids, group_ids)| FlowStep {
                 name,
                 rule,
                 approver_ids,
+                group_ids,
             })
             .collect(),
     ))
@@ -110,26 +122,40 @@ pub struct Person {
     pub name: String,
 }
 
-/// Who can decide a step: its named approvers, or every Approver, never the
-/// person who submitted.
+/// Who can decide a step: its named approvers plus the current members of its
+/// groups, or every Approver when nobody is named; never the person who
+/// submitted.
 pub async fn step_deciders(
     conn: &mut PgConnection,
     step: &FlowStep,
     submitter: Option<Uuid>,
 ) -> AppResult<Vec<Person>> {
-    let people = if step.approver_ids.is_empty() {
+    let people = if step.is_open_to_approvers() {
         sqlx::query_as::<_, Person>(
             "SELECT id, name FROM users WHERE role = 'Approver' ORDER BY name",
         )
         .fetch_all(&mut *conn)
         .await?
     } else {
-        sqlx::query_as::<_, Person>(
+        let mut people = sqlx::query_as::<_, Person>(
             "SELECT id, name FROM users WHERE id = ANY($1) ORDER BY array_position($1, id)",
         )
         .bind(&step.approver_ids)
         .fetch_all(&mut *conn)
-        .await?
+        .await?;
+        let members = sqlx::query_as::<_, Person>(
+            r#"SELECT DISTINCT u.id, u.name FROM group_members m JOIN users u ON u.id = m.user_id
+               WHERE m.group_id = ANY($1) ORDER BY u.name, u.id"#,
+        )
+        .bind(&step.group_ids)
+        .fetch_all(&mut *conn)
+        .await?;
+        for member in members {
+            if !people.iter().any(|p| p.id == member.id) {
+                people.push(member);
+            }
+        }
+        people
     };
     Ok(people
         .into_iter()
@@ -196,7 +222,7 @@ pub fn decide_blocker(
     if deciders.iter().any(|d| d.id == actor.id) {
         return None;
     }
-    if step.approver_ids.is_empty() && actor.role != Role::Approver {
+    if step.is_open_to_approvers() && actor.role != Role::Approver {
         return Some("Only approvers can approve.".to_string());
     }
     let names: Vec<&str> = deciders.iter().map(|p| p.name.as_str()).collect();
@@ -381,6 +407,7 @@ mod tests {
             name: "x".into(),
             rule: RULE_ANY.into(),
             approver_ids: vec![],
+            group_ids: vec![],
         };
         let all = FlowStep {
             rule: RULE_ALL.into(),

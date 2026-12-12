@@ -134,7 +134,7 @@ pub async fn get_item_approval(
             steps.push(StepView {
                 name: step.name.clone(),
                 rule: step.rule.clone(),
-                anyone_with_role: step.approver_ids.is_empty(),
+                anyone_with_role: step.is_open_to_approvers(),
                 approvers,
                 status: status.to_string(),
                 decisions: request_decisions
