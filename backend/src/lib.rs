@@ -15,7 +15,7 @@ use axum::{
     extract::DefaultBodyLimit,
     http::{header, HeaderName, HeaderValue, Method, StatusCode},
     middleware,
-    routing::{get, patch, post},
+    routing::{get, patch, post, put},
     Router,
 };
 use sqlx::PgPool;
@@ -82,6 +82,23 @@ pub fn build_router(pool: PgPool) -> Router {
         .route(
             "/api/item-types/{slug}/fields/{field_id}",
             patch(routes::item_types::update_field).delete(routes::item_types::delete_field),
+        )
+        // Per-table dashboards
+        .route(
+            "/api/item-types/{slug}/dashboard",
+            get(routes::dashboards::get_dashboard),
+        )
+        .route(
+            "/api/item-types/{slug}/dashboard/charts",
+            post(routes::dashboards::create_chart),
+        )
+        .route(
+            "/api/item-types/{slug}/dashboard/charts/{chart_id}",
+            patch(routes::dashboards::update_chart).delete(routes::dashboards::delete_chart),
+        )
+        .route(
+            "/api/item-types/{slug}/dashboard/order",
+            put(routes::dashboards::reorder_charts),
         )
         // Items by type
         .route(

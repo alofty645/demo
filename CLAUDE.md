@@ -24,7 +24,8 @@ A graph-native, low-code Product Lifecycle Management platform for engineers to 
 │   │   ├── 0003_users_and_concurrency.sql
 │   │   ├── 0004_rules_ids_multilinks.sql
 │   │   ├── 0005_activity_approvals.sql
-│   │   └── 0006_import.sql
+│   │   ├── 0006_import.sql
+│   │   └── 0007_dashboards.sql
 │   ├── src/
 │   │   ├── main.rs           # Thin entrypoint
 │   │   ├── lib.rs            # Router builder, app state
@@ -43,6 +44,7 @@ A graph-native, low-code Product Lifecycle Management platform for engineers to 
 │   │   │   ├── items/        # crud, lifecycle, hydrate, links, audit
 │   │   │   ├── imports.rs    # preview and import
 │   │   │   ├── quality.rs    # data quality dashboard
+│   │   │   ├── dashboards.rs # per-table dashboard charts and their data
 │   │   │   ├── users.rs
 │   │   │   └── search.rs
 │   │   └── seed.rs           # Demo data seeder
@@ -64,6 +66,7 @@ A graph-native, low-code Product Lifecycle Management platform for engineers to 
         │   ├── ui/           # shadcn/ui components
         │   ├── layout/       # Sidebar, header
         │   ├── grid/         # AG Grid configuration
+        │   ├── dashboard/    # Table dashboard, chart builder, SVG charts
         │   └── dialogs/      # AddColumn, NewTable, etc.
         └── routes/           # Page components
 ```
@@ -187,6 +190,13 @@ docker run --rm -v "$PWD/frontend:/app" -w /app node:22-alpine sh -c "npm ci && 
 ### Bulk edit (paste from Excel)
 - `PATCH /api/item-types/{slug}/items/bulk` `{ updates: [{ id, expected_updated_at, properties }] }` → hydrated items; all or nothing: 422 details keyed `"{row}.{field}"`, 409 if any row is stale or locked
 
+### Table dashboards (each table opens on its Dashboard tab; the grid is the Table tab, `?view=table`)
+- `GET /api/item-types/{slug}/dashboard?tz=<IANA>` → `{ summary: { records, draft, in_review, released, clean_pct }, charts: [{ id, title, kind, config, position, data }] }`
+- `POST /api/item-types/{slug}/dashboard/charts` `{ title, kind, config }`; `PATCH|DELETE .../charts/{id}`; `PUT .../dashboard/order` `{ chart_ids }` (409 unless it names every chart once)
+- `bar`/`pie` config `{ group_by: <text|enum|boolean|record_link key> | "lifecycle_state", measure: count|sum|avg, value_field: <number key> }` (no `avg` on pie) → `data { buckets: [{ key, label, count, value }], measure, unit, records }`; enum and lifecycle buckets follow their order, others largest first, blank last; a multi-link record counts under each target
+- `line` config `{ series: [created|submitted|released], cumulative }` → `data { dates, series: [{ key, label, values }] }`, one point per day (in `tz`) from the first event to today, max 365 days; created = CREATE or a new-record IMPORT, released = RELEASE or APPROVE
+- A chart whose column was removed returns `data: { problem }` instead of failing
+
 ### Links
 - `POST /api/links/{id}/clear-suspect` → clear suspect flag on link
 
@@ -239,4 +249,6 @@ Status codes: 400 (malformed), 404 (not found), 408 (`TIMEOUT`, over 30 s), 409 
 | 2026-12-12 | Restore converts the dump to SQL first, then replaces all user schemas in one psql transaction | A truncated dump or failed restore leaves the existing data untouched |
 | 2026-12-12 | Import parses server-side (calamine/csv) and writes each row in its own savepoint; dry run rolls the whole transaction back | Same rules as the API, one bad row never blocks the rest, and the dry run is exactly what a commit would do |
 | 2026-12-12 | Empty import cells leave existing values alone when updating | An import never wipes data the sheet simply didn't carry |
+| 2026-12-12 | Dashboard charts are rows in `dashboard_charts` (per table, ordered); numbers are worked out on request over current records and the audit log, never stored | Charts can't go stale; no second copy of the data to keep in step |
+| 2026-12-12 | Charts are hand-written SVG with the dataviz palette (validated against the dark surface), not a chart library | No new dependency for CI's npm audit; marks, colours and hover follow one spec |
 | 2026-12-12 | Demo seeder drives the API in-process (`seed.rs`), then spreads history over the past days | Seeded data passes every rule and carries real audit rows from all four users |

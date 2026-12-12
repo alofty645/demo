@@ -56,6 +56,24 @@ async fn test_seed_builds_the_demo_dataset_once(pool: PgPool) {
         .await
         .unwrap();
     assert!(suspects >= 1);
+
+    // Every table opens on a ready-made dashboard whose charts all have data
+    for slug in ["suppliers", "parts", "assemblies", "requirements", "tests"] {
+        let dash = get(&app, &format!("/api/item-types/{}/dashboard", slug)).await;
+        let charts = dash["charts"].as_array().unwrap();
+        assert!(charts.len() >= 3, "{}: {}", slug, dash);
+        for chart in charts {
+            assert!(chart["data"]["problem"].is_null(), "{}: {}", slug, chart);
+        }
+    }
+    // The seeded history spreads over about a week, so progress lines have shape
+    let parts = get(&app, "/api/item-types/parts/dashboard").await;
+    let progress = &parts["charts"][0]["data"];
+    assert!(
+        progress["dates"].as_array().unwrap().len() >= 5,
+        "{}",
+        progress
+    );
 }
 
 /// The demo's import step, against the seeded data: the messy spreadsheet
@@ -120,10 +138,27 @@ async fn test_messy_demo_spreadsheet_against_seed(pool: PgPool) {
     });
     let result = preview_and_check(
         "/api/item-types/parts/import?dry_run=true".into(),
-        Some(options),
+        Some(options.clone()),
     )
     .await;
     assert_eq!(result["summary"]["ok"], 100, "{}", result["summary"]);
     assert_eq!(result["summary"]["error"], 16, "{}", result["summary"]);
     assert_eq!(result["summary"]["duplicate"], 4, "{}", result["summary"]);
+
+    // Committing it shows on the Parts dashboard as 100 more created today
+    let created_today = |dash: &Value| {
+        let values = dash["charts"][0]["data"]["series"][0]["values"]
+            .as_array()
+            .unwrap()
+            .clone();
+        values.last().unwrap().as_i64().unwrap()
+    };
+    let before = created_today(&get(&app, "/api/item-types/parts/dashboard").await);
+    preview_and_check(
+        "/api/item-types/parts/import?dry_run=false".into(),
+        Some(options),
+    )
+    .await;
+    let after = created_today(&get(&app, "/api/item-types/parts/dashboard").await);
+    assert_eq!(after - before, 100);
 }

@@ -139,6 +139,9 @@ impl Api {
     }
 }
 
+/// (title, kind, config) of one seeded dashboard chart
+type SeedChart = (&'static str, &'static str, Value);
+
 fn ids(items: &[&Value]) -> Value {
     Value::Array(items.iter().map(|i| i["id"].clone()).collect())
 }
@@ -582,6 +585,107 @@ async fn seed(api: &Api) -> AppResult<()> {
         json!({}),
     )
     .await?;
+
+    // ---------------------------------------------------------------- Dashboards
+    let progress = json!({ "series": ["created", "submitted", "released"], "cumulative": true });
+    let dashboards: [(&str, Vec<SeedChart>); 5] = [
+        (
+            "parts",
+            vec![
+                ("Parts released over time", "line", progress.clone()),
+                (
+                    "Parts by lifecycle state",
+                    "pie",
+                    json!({ "group_by": "lifecycle_state" }),
+                ),
+                (
+                    "Parts by material",
+                    "bar",
+                    json!({ "group_by": "material" }),
+                ),
+                (
+                    "Parts per approved supplier",
+                    "bar",
+                    json!({ "group_by": "approved_suppliers" }),
+                ),
+                (
+                    "Total weight by material (kg)",
+                    "bar",
+                    json!({ "group_by": "material", "measure": "sum", "value_field": "weight_kg" }),
+                ),
+            ],
+        ),
+        (
+            "assemblies",
+            vec![
+                ("Assemblies released over time", "line", progress.clone()),
+                (
+                    "Assemblies by build stage",
+                    "pie",
+                    json!({ "group_by": "build_stage" }),
+                ),
+                (
+                    "Assemblies by lifecycle state",
+                    "bar",
+                    json!({ "group_by": "lifecycle_state" }),
+                ),
+            ],
+        ),
+        (
+            "requirements",
+            vec![
+                ("Requirements released over time", "line", progress.clone()),
+                (
+                    "Requirements by category",
+                    "bar",
+                    json!({ "group_by": "category" }),
+                ),
+                (
+                    "Requirements by lifecycle state",
+                    "pie",
+                    json!({ "group_by": "lifecycle_state" }),
+                ),
+            ],
+        ),
+        (
+            "tests",
+            vec![
+                ("Test results", "pie", json!({ "group_by": "result" })),
+                ("Tests by method", "bar", json!({ "group_by": "method" })),
+                ("Tests released over time", "line", progress.clone()),
+            ],
+        ),
+        (
+            "suppliers",
+            vec![
+                (
+                    "Suppliers by status",
+                    "pie",
+                    json!({ "group_by": "status" }),
+                ),
+                (
+                    "Suppliers by country",
+                    "bar",
+                    json!({ "group_by": "country" }),
+                ),
+                (
+                    "Average lead time by country (days)",
+                    "bar",
+                    json!({ "group_by": "country", "measure": "avg", "value_field": "lead_time_days" }),
+                ),
+            ],
+        ),
+    ];
+    for (slug, charts) in dashboards {
+        for (title, kind, config) in charts {
+            api.post(
+                &format!("/api/item-types/{}/dashboard/charts", slug),
+                SAM,
+                json!({ "title": title, "kind": kind, "config": config }),
+            )
+            .await?;
+        }
+    }
     Ok(())
 }
 
@@ -593,7 +697,7 @@ async fn spread_history(pool: &PgPool) -> AppResult<()> {
     sqlx::query(
         r#"CREATE TEMP TABLE seed_shift ON COMMIT DROP AS
            SELECT item_type_id, item_code,
-                  make_interval(mins => (row_number() OVER (ORDER BY min(created_at) DESC))::int * 47) AS shift
+                  make_interval(mins => (row_number() OVER (ORDER BY min(created_at) DESC))::int * 90) AS shift
            FROM items GROUP BY item_type_id, item_code"#,
     )
     .execute(&mut *tx)
