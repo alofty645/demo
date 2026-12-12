@@ -62,6 +62,13 @@ pub struct FieldDefinition {
     pub display_order: i32,
 }
 
+impl FieldDefinition {
+    /// Lookups and calculated columns are worked out on read, never stored.
+    pub fn is_computed(&self) -> bool {
+        self.data_type == "lookup" || self.data_type == "formula"
+    }
+}
+
 #[derive(Debug, Deserialize)]
 pub struct CreateFieldDefinition {
     pub name: String,

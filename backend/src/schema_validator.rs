@@ -254,6 +254,34 @@ async fn validate_type_config(
 
             Ok(result)
         }
+        "formula" => {
+            let expression = config
+                .get("expression")
+                .and_then(|v| v.as_str())
+                .unwrap_or_default();
+            let fields: Vec<FieldDefinition> = sqlx::query_as(&format!(
+                "SELECT {} FROM field_definitions WHERE item_type_id = $1",
+                crate::models::FIELD_COLUMNS
+            ))
+            .bind(item_type_id)
+            .fetch_all(&mut **tx)
+            .await?;
+            let (_, expression, refs) = crate::formula::parse(expression, &fields)
+                .map_err(|m| AppError::field("expression", m))?;
+            let mut result = serde_json::json!({ "expression": expression, "refs": refs });
+            if let Some(unit) = config
+                .get("unit")
+                .and_then(|v| v.as_str())
+                .map(str::trim)
+                .filter(|u| !u.is_empty())
+            {
+                if unit.chars().count() > 20 {
+                    return Err(AppError::field("unit", "Keep the unit under 20 characters"));
+                }
+                result["unit"] = Value::String(unit.to_string());
+            }
+            Ok(result)
+        }
         "lookup" => {
             let link_field_key = config
                 .get("link_field_key")
@@ -401,10 +429,10 @@ pub fn validate_properties(
         }
 
         // Lookup values are computed from linked records
-        if field.data_type == "lookup" {
+        if field.is_computed() {
             errors.insert(
                 key.clone(),
-                "Lookup fields are computed and cannot be set".to_string(),
+                format!("{} is computed and cannot be set", field.name),
             );
             continue;
         }

@@ -174,7 +174,8 @@ pub(crate) async fn hydrate_item(
         }
     }
 
-    let lookups = graph_engine::compute_lookups(pool, &item, fields, 0).await?;
+    let mut lookups = graph_engine::compute_lookups(pool, &item, fields, 0).await?;
+    lookups.extend(crate::formula::compute_all(fields, &item.properties));
 
     Ok(HydratedItem {
         id: item.id,

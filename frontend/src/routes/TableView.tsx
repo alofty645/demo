@@ -36,7 +36,7 @@ import type {
   LinkValue,
   ChartSelection,
 } from '@/api/types'
-import { formatDate } from '@/lib/dashboard'
+import { formatDate, formatNumber } from '@/lib/dashboard'
 import { Button } from '@/components/ui/button'
 import { Badge } from '@/components/ui/badge'
 import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip'
@@ -253,7 +253,9 @@ export function TableView() {
             gridApi.ensureNodeVisible(rowNode, 'middle')
             gridApi.setNodesSelected({ nodes: [rowNode], newValue: true })
             // Start editing the first editable field
-            const firstEditableField = itemType?.fields.find((f) => f.data_type !== 'lookup')
+            const firstEditableField = itemType?.fields.find(
+              (f) => f.data_type !== 'lookup' && f.data_type !== 'formula'
+            )
             if (firstEditableField) {
               gridApi.startEditingCell({
                 rowIndex: rowNode.rowIndex!,
@@ -979,6 +981,7 @@ function createColumnDef(field: FieldDefinition, ctx: ColumnContext): ColDef {
     }
 
     case 'lookup':
+    case 'formula':
       return {
         ...base,
         minWidth: 150,
@@ -989,9 +992,9 @@ function createColumnDef(field: FieldDefinition, ctx: ColumnContext): ColDef {
           if (v == null) return ''
           if (typeof v === 'object' && 'value' in (v as object)) {
             const u = v as { value: number; unit?: string }
-            return `${u.value} ${u.unit ?? ''}`.trim()
+            return `${formatNumber(u.value)} ${u.unit ?? ''}`.trim()
           }
-          return String(v)
+          return typeof v === 'number' ? formatNumber(v) : String(v)
         },
         cellClass: 'text-muted-foreground',
       }
@@ -1129,6 +1132,7 @@ function ColumnHeader(props: {
   const hasRules = !!c.unique || c.min != null || c.max != null || !!c.pattern || !!c.allow_multiple
   const editable =
     field.data_type !== 'lookup' &&
+    field.data_type !== 'formula' &&
     field.data_type !== 'boolean' &&
     field.data_type !== 'enum' &&
     field.data_type !== 'date'

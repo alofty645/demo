@@ -614,6 +614,17 @@ async fn lookup_value(
     let is_lookup = target_fields
         .iter()
         .any(|f| f.key == target_key && f.data_type == "lookup");
+    if target_fields
+        .iter()
+        .any(|f| f.key == target_key && f.data_type == "formula")
+    {
+        // A calculated column on the linked record
+        return Ok(
+            crate::formula::compute_all(&target_fields, &target.properties)
+                .remove(target_key)
+                .unwrap_or(serde_json::Value::Null),
+        );
+    }
     if is_lookup {
         Ok(compute_lookups(pool, target, &target_fields, depth + 1)
             .await?

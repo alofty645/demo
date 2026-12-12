@@ -263,10 +263,10 @@ pub async fn update_field(
     .await?
     .ok_or_else(|| AppError::NotFound("Field not found".to_string()))?;
 
-    if field.data_type == "lookup" && input.is_required == Some(true) {
+    if field.is_computed() && input.is_required == Some(true) {
         return Err(AppError::field(
             "is_required",
-            "Lookup fields cannot be required",
+            "Computed columns cannot be required",
         ));
     }
 
@@ -397,6 +397,7 @@ pub(crate) async fn create_field_internal(
         "record_link",
         "lookup",
         "date",
+        "formula",
     ];
     if !valid_types.contains(&input.data_type.as_str()) {
         return Err(AppError::field(
@@ -409,10 +410,10 @@ pub(crate) async fn create_field_internal(
     }
 
     // Validate is_required not allowed on lookup
-    if input.data_type == "lookup" && input.is_required {
+    if (input.data_type == "lookup" || input.data_type == "formula") && input.is_required {
         return Err(AppError::field(
             "is_required",
-            "Lookup fields cannot be required",
+            "Computed columns cannot be required",
         ));
     }
 
@@ -549,6 +550,22 @@ pub async fn delete_field(
         return Err(AppError::Conflict(
             "Cannot delete column: a lookup column uses it".to_string(),
         ));
+    }
+
+    let formula: Option<String> = sqlx::query_scalar(
+        r#"SELECT name FROM field_definitions
+           WHERE item_type_id = $1 AND data_type = 'formula' AND config->'refs' ? $2
+           LIMIT 1"#,
+    )
+    .bind(item_type.id)
+    .bind(&field.key)
+    .fetch_optional(&pool)
+    .await?;
+    if let Some(name) = formula {
+        return Err(AppError::Conflict(format!(
+            "Cannot delete column: the calculated column '{}' uses it",
+            name
+        )));
     }
 
     let mut tx = pool.begin().await?;

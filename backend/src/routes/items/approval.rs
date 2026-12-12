@@ -183,7 +183,7 @@ pub async fn get_item_approval(
         .map(|p| &snapshots[&p.id])
         .unwrap_or(&empty);
     let changes = snapshot::diff(&fields, before, &snapshots[&item.id]);
-    let column_count = fields.iter().filter(|f| f.data_type != "lookup").count();
+    let column_count = fields.iter().filter(|f| !f.is_computed()).count();
 
     Ok(Json(ItemApproval {
         item: as_ref(&item),

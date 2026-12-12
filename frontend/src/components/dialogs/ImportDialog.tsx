@@ -103,7 +103,8 @@ export function ImportDialog({ open, onOpenChange, itemType }: ImportDialogProps
 
   const creatingTable = !table
   const editableFields = useMemo(
-    () => (table?.fields ?? []).filter((f) => f.data_type !== 'lookup'),
+    () =>
+      (table?.fields ?? []).filter((f) => f.data_type !== 'lookup' && f.data_type !== 'formula'),
     [table]
   )
 
@@ -136,7 +137,10 @@ export function ImportDialog({ open, onOpenChange, itemType }: ImportDialogProps
     const next: Record<string, string> = {}
     for (const h of headers) {
       const field = target.fields.find(
-        (f) => f.data_type !== 'lookup' && (norm(f.name) === norm(h) || norm(f.key) === norm(h))
+        (f) =>
+          f.data_type !== 'lookup' &&
+          f.data_type !== 'formula' &&
+          (norm(f.name) === norm(h) || norm(f.key) === norm(h))
       )
       next[h] = field && h !== id ? field.key : IGNORE
     }

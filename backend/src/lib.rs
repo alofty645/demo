@@ -5,6 +5,7 @@ pub mod auth;
 pub mod data_quality;
 pub mod dates;
 pub mod error;
+pub mod formula;
 pub mod graph_engine;
 pub mod import;
 pub mod models;
@@ -141,6 +142,10 @@ pub fn build_router_with(
         .route(
             "/api/item-types/{slug}/dashboard/records",
             get(routes::dashboards::bucket_records),
+        )
+        .route(
+            "/api/item-types/{slug}/dashboard/preview",
+            post(routes::dashboards::preview_chart),
         )
         .route(
             "/api/item-types/{slug}/dashboard/values",

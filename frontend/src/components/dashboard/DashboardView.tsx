@@ -6,6 +6,7 @@ import {
   AlertTriangle,
   ArrowLeft,
   ArrowRight,
+  ChevronRight,
   Pencil,
   Plus,
   Sparkles,
@@ -13,9 +14,11 @@ import {
   Trash2,
   BarChart3,
 } from 'lucide-react'
-import { createChart, deleteChart, getDashboard, reorderCharts } from '@/api/client'
+import { createChart, deleteChart, getDashboard, previewChart, reorderCharts } from '@/api/client'
 import type {
+  ChartData,
   ChartFilter,
+  ChartKind,
   ChartInput,
   ChartSelection,
   Dashboard,
@@ -23,27 +26,17 @@ import type {
   GroupedChartConfig,
   GroupedChartData,
   ItemTypeWithFields,
-  KpiChartData,
   ProgressChartData,
   ScatterChartData,
 } from '@/api/types'
 import { Button } from '@/components/ui/button'
 import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip'
 import { cn } from '@/lib/utils'
-import {
-  BarChart,
-  KpiTile,
-  LineChart,
-  PieChart,
-  PivotTable,
-  ProgressTable,
-  ScatterChart,
-  ScatterTable,
-  TrendChart,
-  type BucketClick,
-} from './charts'
+import { type BucketClick } from './charts'
 import { ChartDialog } from './ChartDialog'
 import { FilterChips } from './Filters'
+import { ChartBody } from './ChartBody'
+import { useChartColumns } from '@/lib/chartColumns'
 import {
   LIFECYCLE_KEY,
   OTHER_KEY,
@@ -53,6 +46,13 @@ import {
   measureName,
   numericFields,
 } from '@/lib/dashboard'
+
+/** One drill-down step: the chart narrowed to `label` and grouped by another column. */
+interface DrillStep {
+  label: string
+  kind: ChartKind
+  config: GroupedChartConfig
+}
 
 /** Dashboard filters live in the URL (`?filters=`), so a filtered view can be shared as a link. */
 function useDashboardFilters() {
@@ -378,16 +378,45 @@ function ChartCard({
   onFilter: (filters: ChartFilter[]) => void
 }) {
   const [asTable, setAsTable] = useState(false)
+  const { nameOf, groupable, kindOf } = useChartColumns(itemType)
   const [menu, setMenu] = useState<BucketClick | null>(null)
+  const [showBreakdown, setShowBreakdown] = useState(false)
   const navigate = useNavigate()
-  const problem = 'problem' in chart.data ? chart.data.problem : null
-  const grouped = ['bar', 'pie', 'table', 'trend'].includes(chart.kind)
-  const config = chart.config as GroupedChartConfig
-  const chartFilters = (chart.config as { filters?: ChartFilter[] }).filters ?? []
+
+  // Drill-down: each step is the chart narrowed to one bar and grouped by another column
+  const [drill, setDrill] = useState<DrillStep[]>([])
+  const current = drill[drill.length - 1]
+  const { data: drilled, error: drillError } = useQuery({
+    queryKey: [
+      'drill',
+      itemType.slug,
+      current?.kind,
+      JSON.stringify(current?.config),
+      dashboardFilters,
+    ],
+    queryFn: () =>
+      previewChart(
+        itemType.slug,
+        { kind: current!.kind, config: current!.config },
+        dashboardFilters
+      ),
+    enabled: !!current,
+  })
+  const kind: ChartKind = current?.kind ?? chart.kind
+  const config = (
+    current ? (drilled?.config ?? current.config) : chart.config
+  ) as GroupedChartConfig
+  const chartData: ChartData | undefined = current
+    ? (drilled?.data ?? (drillError ? { problem: (drillError as Error).message } : undefined))
+    : chart.data
+
+  const problem = chartData && 'problem' in chartData ? chartData.problem : null
+  const grouped = ['bar', 'pie', 'table', 'trend'].includes(kind)
+  const chartFilters = config.filters ?? []
 
   // What one bar, slice, part or cell stands for: its records, and filters for it
   const selectionOf = (click: BucketClick) => {
-    const data = chart.data as GroupedChartData
+    const data = chartData as GroupedChartData
     const part = click.part !== null ? data.series?.[click.part] : undefined
     const sel: ChartSelection = {
       group_by: config.group_by,
@@ -428,79 +457,72 @@ function ChartCard({
     navigate(`/t/${itemType.slug}?${params}`)
   }
 
+  const breakDown = (column: string, add: ChartFilter[], label: string) => {
+    const pie = kind === 'pie' && config.measure !== 'avg'
+    setDrill([
+      ...drill,
+      {
+        label,
+        kind: pie ? 'pie' : 'bar',
+        config: {
+          group_by: column,
+          ...(kindOf(column) === 'date' ? { step: 'month' as const } : {}),
+          measure: config.measure ?? 'count',
+          ...(config.value_field ? { value_field: config.value_field } : {}),
+          filters: [...chartFilters, ...add],
+        },
+      },
+    ])
+  }
+
   let subtitle = ''
-  if (problem) subtitle = 'Needs fixing'
-  else if (chart.kind === 'line') {
-    const d = chart.data as ProgressChartData
+  if (!chartData) subtitle = 'Counting…'
+  else if (problem) subtitle = 'Needs fixing'
+  else if (kind === 'line') {
+    const d = chartData as ProgressChartData
     subtitle = d.cumulative ? 'Running total per day' : 'Per day'
-  } else if (chart.kind === 'scatter') {
-    const d = chart.data as ScatterChartData
+  } else if (kind === 'scatter') {
+    const d = chartData as ScatterChartData
     subtitle = `${d.y.name} against ${d.x.name}${d.color ? `, coloured by ${d.color.toLowerCase()}` : ''}`
-  } else if (chart.kind === 'kpi') {
+  } else if (kind === 'kpi') {
     subtitle = ''
   } else {
-    const d = chart.data as GroupedChartData
+    const d = chartData as GroupedChartData
     const by = d.group.step
       ? `${d.group.name.toLowerCase()} (by ${d.group.step})`
       : d.group.name.toLowerCase()
     const split = d.split ? ` and ${d.split.name.toLowerCase()}` : ''
     subtitle = `${measureName(d.measure, d.value_field)} by ${by}${split} · ${d.records.toLocaleString()} records`
   }
-  if (chartFilters.length && !problem) {
-    subtitle += `${subtitle ? ' · ' : ''}only ${chartFilters.map((f) => describeFilter(itemType, f)).join('; ')}`
+  if (chartFilters.length && !problem && !current) {
+    subtitle += `${subtitle ? ' · ' : ''}only ${chartFilters.map((f) => describeFilter(nameOf, f)).join('; ')}`
   }
 
   const onSelect = (click: BucketClick) => setMenu(click)
   const wide = chart.kind === 'line' || chart.kind === 'trend' || chart.kind === 'table'
 
-  let body: React.ReactNode
-  if (problem) {
-    body = (
-      <div className="flex items-center gap-2 text-sm text-warning py-6">
-        <AlertTriangle className="h-4 w-4" />
-        {problem}{' '}
-        <button className="underline" onClick={onEdit}>
-          Edit the chart
-        </button>
-      </div>
-    )
-  } else if (chart.kind === 'line') {
-    const d = chart.data as ProgressChartData
-    body = asTable ? <ProgressTable data={d} /> : <LineChart data={d} />
-  } else if (chart.kind === 'kpi') {
-    body = <KpiTile data={chart.data as KpiChartData} />
-  } else if (chart.kind === 'scatter') {
-    const d = chart.data as ScatterChartData
-    body =
-      d.points.length === 0 ? (
-        <p className="text-sm text-muted-foreground py-6">
-          No records have both {d.x.name.toLowerCase()} and {d.y.name.toLowerCase()} yet.
-        </p>
-      ) : asTable ? (
-        <ScatterTable data={d} />
-      ) : (
-        <ScatterChart
-          data={d}
-          onSelect={(p) => navigate(`/t/${itemType.slug}?view=table&item=${p.id}`)}
-        />
-      )
-  } else {
-    const d = chart.data as GroupedChartData
-    body =
-      d.buckets.length === 0 ? (
-        <p className="text-sm text-muted-foreground py-6">No records match.</p>
-      ) : asTable || chart.kind === 'table' ? (
-        <PivotTable data={d} heat={chart.kind === 'table'} onSelect={onSelect} />
-      ) : chart.kind === 'pie' ? (
-        <PieChart data={d} onSelect={onSelect} />
-      ) : chart.kind === 'trend' ? (
-        <TrendChart data={d} cumulative={!!config.cumulative} onSelect={onSelect} />
-      ) : (
-        <BarChart data={d} onSelect={onSelect} />
-      )
-  }
+  const body = !chartData ? (
+    <p className="text-sm text-muted-foreground py-6">Counting…</p>
+  ) : problem && !current ? (
+    <div className="flex items-center gap-2 text-sm text-warning py-6">
+      <AlertTriangle className="h-4 w-4" />
+      {problem}{' '}
+      <button className="underline" onClick={onEdit}>
+        Edit the chart
+      </button>
+    </div>
+  ) : (
+    <ChartBody
+      kind={kind}
+      config={config}
+      data={chartData}
+      asTable={asTable}
+      onSelect={onSelect}
+      onPoint={(id) => navigate(`/t/${itemType.slug}?view=table&item=${id}`)}
+    />
+  )
 
-  const picked = menu && grouped ? selectionOf(menu) : null
+  const picked = menu && grouped && chartData && !problem ? selectionOf(menu) : null
 
   return (
     <div
@@ -552,11 +574,44 @@ function ChartCard({
         </div>
       </div>
 
+      {drill.length > 0 && (
+        <nav aria-label="Drill-down" className="flex flex-wrap items-center gap-1 text-xs mb-2">
+          <button
+            className="text-muted-foreground hover:text-foreground underline"
+            onClick={() => setDrill([])}
+          >
+            {chart.title}
+          </button>
+          {drill.map((step, i) => (
+            <span key={i} className="flex items-center gap-1">
+              <ChevronRight className="h-3 w-3 text-muted-foreground" />
+              {i === drill.length - 1 ? (
+                <span className="font-medium">
+                  {step.label} by {nameOf(step.config.group_by).toLowerCase()}
+                </span>
+              ) : (
+                <button
+                  className="text-muted-foreground hover:text-foreground underline"
+                  onClick={() => setDrill(drill.slice(0, i + 1))}
+                >
+                  {step.label}
+                </button>
+              )}
+            </span>
+          ))}
+        </nav>
+      )}
       <div className="relative" data-chart-box>
         {body}
         {picked && menu && (
           <>
-            <div className="fixed inset-0 z-20" onClick={() => setMenu(null)} />
+            <div
+              className="fixed inset-0 z-20"
+              onClick={() => {
+                setMenu(null)
+                setShowBreakdown(false)
+              }}
+            />
             <div
               role="menu"
               className="absolute z-30 min-w-52 rounded-md border bg-popover p-1 shadow-lg text-sm"
@@ -587,6 +642,37 @@ function ChartCard({
               >
                 Open {picked.count.toLocaleString()} {picked.count === 1 ? 'record' : 'records'}
               </button>
+              <button
+                role="menuitem"
+                aria-expanded={showBreakdown}
+                className="w-full text-left px-2 py-1.5 rounded hover:bg-accent focus:bg-accent outline-none flex items-center justify-between"
+                onClick={() => setShowBreakdown((v) => !v)}
+              >
+                Break down by
+                <ChevronRight
+                  className={cn('h-3.5 w-3.5 transition-transform', showBreakdown && 'rotate-90')}
+                />
+              </button>
+              {showBreakdown && (
+                <div className="max-h-56 overflow-auto border-t mt-1 pt-1">
+                  {groupable
+                    .filter((c) => c.key !== config.group_by)
+                    .map((c) => (
+                      <button
+                        key={c.key}
+                        role="menuitem"
+                        className="w-full text-left px-2 py-1 rounded hover:bg-accent focus:bg-accent outline-none text-xs"
+                        onClick={() => {
+                          setMenu(null)
+                          setShowBreakdown(false)
+                          breakDown(c.key, picked.add, picked.label)
+                        }}
+                      >
+                        {c.name}
+                      </button>
+                    ))}
+                </div>
+              )}
             </div>
           </>
         )}

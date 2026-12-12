@@ -35,7 +35,8 @@ A graph-native, low-code Product Lifecycle Management platform for engineers to 
 │   │   ├── 0011_saved_views.sql
 │   │   ├── 0012_multi_table_baselines.sql
 │   │   ├── 0013_windchill.sql
-│   │   └── 0014_date_columns_and_charts.sql
+│   │   ├── 0014_date_columns_and_charts.sql
+│   │   └── 0015_calculated_columns.sql
 │   ├── src/
 │   │   ├── main.rs           # Thin entrypoint
 │   │   ├── lib.rs            # Router builder, app state
@@ -46,6 +47,7 @@ A graph-native, low-code Product Lifecycle Management platform for engineers to 
 │   │   ├── graph_engine.rs   # Links, lookups, suspect propagation
 │   │   ├── snapshot.rs       # Record snapshots and field/link diff (revisions, baselines)
 │   │   ├── dates.rs          # `date` column parsing (ISO, day-first, 4 Mar 2027)
+│   │   ├── formula.rs        # calculated (`formula`) columns: parse, check, evaluate
 │   │   ├── approvals.rs      # Approval flow steps, deciders, notifications
 │   │   ├── import/           # parse (xlsx/csv) and run (dry run/commit)
 │   │   ├── audit.rs          # audit_logs / outbox_events row helpers
@@ -89,7 +91,7 @@ A graph-native, low-code Product Lifecycle Management platform for engineers to 
         │   ├── ui/           # shadcn/ui components
         │   ├── layout/       # Sidebar, header
         │   ├── grid/         # AG Grid config, Excel-style selection/fill/undo, views, status bar
-        │   ├── dashboard/    # Table dashboard, chart builder, SVG charts
+        │   ├── dashboard/    # Table dashboard, chart builder (live preview), ECharts, drill-down
         │   ├── approvals/    # Diff view, flow steps
         │   ├── windchill/    # WC mark, open-in-Windchill link, sync panel
         │   └── dialogs/      # AddColumn, NewTable, etc.
@@ -238,9 +240,16 @@ docker run --rm -v "$PWD/frontend:/app" -w /app node:22-alpine sh -c "npm ci && 
 - `GET /api/item-types/{slug}/dashboard/records?group_by=&step=&key=&split_by=&split_step=&split_key=&filters=` → ids of the current records in one bar/slice/part/cell (no `key` = blank bucket); the grid opens them via `?view=table&chart_sel=<JSON selection>&chart_label=`
 - `GET /api/item-types/{slug}/dashboard/values?column=` → `[{ key, label, count }]` for picking filter values
 - A chart whose column was removed returns `data: { problem }` instead of failing
+- Chart columns may be link paths: `<link key>.<column key>` (up to 3 links, e.g. `approved_suppliers.country`) anywhere a column is named (group_by, split_by, value_field, x/y/color, filters); a record linked to several targets counts once per distinct value; lookups are read as their path
+- `POST /api/item-types/{slug}/dashboard/preview?tz=&filters=` `{ kind, config }` → `{ config, data }` for an unsaved chart (builder preview and drill-down); same validation as saving
 
 ### Date columns
 - `data_type: "date"`; stored as `"YYYY-MM-DD"`; the API and import accept ISO (time dropped), day-first `D/M/YYYY` / `D.M.YYYY`, `D Mon YYYY`, `D-Mon-YYYY`; import guesses `date` when every cell parses
+
+### Calculated columns
+- `data_type: "formula"`, config `{ expression, unit? }`; the server saves `expression` with column keys and `refs` (keys used); 422 under `expression` for bad syntax or columns that aren't number/unit_number/date on the same table
+- Expression: `+ - * /`, brackets, numbers, `key` or `[Column Name]`, `round(x[, places])`, `abs`, `min`, `max`, `today()`; dates count as days; blank input or divide by zero = blank
+- Worked out on read (hydrated like a lookup, `{ value, unit }` when a unit is set), never stored; cannot be set, required, or imported; a column a formula uses cannot be deleted (409)
 
 ### Baselines
 - `POST /api/item-types/{slug}/baselines` `{ name, description?, item_ids? }` → summary; no `item_ids` = whole table at latest revisions (`scope: table`), else those records (`scope: selection`); 422 for empty name/ids or ids from another table, 409 for a name the table already uses (case-insensitive)
@@ -329,6 +338,8 @@ Status codes: 400 (malformed), 401 (`UNAUTHORIZED`, entra mode), 403 (`FORBIDDEN
 | 2026-12-12 | Charts are hand-written SVG with the dataviz palette (validated against the dark surface), not a chart library | No new dependency for CI's npm audit; marks, colours and hover follow one spec (superseded below) |
 | 2026-12-12 | Dashboards draw with Apache ECharts (Apache-2.0, tree-shaken core, SVG renderer), keeping the dataviz palette | Replacing basic Tableau use needs stacked bars, trends, scatter, zoom and many more forms; ECharts is free with no paid tier, unlike AG Charts Enterprise |
 | 2026-12-12 | Chart numbers come from `routes/dashboards/engine.rs` over current records in memory (columns loaded once per request), not SQL per chart or a separate analytics store | Same rules for every chart kind and filter; fine at POC scale (thousands of records); materialized views or DuckDB only if real data is slow |
+| 2026-12-12 | Charts follow links by column path (`link.col`, max 3 hops) and calculated columns are `formula` fields evaluated on read | Covers Tableau-style joins and calculated fields without a second data store or stored values that can go stale |
+| 2026-12-12 | Drill-down is client state over the preview endpoint (narrow to a bar, regroup by another column), not saved | Exploring shouldn't change the shared dashboard; saving a drilled view is a later step |
 | 2026-12-12 | Date columns are a field type storing ISO text in `properties`; input is read day-first for slash dates | Charts need real dates; day-first is a guess at the team's habit, ISO always works |
 | 2026-12-12 | Dashboard filters live in the page URL, not on the server | A filtered view can be shared as a link; nothing to store or audit |
 | 2026-12-12 | Demo seeder drives the API in-process (`seed.rs`), then spreads history over the past days | Seeded data passes every rule and carries real audit rows from all four users |

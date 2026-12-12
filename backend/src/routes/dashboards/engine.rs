@@ -118,12 +118,52 @@ impl Kind {
     }
 }
 
+/// Every table's columns, so chart columns can follow links into other tables.
+pub struct Schema {
+    pub table: Uuid,
+    fields: HashMap<Uuid, Vec<FieldDefinition>>,
+}
+
+impl Schema {
+    pub async fn load(pool: &PgPool, table: Uuid) -> AppResult<Schema> {
+        let rows: Vec<FieldDefinition> = sqlx::query_as(&format!(
+            "SELECT {} FROM field_definitions ORDER BY display_order, name",
+            crate::models::FIELD_COLUMNS
+        ))
+        .fetch_all(pool)
+        .await?;
+        let mut fields: HashMap<Uuid, Vec<FieldDefinition>> = HashMap::new();
+        for f in rows {
+            fields.entry(f.item_type_id).or_default().push(f);
+        }
+        Ok(Schema { table, fields })
+    }
+
+    /// The chart's own table's columns.
+    pub fn fields(&self) -> &[FieldDefinition] {
+        self.fields_of(self.table)
+    }
+
+    fn fields_of(&self, table: Uuid) -> &[FieldDefinition] {
+        self.fields.get(&table).map(Vec::as_slice).unwrap_or(&[])
+    }
+}
+
+/// A path can follow at most this many links (`supplier.country` is one).
+const MAX_HOPS: usize = 3;
+/// Separates a link column from a column of the linked table in a key.
+pub const PATH_SEP: char = '.';
+
 /// Where a column's values come from.
 #[derive(Debug, Clone)]
 enum Source {
     Lifecycle,
     Property(String),
     Link(String),
+    /// A calculated column, with its table's columns for the formula
+    Formula(Box<FieldDefinition>, Arc<Vec<FieldDefinition>>),
+    /// Follow a link column, then read a column of the linked records
+    Path(String, Box<ColumnInfo>),
 }
 
 /// A checked column reference.
@@ -157,8 +197,28 @@ impl Column {
     }
 }
 
+const REMOVED: &str = "A column this chart uses was removed.";
+
 /// Check `key` against the table: its column, or a message for the chart.
-pub fn describe(fields: &[FieldDefinition], key: &str) -> Result<ColumnInfo, String> {
+/// `link.column` reads a column of the linked records (up to three links deep).
+pub fn describe(schema: &Schema, key: &str) -> Result<ColumnInfo, String> {
+    let mut info = describe_in(schema, schema.table, key, 0)?;
+    info.key = key.to_string();
+    Ok(info)
+}
+
+fn describe_in(schema: &Schema, table: Uuid, key: &str, hops: usize) -> Result<ColumnInfo, String> {
+    let fields = schema.fields_of(table);
+    if let Some((link_key, rest)) = key.split_once(PATH_SEP) {
+        if hops >= MAX_HOPS {
+            return Err(format!("Follow at most {} links", MAX_HOPS));
+        }
+        let link = fields
+            .iter()
+            .find(|f| f.key == link_key && f.data_type == "record_link")
+            .ok_or(REMOVED)?;
+        return follow(schema, link, rest, &link.name, hops);
+    }
     if key == LIFECYCLE_KEY {
         return Ok(ColumnInfo {
             key: key.into(),
@@ -168,9 +228,7 @@ pub fn describe(fields: &[FieldDefinition], key: &str) -> Result<ColumnInfo, Str
             source: Source::Lifecycle,
         });
     }
-    let Some(field) = fields.iter().find(|f| f.key == key) else {
-        return Err("A column this chart uses was removed.".into());
-    };
+    let field = fields.iter().find(|f| f.key == key).ok_or(REMOVED)?;
     let kind = match field.data_type.as_str() {
         "text" => Kind::Text,
         "enum" => Kind::Choice(
@@ -185,14 +243,29 @@ pub fn describe(fields: &[FieldDefinition], key: &str) -> Result<ColumnInfo, Str
         ),
         "boolean" => Kind::YesNo,
         "record_link" => Kind::Link,
-        "number" | "unit_number" => Kind::Number,
+        "number" | "unit_number" | "formula" => Kind::Number,
         "date" => Kind::Date,
+        "lookup" => {
+            // A lookup is a link path someone saved as a column
+            let link_key = field.config["link_field_key"].as_str().unwrap_or_default();
+            let target_key = field.config["target_field_key"]
+                .as_str()
+                .unwrap_or_default();
+            let link = fields
+                .iter()
+                .find(|f| f.key == link_key && f.data_type == "record_link")
+                .ok_or(REMOVED)?;
+            let mut info = follow(schema, link, target_key, &link.name, hops)?;
+            info.key = key.into();
+            info.name = field.name.clone();
+            return Ok(info);
+        }
         _ => return Err(format!("'{}' can't be charted yet.", field.name)),
     };
-    let source = if kind == Kind::Link {
-        Source::Link(field.key.clone())
-    } else {
-        Source::Property(field.key.clone())
+    let source = match field.data_type.as_str() {
+        "record_link" => Source::Link(field.key.clone()),
+        "formula" => Source::Formula(Box::new(field.clone()), Arc::new(fields.to_vec())),
+        _ => Source::Property(field.key.clone()),
     };
     Ok(ColumnInfo {
         key: key.into(),
@@ -203,42 +276,114 @@ pub fn describe(fields: &[FieldDefinition], key: &str) -> Result<ColumnInfo, Str
     })
 }
 
+/// A column of the records `link` points at.
+fn follow(
+    schema: &Schema,
+    link: &FieldDefinition,
+    rest: &str,
+    link_name: &str,
+    hops: usize,
+) -> Result<ColumnInfo, String> {
+    let target = link.config["target_item_type_id"]
+        .as_str()
+        .and_then(|s| Uuid::parse_str(s).ok())
+        .ok_or(REMOVED)?;
+    let inner = describe_in(schema, target, rest, hops + 1)?;
+    Ok(ColumnInfo {
+        key: format!("{}{}{}", link.key, PATH_SEP, rest),
+        name: format!("{} › {}", link_name, inner.name),
+        kind: inner.kind.clone(),
+        unit: inner.unit.clone(),
+        source: Source::Path(link.key.clone(), Box::new(inner)),
+    })
+}
+
+type BoxFuture<'a, T> = std::pin::Pin<Box<dyn std::future::Future<Output = T> + Send + 'a>>;
+
 /// Read a column's values for these records.
-pub async fn load(pool: &PgPool, info: &ColumnInfo, records: &[Record]) -> AppResult<Column> {
-    let mut values: HashMap<Uuid, Vec<Value>> = HashMap::with_capacity(records.len());
-    match &info.source {
-        Source::Lifecycle => {
-            for r in records {
-                values.insert(r.id, vec![Value::String(r.state.clone())]);
+pub fn load<'a>(
+    pool: &'a PgPool,
+    info: &'a ColumnInfo,
+    records: &'a [Record],
+) -> BoxFuture<'a, AppResult<Column>> {
+    Box::pin(async move {
+        let mut values: HashMap<Uuid, Vec<Value>> = HashMap::with_capacity(records.len());
+        let ids: Vec<Uuid> = records.iter().map(|r| r.id).collect();
+        match &info.source {
+            Source::Lifecycle => {
+                for r in records {
+                    values.insert(r.id, vec![Value::String(r.state.clone())]);
+                }
             }
-        }
-        Source::Property(key) => {
-            for r in records {
-                if let Some(v) = cell(&r.properties[key], &info.kind) {
-                    values.insert(r.id, vec![v]);
+            Source::Property(key) => {
+                for r in records {
+                    if let Some(v) = cell(&r.properties[key], &info.kind) {
+                        values.insert(r.id, vec![v]);
+                    }
+                }
+            }
+            Source::Formula(field, fields) => {
+                for r in records {
+                    if let Some(v) = crate::formula::value(field, fields, &r.properties) {
+                        values.insert(r.id, vec![Value::from(v)]);
+                    }
+                }
+            }
+            Source::Link(key) => {
+                let rows: Vec<(Uuid, String)> = sqlx::query_as(
+                    r#"SELECT l.source_item_id, t.item_code FROM item_links l
+                       JOIN items t ON t.id = l.target_item_id
+                       WHERE l.source_item_id = ANY($1) AND l.source_field_key = $2
+                       ORDER BY l.position"#,
+                )
+                .bind(&ids)
+                .bind(key)
+                .fetch_all(pool)
+                .await?;
+                for (source, code) in rows {
+                    values.entry(source).or_default().push(Value::String(code));
+                }
+            }
+            Source::Path(key, inner) => {
+                // The linked revisions themselves, as pinned or tracked by each link
+                let rows: Vec<(Uuid, Uuid, String, String, Value)> = sqlx::query_as(
+                    r#"SELECT l.source_item_id, t.id, t.item_code, t.lifecycle_state, t.properties
+                       FROM item_links l JOIN items t ON t.id = l.target_item_id
+                       WHERE l.source_item_id = ANY($1) AND l.source_field_key = $2
+                       ORDER BY l.position"#,
+                )
+                .bind(&ids)
+                .bind(key)
+                .fetch_all(pool)
+                .await?;
+                let mut seen = HashSet::new();
+                let mut targets = Vec::new();
+                for (_, id, code, state, properties) in &rows {
+                    if seen.insert(*id) {
+                        targets.push(Record {
+                            id: *id,
+                            code: code.clone(),
+                            label: code.clone(),
+                            state: state.clone(),
+                            properties: properties.clone(),
+                        });
+                    }
+                }
+                let column = load(pool, inner, &targets).await?;
+                for (source, target, ..) in &rows {
+                    let entry = values.entry(*source).or_default();
+                    for v in column.values(*target) {
+                        if !entry.contains(v) {
+                            entry.push(v.clone());
+                        }
+                    }
                 }
             }
         }
-        Source::Link(key) => {
-            let ids: Vec<Uuid> = records.iter().map(|r| r.id).collect();
-            let rows: Vec<(Uuid, String)> = sqlx::query_as(
-                r#"SELECT l.source_item_id, t.item_code FROM item_links l
-                   JOIN items t ON t.id = l.target_item_id
-                   WHERE l.source_item_id = ANY($1) AND l.source_field_key = $2
-                   ORDER BY l.position"#,
-            )
-            .bind(&ids)
-            .bind(key)
-            .fetch_all(pool)
-            .await?;
-            for (source, code) in rows {
-                values.entry(source).or_default().push(Value::String(code));
-            }
-        }
-    }
-    Ok(Column {
-        info: info.clone(),
-        values,
+        Ok(Column {
+            info: info.clone(),
+            values,
+        })
     })
 }
 
@@ -362,11 +507,13 @@ impl Dimension {
     /// A record's bucket keys; `[None]` is the blank bucket.
     pub fn keys(&self, id: Uuid) -> Vec<Option<String>> {
         let values = self.column.values(id);
-        let keys: Vec<Option<String>> = values
-            .iter()
-            .filter_map(|v| self.key_of(v))
-            .map(Some)
-            .collect();
+        let mut keys: Vec<Option<String>> = Vec::with_capacity(values.len());
+        for k in values.iter().filter_map(|v| self.key_of(v)).map(Some) {
+            // Two linked records with the same value count once under it
+            if !keys.contains(&k) {
+                keys.push(k);
+            }
+        }
         if keys.is_empty() {
             vec![None]
         } else {
@@ -510,14 +657,11 @@ pub fn parse_filters(v: &Value) -> Result<Vec<Filter>, String> {
 }
 
 /// Check filters against the table; returns them tidied.
-pub fn check_filters(
-    fields: &[FieldDefinition],
-    filters: &[Filter],
-) -> Result<Vec<Filter>, String> {
+pub fn check_filters(schema: &Schema, filters: &[Filter]) -> Result<Vec<Filter>, String> {
     filters
         .iter()
         .map(|f| {
-            let info = describe(fields, &f.column)?;
+            let info = describe(schema, &f.column)?;
             let mut f = f.clone();
             let ranged = f.min.is_some() || f.max.is_some();
             if f.values.is_none() && !ranged {
@@ -552,20 +696,16 @@ pub fn check_filters(
 /// Columns the filters and the chart use, loaded once.
 pub struct Columns<'a> {
     pool: &'a PgPool,
-    fields: &'a [FieldDefinition],
+    schema: &'a Schema,
     records: &'a [Record],
     loaded: HashMap<String, Arc<Column>>,
 }
 
 impl<'a> Columns<'a> {
-    pub fn new(
-        pool: &'a PgPool,
-        fields: &'a [FieldDefinition],
-        records: &'a [Record],
-    ) -> Columns<'a> {
+    pub fn new(pool: &'a PgPool, schema: &'a Schema, records: &'a [Record]) -> Columns<'a> {
         Columns {
             pool,
-            fields,
+            schema,
             records,
             loaded: HashMap::new(),
         }
@@ -576,7 +716,7 @@ impl<'a> Columns<'a> {
         if let Some(c) = self.loaded.get(key) {
             return Ok(Ok(c.clone()));
         }
-        let info = match describe(self.fields, key) {
+        let info = match describe(self.schema, key) {
             Ok(info) => info,
             Err(message) => return Ok(Err(message)),
         };

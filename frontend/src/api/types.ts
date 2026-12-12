@@ -24,7 +24,15 @@ export interface FieldDefinition {
   name: string
   key: string
   data_type:
-    'text' | 'number' | 'boolean' | 'enum' | 'unit_number' | 'record_link' | 'lookup' | 'date'
+    | 'text'
+    | 'number'
+    | 'boolean'
+    | 'enum'
+    | 'unit_number'
+    | 'record_link'
+    | 'lookup'
+    | 'date'
+    | 'formula'
   config: FieldConfig
   is_required: boolean
   display_order: number
@@ -42,6 +50,12 @@ export interface FieldConfig {
   pattern?: string | null
   pattern_hint?: string | null
   allow_multiple?: boolean
+  // Lookup columns
+  link_field_key?: string
+  target_field_key?: string
+  // Calculated columns: expression over column keys, and the keys it reads
+  expression?: string
+  refs?: string[]
 }
 
 /** A field as returned by create/update, with how many records break its rules. */

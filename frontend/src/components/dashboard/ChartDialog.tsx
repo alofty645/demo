@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react'
+import { useEffect, useState } from 'react'
 import { useMutation, useQueryClient } from '@tanstack/react-query'
 import { toast } from 'sonner'
 import {
@@ -52,13 +52,11 @@ import {
   PROGRESS_COLORS,
   SERIES_OPTIONS,
   STEP_OPTIONS,
-  dateFields,
-  groupLabel,
   groupableFields,
-  isDateColumn,
-  numericFields,
 } from '@/lib/dashboard'
-import { FilterChips } from './Filters'
+import { useChartColumns, type ChartColumn, type ChartColumns } from '@/lib/chartColumns'
+import { ColumnOptions, FilterChips } from './Filters'
+import { ChartPreview } from './ChartPreview'
 
 const NONE = '__none__'
 
@@ -77,26 +75,22 @@ const HAS_SPLIT: ChartKind[] = ['bar', 'table', 'trend']
 const HAS_MEASURE: ChartKind[] = ['bar', 'pie', 'table', 'trend', 'kpi']
 
 /** The title a chart gets until the person types their own. */
-function suggestTitle(itemType: ItemTypeWithFields, s: BuilderState): string {
-  const name = (key: string) => groupLabel(itemType, key).toLowerCase()
+function suggestTitle(itemType: ItemTypeWithFields, cols: ChartColumns, s: BuilderState): string {
+  const name = (key: string) => cols.nameOf(key).toLowerCase()
   const [op, key] = s.measure.split(':')
   const what =
-    op === 'count'
-      ? itemType.name
-      : `${MEASURE_WORDS[op as ChartMeasure]} ${itemType.fields.find((f) => f.key === key)?.name.toLowerCase() ?? ''}`
+    op === 'count' ? itemType.name : `${MEASURE_WORDS[op as ChartMeasure]} ${key ? name(key) : ''}`
   switch (s.kind) {
     case 'line':
       return `${itemType.name} progress over time`
     case 'kpi':
       return op === 'count' ? `${itemType.name} records` : what
     case 'scatter':
-      return s.xField && s.yField
-        ? `${groupLabel(itemType, s.yField)} against ${name(s.xField)}`
-        : ''
+      return s.xField && s.yField ? `${cols.nameOf(s.yField)} against ${name(s.xField)}` : ''
     default: {
       if (!s.groupBy) return ''
       const split = s.splitBy ? ` and ${name(s.splitBy)}` : ''
-      const per = isDateColumn(itemType, s.groupBy) ? ` per ${s.step}` : ''
+      const per = cols.kindOf(s.groupBy) === 'date' ? ` per ${s.step}` : ''
       return `${what} by ${name(s.groupBy)}${split}${per}`
     }
   }
@@ -190,9 +184,9 @@ interface ChartDialogProps {
 /** Chart builder: pick the chart type, the columns it uses, what to measure and which records count. */
 export function ChartDialog({ open, onOpenChange, itemType, chart }: ChartDialogProps) {
   const queryClient = useQueryClient()
-  const groupable = useMemo(() => groupableFields(itemType), [itemType])
-  const numeric = useMemo(() => numericFields(itemType), [itemType])
-  const dates = useMemo(() => dateFields(itemType), [itemType])
+  const cols = useChartColumns(itemType)
+  const { groupable, numbers: numeric, dates } = cols
+  const isDate = (key: string) => cols.kindOf(key) === 'date'
 
   const [s, setS] = useState<BuilderState>(() => stateOf(itemType, chart))
   const [title, setTitle] = useState('')
@@ -213,16 +207,16 @@ export function ChartDialog({ open, onOpenChange, itemType, chart }: ChartDialog
   useEffect(() => {
     const [op] = s.measure.split(':')
     if (s.kind === 'pie' && op !== 'count' && op !== 'sum') set({ measure: 'count' })
-    if (s.kind === 'trend' && !isDateColumn(itemType, s.groupBy) && dates[0])
+    if (s.kind === 'trend' && cols.kindOf(s.groupBy) !== 'date' && dates[0])
       set({ groupBy: dates[0].key })
     if (s.kind === 'scatter') {
       const axes = [...numeric, ...dates]
       if (!s.xField && axes[0]) set({ xField: (dates[0] ?? axes[0]).key })
       if (!s.yField && numeric[0]) set({ yField: numeric[0].key })
     }
-  }, [s.kind, s.measure, s.groupBy, s.xField, s.yField, itemType, dates, numeric])
+  }, [s.kind, s.measure, s.groupBy, s.xField, s.yField, cols, dates, numeric])
 
-  const shownTitle = titleEdited ? title : suggestTitle(itemType, s)
+  const shownTitle = titleEdited ? title : suggestTitle(itemType, cols, s)
 
   const save = useMutation({
     mutationFn: () => {
@@ -259,24 +253,19 @@ export function ChartDialog({ open, onOpenChange, itemType, chart }: ChartDialog
     id: string,
     value: string,
     onChange: (v: string) => void,
-    options: { key: string; name: string }[],
-    opts: { optional?: string; lifecycle?: boolean } = {}
+    options: ChartColumn[],
+    optional?: string
   ) => (
     <Select
-      value={value || (opts.optional ? NONE : '')}
+      value={value || (optional ? NONE : '')}
       onValueChange={(v) => onChange(v === NONE ? '' : v)}
     >
       <SelectTrigger id={id}>
         <SelectValue placeholder="Pick a column" />
       </SelectTrigger>
-      <SelectContent>
-        {opts.optional && <SelectItem value={NONE}>{opts.optional}</SelectItem>}
-        {opts.lifecycle && <SelectItem value={LIFECYCLE_KEY}>Lifecycle state</SelectItem>}
-        {options.map((f) => (
-          <SelectItem key={f.key} value={f.key}>
-            {f.name}
-          </SelectItem>
-        ))}
+      <SelectContent className="max-h-80">
+        {optional && <SelectItem value={NONE}>{optional}</SelectItem>}
+        <ColumnOptions columns={options} />
       </SelectContent>
     </Select>
   )
@@ -395,11 +384,8 @@ export function ChartDialog({ open, onOpenChange, itemType, chart }: ChartDialog
                   {s.kind === 'trend' ? 'Along' : s.kind === 'table' ? 'Rows' : 'Group by'}
                 </Label>
                 <div className="flex gap-2">
-                  {columnSelect('group_by', s.groupBy, (v) => set({ groupBy: v }), groupChoices, {
-                    lifecycle: s.kind !== 'trend',
-                  })}
-                  {isDateColumn(itemType, s.groupBy) &&
-                    stepSelect('step', s.step, (v) => set({ step: v }))}
+                  {columnSelect('group_by', s.groupBy, (v) => set({ groupBy: v }), groupChoices)}
+                  {isDate(s.groupBy) && stepSelect('step', s.step, (v) => set({ step: v }))}
                 </div>
                 {itemType.fields.find((f) => f.key === s.groupBy)?.config.allow_multiple && (
                   <p className="text-xs text-muted-foreground">
@@ -418,11 +404,14 @@ export function ChartDialog({ open, onOpenChange, itemType, chart }: ChartDialog
                         : 'Split bars by'}
                   </Label>
                   <div className="flex gap-2">
-                    {columnSelect('split_by', s.splitBy, (v) => set({ splitBy: v }), groupable, {
-                      optional: 'Nothing',
-                      lifecycle: true,
-                    })}
-                    {isDateColumn(itemType, s.splitBy) &&
+                    {columnSelect(
+                      'split_by',
+                      s.splitBy,
+                      (v) => set({ splitBy: v }),
+                      groupable,
+                      'Nothing'
+                    )}
+                    {isDate(s.splitBy) &&
                       stepSelect('split_step', s.splitStep, (v) => set({ splitStep: v }))}
                   </div>
                   {error('split_by', 'split_step')}
@@ -451,10 +440,13 @@ export function ChartDialog({ open, onOpenChange, itemType, chart }: ChartDialog
               </div>
               <div className="space-y-2">
                 <Label htmlFor="color_by">Colour by</Label>
-                {columnSelect('color_by', s.colorBy, (v) => set({ colorBy: v }), groupable, {
-                  optional: 'Nothing',
-                  lifecycle: true,
-                })}
+                {columnSelect(
+                  'color_by',
+                  s.colorBy,
+                  (v) => set({ colorBy: v }),
+                  groupable,
+                  'Nothing'
+                )}
                 {error('color_by')}
               </div>
             </div>
@@ -474,7 +466,7 @@ export function ChartDialog({ open, onOpenChange, itemType, chart }: ChartDialog
                     .flatMap((m) =>
                       numeric.map((f) => (
                         <SelectItem key={`${m}:${f.key}`} value={`${m}:${f.key}`}>
-                          {MEASURE_WORDS[m]} {f.name}
+                          {MEASURE_WORDS[m]} {f.name.toLowerCase()}
                         </SelectItem>
                       ))
                     )}
@@ -504,6 +496,19 @@ export function ChartDialog({ open, onOpenChange, itemType, chart }: ChartDialog
               {error('filters')}
             </div>
           )}
+
+          <ChartPreview
+            slug={itemType.slug}
+            kind={s.kind}
+            config={configOf(s)}
+            enabled={
+              s.kind === 'line'
+                ? s.series.length > 0
+                : s.kind === 'scatter'
+                  ? !!s.xField && !!s.yField
+                  : s.kind === 'kpi' || s.groupBy !== ''
+            }
+          />
 
           <div className="space-y-2">
             <Label htmlFor="chart_title">Title</Label>
