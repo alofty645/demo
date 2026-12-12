@@ -1,0 +1,320 @@
+use axum::{
+    extract::{Path, State},
+    Json,
+};
+use sqlx::PgPool;
+use uuid::Uuid;
+
+use crate::audit::{insert_audit, insert_outbox};
+use crate::error::{AppError, AppResult};
+use crate::graph_engine;
+use crate::models::*;
+use crate::schema_validator;
+
+use super::hydrate::{
+    build_search_text, fetch_hydrated, get_fields_for_type, get_item_type_by_slug, hydrate_item,
+    load_item_for_update,
+};
+
+pub async fn list_items(
+    State(pool): State<PgPool>,
+    Path(slug): Path<String>,
+) -> AppResult<Json<Vec<HydratedItem>>> {
+    let item_type = get_item_type_by_slug(&pool, &slug).await?;
+    let fields = get_fields_for_type(&pool, item_type.id).await?;
+
+    let items = sqlx::query_as::<_, Item>(
+        r#"SELECT id, item_type_id, item_code, revision, is_latest,
+                  external_id, external_url, properties, search_text,
+                  created_by, created_at, updated_at, lifecycle_state, classification
+           FROM items WHERE item_type_id = $1 AND is_latest = true
+           ORDER BY item_code"#,
+    )
+    .bind(item_type.id)
+    .fetch_all(&pool)
+    .await?;
+
+    let mut result = Vec::new();
+    for item in items {
+        let hydrated = hydrate_item(&pool, item, &fields, &item_type).await?;
+        result.push(hydrated);
+    }
+
+    Ok(Json(result))
+}
+
+pub async fn get_item(
+    State(pool): State<PgPool>,
+    Path(id): Path<Uuid>,
+) -> AppResult<Json<HydratedItemWithType>> {
+    let item = sqlx::query_as::<_, Item>(
+        r#"SELECT id, item_type_id, item_code, revision, is_latest,
+                  external_id, external_url, properties, search_text,
+                  created_by, created_at, updated_at, lifecycle_state, classification
+           FROM items WHERE id = $1"#,
+    )
+    .bind(id)
+    .fetch_optional(&pool)
+    .await?
+    .ok_or_else(|| AppError::NotFound("Item not found".to_string()))?;
+
+    let item_type = sqlx::query_as::<_, ItemType>(
+        r#"SELECT id, name, slug, code_prefix, description, icon, label_field_key,
+                  next_item_number, is_external, external_source, created_at
+           FROM item_types WHERE id = $1"#,
+    )
+    .bind(item.item_type_id)
+    .fetch_one(&pool)
+    .await?;
+
+    let fields = get_fields_for_type(&pool, item_type.id).await?;
+
+    // Get all revisions for this item_code
+    let revisions = sqlx::query_as::<_, RevisionInfo>(
+        r#"SELECT id, revision, is_latest, lifecycle_state, created_at
+           FROM items WHERE item_type_id = $1 AND item_code = $2
+           ORDER BY created_at"#,
+    )
+    .bind(item.item_type_id)
+    .bind(&item.item_code)
+    .fetch_all(&pool)
+    .await?;
+
+    let hydrated = hydrate_item(&pool, item, &fields, &item_type).await?;
+
+    Ok(Json(HydratedItemWithType {
+        item: hydrated,
+        item_type: ItemTypeInfo {
+            name: item_type.name,
+            slug: item_type.slug,
+            icon: item_type.icon,
+        },
+        revisions,
+    }))
+}
+
+pub async fn create_item(
+    State(pool): State<PgPool>,
+    Path(slug): Path<String>,
+    Json(input): Json<CreateItem>,
+) -> AppResult<Json<HydratedItem>> {
+    let item_type = get_item_type_by_slug(&pool, &slug).await?;
+    let fields = get_fields_for_type(&pool, item_type.id).await?;
+
+    // Validate properties
+    let properties = schema_validator::validate_properties(&input.properties, &fields, true)?;
+
+    let mut tx = pool.begin().await?;
+
+    // Generate item code atomically
+    let next_number: i32 = sqlx::query_scalar(
+        "UPDATE item_types SET next_item_number = next_item_number + 1 WHERE id = $1 RETURNING next_item_number - 1"
+    )
+    .bind(item_type.id)
+    .fetch_one(&mut *tx)
+    .await?;
+
+    let item_code = format!("{}-{:03}", item_type.code_prefix, next_number);
+
+    // Build search text
+    let search_text = build_search_text(&item_code, "A", &properties);
+
+    let id = Uuid::now_v7();
+    let now = chrono::Utc::now();
+
+    sqlx::query(
+        r#"INSERT INTO items (id, item_type_id, item_code, revision, is_latest,
+                              properties, search_text, created_by, created_at, updated_at)
+           VALUES ($1, $2, $3, 'A', true, $4, $5, 'engineer', $6, $6)"#,
+    )
+    .bind(id)
+    .bind(item_type.id)
+    .bind(&item_code)
+    .bind(&properties)
+    .bind(&search_text)
+    .bind(now)
+    .execute(&mut *tx)
+    .await?;
+
+    // Create audit log for creation
+    let audit_id = Uuid::now_v7();
+    sqlx::query(
+        r#"INSERT INTO audit_logs (id, item_id, action, new_value, changed_by, changed_at)
+           VALUES ($1, $2, 'CREATE', $3, 'engineer', $4)"#,
+    )
+    .bind(audit_id)
+    .bind(id)
+    .bind(&properties)
+    .bind(now)
+    .execute(&mut *tx)
+    .await?;
+
+    // Process links
+    if let Some(links_obj) = input.links.as_object() {
+        for (field_key, target_id_val) in links_obj {
+            if let Some(target_id_str) = target_id_val.as_str() {
+                let target_id = graph_engine::parse_target_id(field_key, target_id_str)?;
+
+                graph_engine::create_link(&mut tx, &pool, id, field_key, target_id, &fields)
+                    .await?;
+
+                // Audit log for link
+                let audit_id = Uuid::now_v7();
+                sqlx::query(
+                    r#"INSERT INTO audit_logs (id, item_id, action, field_key, new_value, changed_by, changed_at)
+                       VALUES ($1, $2, 'ADD_LINK', $3, $4, 'engineer', $5)"#,
+                )
+                .bind(audit_id)
+                .bind(id)
+                .bind(field_key)
+                .bind(serde_json::json!(target_id_str))
+                .bind(now)
+                .execute(&mut *tx)
+                .await?;
+            }
+        }
+    }
+
+    // Create outbox event
+    let event_id = Uuid::now_v7();
+    sqlx::query(
+        r#"INSERT INTO outbox_events (id, aggregate_type, aggregate_id, event_type, payload)
+           VALUES ($1, 'item', $2, 'ITEM_CREATED', $3)"#,
+    )
+    .bind(event_id)
+    .bind(id)
+    .bind(serde_json::json!({ "item_code": item_code, "item_type_id": item_type.id }))
+    .execute(&mut *tx)
+    .await?;
+
+    tx.commit().await?;
+
+    // Fetch and hydrate the created item
+    let item = sqlx::query_as::<_, Item>(
+        r#"SELECT id, item_type_id, item_code, revision, is_latest,
+                  external_id, external_url, properties, search_text,
+                  created_by, created_at, updated_at, lifecycle_state, classification
+           FROM items WHERE id = $1"#,
+    )
+    .bind(id)
+    .fetch_one(&pool)
+    .await?;
+
+    let hydrated = hydrate_item(&pool, item, &fields, &item_type).await?;
+    Ok(Json(hydrated))
+}
+
+/// Edit a Draft item in place. Released and Obsolete items are immutable (409).
+pub async fn update_item(
+    State(pool): State<PgPool>,
+    Path(id): Path<Uuid>,
+    Json(input): Json<UpdateItem>,
+) -> AppResult<Json<HydratedItem>> {
+    let mut tx = pool.begin().await?;
+    let item = load_item_for_update(&mut tx, id).await?;
+
+    if item.lifecycle_state != LIFECYCLE_DRAFT {
+        return Err(AppError::Conflict(format!(
+            "{} {} is {} and cannot be edited; create a new revision instead",
+            item.item_code, item.revision, item.lifecycle_state
+        )));
+    }
+
+    let fields = get_fields_for_type(&pool, item.item_type_id).await?;
+    let now = chrono::Utc::now();
+    let mut changed = false;
+
+    // Properties: merge, null clears a key
+    let old_props = item.properties.as_object().cloned().unwrap_or_default();
+    let mut merged = old_props.clone();
+    if let Some(ref props) = input.properties {
+        let validated = schema_validator::validate_properties(props, &fields, false)?;
+        let validated = validated.as_object().cloned().unwrap_or_default();
+        let raw = props.as_object().cloned().unwrap_or_default();
+
+        for key in raw.keys() {
+            let old_value = old_props.get(key).cloned();
+            let new_value = validated.get(key).cloned();
+            if old_value == new_value {
+                continue;
+            }
+            changed = true;
+            match &new_value {
+                Some(v) => {
+                    merged.insert(key.clone(), v.clone());
+                }
+                None => {
+                    merged.remove(key);
+                }
+            }
+            insert_audit(
+                &mut tx,
+                id,
+                "UPDATE_FIELD",
+                Some(key),
+                old_value,
+                new_value,
+                now,
+            )
+            .await?;
+        }
+    }
+    let new_properties = serde_json::Value::Object(merged);
+
+    // Classification
+    let mut classification = item.classification.clone();
+    if let Some(new_class) = input.classification.clone() {
+        if new_class != item.classification {
+            changed = true;
+            insert_audit(
+                &mut tx,
+                id,
+                "UPDATE_FIELD",
+                Some("classification"),
+                item.classification.clone().map(serde_json::Value::String),
+                new_class.clone().map(serde_json::Value::String),
+                now,
+            )
+            .await?;
+            classification = new_class;
+        }
+    }
+
+    // Links: null removes, a UUID sets/replaces
+    if let Some(links_map) = input.links.as_ref().and_then(|l| l.as_object()) {
+        for (field_key, target_val) in links_map {
+            let new_target = graph_engine::parse_link_value(field_key, target_val)?;
+            if graph_engine::set_link(&mut tx, &pool, id, field_key, new_target, &fields, now)
+                .await?
+            {
+                changed = true;
+            }
+        }
+    }
+
+    if changed {
+        let search_text = build_search_text(&item.item_code, &item.revision, &new_properties);
+        sqlx::query(
+            "UPDATE items SET properties = $1, search_text = $2, classification = $3, updated_at = $4 WHERE id = $5",
+        )
+        .bind(&new_properties)
+        .bind(&search_text)
+        .bind(&classification)
+        .bind(now)
+        .bind(id)
+        .execute(&mut *tx)
+        .await?;
+
+        insert_outbox(
+            &mut tx,
+            "item",
+            id,
+            "ITEM_UPDATED",
+            serde_json::json!({ "item_code": item.item_code, "revision": item.revision }),
+        )
+        .await?;
+    }
+
+    tx.commit().await?;
+    Ok(Json(fetch_hydrated(&pool, id).await?))
+}

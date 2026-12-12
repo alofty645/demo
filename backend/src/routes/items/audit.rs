@@ -1,0 +1,58 @@
+use axum::{
+    extract::{Path, State},
+    Json,
+};
+use sqlx::PgPool;
+use std::collections::HashMap;
+use uuid::Uuid;
+
+use crate::error::{AppError, AppResult};
+use crate::models::*;
+
+pub async fn get_item_audit(
+    State(pool): State<PgPool>,
+    Path(id): Path<Uuid>,
+) -> AppResult<Json<Vec<AuditLogWithRevision>>> {
+    let item = sqlx::query_as::<_, Item>(
+        r#"SELECT id, item_type_id, item_code, revision, is_latest,
+                  external_id, external_url, properties, search_text,
+                  created_by, created_at, updated_at, lifecycle_state, classification
+           FROM items WHERE id = $1"#,
+    )
+    .bind(id)
+    .fetch_optional(&pool)
+    .await?
+    .ok_or_else(|| AppError::NotFound("Item not found".to_string()))?;
+
+    // Get all revisions of this item_code
+    let revisions: Vec<(Uuid, String)> = sqlx::query_as(
+        r#"SELECT id, revision FROM items WHERE item_type_id = $1 AND item_code = $2"#,
+    )
+    .bind(item.item_type_id)
+    .bind(&item.item_code)
+    .fetch_all(&pool)
+    .await?;
+
+    let revision_map: HashMap<Uuid, String> = revisions.into_iter().collect();
+    let item_ids: Vec<Uuid> = revision_map.keys().copied().collect();
+
+    // Get all audit logs for all revisions
+    let logs = sqlx::query_as::<_, AuditLog>(
+        r#"SELECT id, item_id, action, field_key, old_value, new_value, changed_by, changed_at
+           FROM audit_logs WHERE item_id = ANY($1)
+           ORDER BY changed_at"#,
+    )
+    .bind(&item_ids)
+    .fetch_all(&pool)
+    .await?;
+
+    let result: Vec<AuditLogWithRevision> = logs
+        .into_iter()
+        .map(|log| {
+            let revision = revision_map.get(&log.item_id).cloned().unwrap_or_default();
+            AuditLogWithRevision { log, revision }
+        })
+        .collect();
+
+    Ok(Json(result))
+}
