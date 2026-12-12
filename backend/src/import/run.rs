@@ -258,27 +258,57 @@ pub async fn run_import(
         }
     }
 
-    // Latest revision of every record in the table, by ID
+    let batch_id = Uuid::now_v7();
+    let now = Utc::now();
+    let mut tx = pool.begin().await?;
+    // A commit holds the table's lock so unique values and IDs can't race; a
+    // dry run is rolled back anyway, so it doesn't block other people's edits
+    if !dry_run {
+        data_quality::lock_item_type(&mut tx, item_type.id).await?;
+    }
+
+    // Latest revision of every record in the table, by ID, read under the lock
     let existing: HashMap<String, (Uuid, String)> = sqlx::query_as::<_, (String, Uuid, String)>(
         "SELECT item_code, id, lifecycle_state FROM items WHERE item_type_id = $1 AND is_latest = true",
     )
     .bind(item_type.id)
-    .fetch_all(pool)
+    .fetch_all(&mut *tx)
     .await?
     .into_iter()
     .map(|(code, id, state)| (code, (id, state)))
     .collect();
-
-    let batch_id = Uuid::now_v7();
-    let now = Utc::now();
-    let mut tx = pool.begin().await?;
-    data_quality::lock_item_type(&mut tx, item_type.id).await?;
 
     let mut summary = Summary::default();
     let mut results = Vec::with_capacity(sheet.rows.len());
     // First imported row for each ID and each unique (field, value)
     let mut seen_codes: HashMap<String, usize> = HashMap::new();
     let mut seen_unique: HashMap<(usize, String), usize> = HashMap::new();
+
+    // Values of unique columns already in the table (latest, non-Obsolete),
+    // read once under the lock rather than queried per row
+    let mut used_unique: HashMap<(usize, String), String> = HashMap::new();
+    if fields.iter().any(data_quality::is_unique) {
+        let rows: Vec<(String, Value)> = sqlx::query_as(
+            r#"SELECT item_code, properties FROM items
+               WHERE item_type_id = $1 AND is_latest = true AND lifecycle_state <> 'Obsolete'
+               ORDER BY item_code"#,
+        )
+        .bind(item_type.id)
+        .fetch_all(&mut *tx)
+        .await?;
+        for (code, props) in rows {
+            for (fi, field) in fields.iter().enumerate() {
+                if !data_quality::is_unique(field) {
+                    continue;
+                }
+                if let Some(v) = props.get(&field.key).filter(|v| !v.is_null()) {
+                    used_unique
+                        .entry((fi, unique_key(v)))
+                        .or_insert_with(|| code.clone());
+                }
+            }
+        }
+    }
 
     for (index, cells) in sheet.rows.iter().enumerate() {
         let row_number = sheet.row_numbers[index];
@@ -404,7 +434,7 @@ pub async fn run_import(
             }
         }
 
-        // Unique values repeated earlier in the file
+        // Unique values repeated earlier in the file or already in the table
         for (fi, field) in fields.iter().enumerate() {
             if !data_quality::is_unique(field) {
                 continue;
@@ -413,6 +443,12 @@ pub async fn run_import(
                 if let Some(first) = seen_unique.get(&(fi, unique_key(v))) {
                     duplicate = true;
                     errors.insert(field.key.clone(), format!("Same value as row {}", first));
+                } else if existing_id.is_none() {
+                    // Updates check their changed values in merge_properties
+                    if let Some(owner) = used_unique.get(&(fi, unique_key(v))) {
+                        duplicate = true;
+                        errors.insert(field.key.clone(), format!("Already used by {}", owner));
+                    }
                 }
             }
         }
@@ -449,6 +485,10 @@ pub async fn run_import(
         {
             Ok(written_code) => {
                 savepoint.commit().await?;
+                // The file's own ID (auto tables generate a different one)
+                if let Some(code) = &code {
+                    seen_codes.insert(code.clone(), row_number);
+                }
                 seen_codes.insert(written_code.clone(), row_number);
                 for (fi, field) in fields.iter().enumerate() {
                     if let Some(v) = prepared.properties.get(&field.key) {
@@ -599,17 +639,8 @@ async fn create_row(
         }
     };
 
-    let keys: Vec<String> = row.properties.keys().cloned().collect();
-    data_quality::check_unique_fields(
-        &mut *conn,
-        item_type.id,
-        fields,
-        &row.properties,
-        &keys,
-        None,
-    )
-    .await?;
-
+    // Unique values were checked against the table and the file before this
+    // row was written (run_import holds the table lock on a commit)
     let properties = Value::Object(row.properties.clone());
     let id = Uuid::now_v7();
     sqlx::query(

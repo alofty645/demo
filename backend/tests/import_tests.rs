@@ -622,3 +622,42 @@ async fn test_import_accepts_files_over_the_default_body_limit(pool: PgPool) {
     assert_eq!(status, StatusCode::OK, "{}", body);
     assert_eq!(body["row_count"], 10_000);
 }
+
+#[sqlx::test(migrations = "./migrations")]
+async fn test_auto_id_table_flags_repeated_file_ids(pool: PgPool) {
+    let app = build_router(pool);
+    create_table(
+        &app,
+        json!({ "name": "Widgets", "code_prefix": "WID", "fields": [{ "name": "Name", "data_type": "text" }] }),
+    )
+    .await;
+    let csv = "Old ID,Name\nX-1,First\nX-1,Again\nX-2,Second\n";
+    let (status, body) = upload(
+        &app,
+        "/api/item-types/widgets/import?dry_run=false",
+        "w.csv",
+        csv.as_bytes(),
+        Some(json!({ "id_column": "Old ID", "mapping": { "Name": "name" }, "update_existing": false })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{}", body);
+    assert_eq!(body["summary"]["ok"], 2, "{}", body);
+    assert_eq!(body["summary"]["duplicate"], 1, "{}", body);
+    assert_eq!(row(&body, 3)["errors"]["item_code"], "Same ID as row 2");
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn test_import_unique_clash_with_existing_record(pool: PgPool) {
+    let app = import_fixture(pool).await;
+    create_record(
+        &app,
+        "parts",
+        json!({ "item_code": "P-1", "properties": { "name": "Bolt", "serial": "S1" } }),
+    )
+    .await;
+    let csv = format!("{HEADER}P-2,Nut,1,S1,,,\nP-3,Pin,1,S3,,,\n");
+    let body = run_import(&app, &csv, false, false).await;
+    assert_eq!(body["summary"]["ok"], 1, "{}", body);
+    assert_eq!(body["summary"]["duplicate"], 1, "{}", body);
+    assert_eq!(row(&body, 2)["errors"]["serial"], "Already used by P-1");
+}

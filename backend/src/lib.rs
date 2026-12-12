@@ -33,6 +33,9 @@ pub const DEFAULT_BODY_LIMIT: usize = 1024 * 1024;
 /// route with `.layer(DefaultBodyLimit::max(IMPORT_BODY_LIMIT))`.
 pub const IMPORT_BODY_LIMIT: usize = 10 * 1024 * 1024;
 
+/// Imports get longer: a 20,000-row file is checked row by row.
+pub const IMPORT_TIMEOUT: Duration = Duration::from_secs(300);
+
 /// Requests that take longer than this are cut off with 408.
 pub const REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
 
@@ -111,15 +114,6 @@ pub fn build_router(pool: PgPool) -> Router {
         .route("/api/activity", get(routes::activity::list_activity))
         .route("/api/items/{id}/graph", get(routes::items::get_item_graph))
         .route("/api/items/{id}/audit", get(routes::items::get_item_audit))
-        // Spreadsheet import
-        .route(
-            "/api/imports/preview",
-            post(routes::imports::preview).layer(DefaultBodyLimit::max(IMPORT_BODY_LIMIT)),
-        )
-        .route(
-            "/api/item-types/{slug}/import",
-            post(routes::imports::import_items).layer(DefaultBodyLimit::max(IMPORT_BODY_LIMIT)),
-        )
         // Data quality
         .route("/api/quality", get(routes::quality::get_quality))
         .route(
@@ -136,6 +130,21 @@ pub fn build_router(pool: PgPool) -> Router {
             StatusCode::REQUEST_TIMEOUT,
             REQUEST_TIMEOUT,
         ))
+        // Spreadsheet import: bigger bodies and more time (20,000 rows go
+        // through every rule), so these routes sit outside the limits above
+        .merge(
+            Router::new()
+                .route("/api/imports/preview", post(routes::imports::preview))
+                .route(
+                    "/api/item-types/{slug}/import",
+                    post(routes::imports::import_items),
+                )
+                .layer(DefaultBodyLimit::max(IMPORT_BODY_LIMIT))
+                .layer(TimeoutLayer::with_status_code(
+                    StatusCode::REQUEST_TIMEOUT,
+                    IMPORT_TIMEOUT,
+                )),
+        )
         .layer(CatchPanicLayer::custom(error::panic_response))
         // Outside the timeout and panic layers so their bare responses get our JSON shape too.
         .layer(middleware::map_response(error::envelope_bare_errors))

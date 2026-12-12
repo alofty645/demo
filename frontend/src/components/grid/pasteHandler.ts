@@ -58,7 +58,10 @@ export function pastedValue(raw: string, field: FieldDefinition): unknown {
   switch (field.data_type) {
     case 'number':
     case 'unit_number': {
-      const n = Number(text.replace(/,/g, ''))
+      // Strip commas only as thousands separators ("1,234.5"); a decimal comma
+      // ("2,5") goes to the server as text and is refused, never read as 25
+      const plain = /^-?\d{1,3}(,\d{3})+(\.\d+)?$/.test(text) ? text.replace(/,/g, '') : text
+      const n = plain === '' ? NaN : Number(plain)
       return Number.isFinite(n) ? n : text
     }
     case 'boolean': {
