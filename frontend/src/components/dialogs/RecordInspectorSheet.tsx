@@ -2,7 +2,14 @@ import { useState, useEffect } from 'react'
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
 import { useNavigate } from 'react-router-dom'
 import { toast } from 'sonner'
-import { AlertTriangle, Link as LinkIcon, History, CheckCircle } from 'lucide-react'
+import {
+  AlertTriangle,
+  Link as LinkIcon,
+  History,
+  CheckCircle,
+  Lock,
+  GitBranch,
+} from 'lucide-react'
 import {
   getItem,
   getItemGraph,
@@ -10,8 +17,11 @@ import {
   updateItem,
   clearSuspect,
   listItems,
+  releaseItem,
+  reviseItem,
+  ApiRequestError,
 } from '@/api/client'
-import type { FieldDefinition, HydratedLink, UpdateItem } from '@/api/types'
+import type { FieldDefinition, HydratedLink, LifecycleState, UpdateItem } from '@/api/types'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
@@ -34,6 +44,14 @@ import {
   SelectValue,
 } from '@/components/ui/select'
 import { Switch } from '@/components/ui/switch'
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+} from '@/components/ui/dialog'
 import { formatDate, cn, stringToColor } from '@/lib/utils'
 
 interface RecordInspectorSheetProps {
@@ -46,6 +64,7 @@ export function RecordInspectorSheet({ itemId, onClose }: RecordInspectorSheetPr
   const queryClient = useQueryClient()
   const [pendingChanges, setPendingChanges] = useState<Record<string, unknown>>({})
   const [pendingLinks, setPendingLinks] = useState<Record<string, string | null>>({})
+  const [confirmAction, setConfirmAction] = useState<'release' | 'revise' | null>(null)
 
   const { data: item, isLoading } = useQuery({
     queryKey: ['item', itemId],
@@ -69,7 +88,16 @@ export function RecordInspectorSheet({ itemId, onClose }: RecordInspectorSheetPr
   useEffect(() => {
     setPendingChanges({})
     setPendingLinks({})
+    setConfirmAction(null)
   }, [itemId])
+
+  const invalidateItemQueries = () => {
+    queryClient.invalidateQueries({ queryKey: ['item'] })
+    queryClient.invalidateQueries({ queryKey: ['items'] })
+    queryClient.invalidateQueries({ queryKey: ['itemGraph'] })
+    queryClient.invalidateQueries({ queryKey: ['itemAudit'] })
+    queryClient.invalidateQueries({ queryKey: ['itemTypes'] })
+  }
 
   const updateMutation = useMutation({
     mutationFn: (data: UpdateItem) => updateItem(itemId!, data),
@@ -80,7 +108,7 @@ export function RecordInspectorSheet({ itemId, onClose }: RecordInspectorSheetPr
       queryClient.invalidateQueries({ queryKey: ['itemAudit', itemId] })
       setPendingChanges({})
       setPendingLinks({})
-      toast.success('Item updated - new revision created')
+      toast.success('Item updated')
     },
     onError: (error: Error) => {
       toast.error(error.message)
@@ -96,6 +124,44 @@ export function RecordInspectorSheet({ itemId, onClose }: RecordInspectorSheetPr
       toast.success('Suspect flag cleared')
     },
     onError: (error: Error) => {
+      toast.error(error.message)
+    },
+  })
+
+  const releaseMutation = useMutation({
+    mutationFn: () => releaseItem(itemId!),
+    onSuccess: (released) => {
+      invalidateItemQueries()
+      setConfirmAction(null)
+      setPendingChanges({})
+      setPendingLinks({})
+      toast.success(`${released.item_code} Rev ${released.revision} released`)
+    },
+    onError: (error: Error) => {
+      setConfirmAction(null)
+      if (error instanceof ApiRequestError && error.status === 409) {
+        // Most likely suspect links; refresh the graph so the warning panel is current.
+        queryClient.invalidateQueries({ queryKey: ['itemGraph', itemId] })
+        queryClient.invalidateQueries({ queryKey: ['item', itemId] })
+        toast.error('Cannot release yet', { description: error.message })
+      } else {
+        toast.error(error.message)
+      }
+    },
+  })
+
+  const reviseMutation = useMutation({
+    mutationFn: () => reviseItem(itemId!),
+    onSuccess: (revised) => {
+      invalidateItemQueries()
+      setConfirmAction(null)
+      toast.success(`Created ${revised.item_code} Rev ${revised.revision}`)
+      if (item && revised.id && revised.id !== item.id) {
+        navigate(`/t/${item.item_type.slug}?item=${revised.id}`)
+      }
+    },
+    onError: (error: Error) => {
+      setConfirmAction(null)
       toast.error(error.message)
     },
   })
@@ -123,6 +189,12 @@ export function RecordInspectorSheet({ itemId, onClose }: RecordInspectorSheetPr
 
   const hasSuspectLinks = graph?.outbound.some((l) => l.is_suspect) ?? false
   const hasChanges = Object.keys(pendingChanges).length > 0 || Object.keys(pendingLinks).length > 0
+  const lifecycle: LifecycleState = item?.lifecycle_state ?? 'Draft'
+  const isLatest = item?.is_latest ?? false
+  const isEditable = isLatest && lifecycle === 'Draft'
+  const canRelease = isLatest && lifecycle === 'Draft'
+  const canRevise = isLatest && lifecycle === 'Released'
+  const lifecycleBusy = releaseMutation.isPending || reviseMutation.isPending
 
   if (!itemId) return null
 
@@ -157,6 +229,12 @@ export function RecordInspectorSheet({ itemId, onClose }: RecordInspectorSheetPr
                     ))}
                   </SelectContent>
                 </Select>
+                <LifecycleBadge state={lifecycle} />
+                {!isLatest && (
+                  <Badge variant="outline" className="text-xs">
+                    Superseded
+                  </Badge>
+                )}
               </div>
               <SheetDescription>
                 {item.label}
@@ -212,8 +290,23 @@ export function RecordInspectorSheet({ itemId, onClose }: RecordInspectorSheetPr
                       </div>
                     )}
 
+                    {/* Read-only notice */}
+                    {!isEditable && (
+                      <div className="p-3 rounded-md bg-muted/50 border text-sm text-muted-foreground flex items-start gap-2">
+                        <Lock className="h-4 w-4 mt-0.5 shrink-0" />
+                        <span>
+                          {!isLatest
+                            ? 'This is an older revision and is read-only. Switch to the latest revision to make changes.'
+                            : lifecycle === 'Released'
+                              ? 'Released items are read-only. Create a new revision to make changes.'
+                              : 'This item is obsolete and read-only.'}
+                        </span>
+                      </div>
+                    )}
+
                     {/* Item fields */}
                     <FieldEditor
+                      readOnly={!isEditable}
                       item={item}
                       pendingChanges={pendingChanges}
                       pendingLinks={pendingLinks}
@@ -225,9 +318,43 @@ export function RecordInspectorSheet({ itemId, onClose }: RecordInspectorSheetPr
 
                     {/* Actions */}
                     <div className="space-y-2">
-                      {hasChanges && (
+                      {isEditable && hasChanges && (
                         <Button className="w-full" onClick={handleSave} disabled={updateMutation.isPending}>
                           {updateMutation.isPending ? 'Saving...' : 'Save Changes'}
+                        </Button>
+                      )}
+                      {canRelease && (
+                        <>
+                          <Button
+                            className="w-full"
+                            variant="outline"
+                            onClick={() => setConfirmAction('release')}
+                            disabled={lifecycleBusy || hasChanges || hasSuspectLinks}
+                          >
+                            <Lock className="h-4 w-4 mr-1" />
+                            Release Rev {item.revision}
+                          </Button>
+                          {hasSuspectLinks && (
+                            <p className="text-xs text-muted-foreground">
+                              Clear the suspect links above before releasing.
+                            </p>
+                          )}
+                          {!hasSuspectLinks && hasChanges && (
+                            <p className="text-xs text-muted-foreground">
+                              Save or discard your changes before releasing.
+                            </p>
+                          )}
+                        </>
+                      )}
+                      {canRevise && (
+                        <Button
+                          className="w-full"
+                          variant="outline"
+                          onClick={() => setConfirmAction('revise')}
+                          disabled={lifecycleBusy}
+                        >
+                          <GitBranch className="h-4 w-4 mr-1" />
+                          New Revision
                         </Button>
                       )}
                     </div>
@@ -353,17 +480,69 @@ export function RecordInspectorSheet({ itemId, onClose }: RecordInspectorSheetPr
           </>
         )}
       </SheetContent>
+
+      <Dialog
+        open={confirmAction !== null}
+        onOpenChange={(open) => !open && !lifecycleBusy && setConfirmAction(null)}
+      >
+        <DialogContent>
+          <DialogHeader>
+            <DialogTitle>
+              {confirmAction === 'release'
+                ? `Release ${item?.item_code} Rev ${item?.revision}?`
+                : `Create a new revision of ${item?.item_code}?`}
+            </DialogTitle>
+            <DialogDescription>
+              {confirmAction === 'release'
+                ? 'Released items cannot be edited. Links from this item will be pinned to the current revisions of their targets.'
+                : `Rev ${item?.revision} stays released. A new Draft revision will be created for you to edit, and unpinned links that point to this item will be flagged as suspect.`}
+            </DialogDescription>
+          </DialogHeader>
+          <DialogFooter>
+            <Button
+              variant="outline"
+              onClick={() => setConfirmAction(null)}
+              disabled={lifecycleBusy}
+            >
+              Cancel
+            </Button>
+            <Button
+              onClick={() =>
+                confirmAction === 'release' ? releaseMutation.mutate() : reviseMutation.mutate()
+              }
+              disabled={lifecycleBusy}
+            >
+              {lifecycleBusy
+                ? 'Working...'
+                : confirmAction === 'release'
+                  ? 'Release'
+                  : 'Create Revision'}
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
     </Sheet>
   )
 }
 
+function LifecycleBadge({ state }: { state: LifecycleState }) {
+  const variant = state === 'Released' ? 'success' : state === 'Obsolete' ? 'secondary' : 'info'
+  return (
+    <Badge variant={variant} className="text-xs">
+      {state}
+    </Badge>
+  )
+}
+
 function FieldEditor({
+  readOnly,
   item,
   pendingChanges,
   pendingLinks,
   onFieldChange,
   onLinkChange,
 }: {
+  readOnly: boolean
   item: NonNullable<Awaited<ReturnType<typeof getItem>>>
   pendingChanges: Record<string, unknown>
   pendingLinks: Record<string, string | null>
@@ -385,6 +564,7 @@ function FieldEditor({
         <FieldInput
           key={field.key}
           field={field}
+          disabled={readOnly}
           value={pendingChanges[field.key] ?? item.properties[field.key]}
           linkValue={item.links[field.key]}
           pendingLink={pendingLinks[field.key]}
@@ -398,6 +578,7 @@ function FieldEditor({
 
 function FieldInput({
   field,
+  disabled,
   value,
   linkValue,
   pendingLink,
@@ -405,6 +586,7 @@ function FieldInput({
   onLinkChange,
 }: {
   field: FieldDefinition
+  disabled: boolean
   value: unknown
   linkValue?: HydratedLink
   pendingLink?: string | null
@@ -431,6 +613,7 @@ function FieldInput({
         <div className="grid gap-2">
           <Label>{field.name}</Label>
           <Input
+            disabled={disabled}
             value={(value as string) || ''}
             onChange={(e) => onChange(e.target.value || null)}
           />
@@ -443,6 +626,7 @@ function FieldInput({
           <Label>{field.name}</Label>
           <Input
             type="number"
+            disabled={disabled}
             value={value != null ? String(value) : ''}
             onChange={(e) => onChange(e.target.value ? Number(e.target.value) : null)}
           />
@@ -454,6 +638,7 @@ function FieldInput({
         <div className="flex items-center justify-between">
           <Label>{field.name}</Label>
           <Switch
+            disabled={disabled}
             checked={!!value}
             onCheckedChange={(v) => onChange(v)}
           />
@@ -465,6 +650,7 @@ function FieldInput({
         <div className="grid gap-2">
           <Label>{field.name}</Label>
           <Select
+            disabled={disabled}
             value={(value as string) || ''}
             onValueChange={(v) => onChange(v || null)}
           >
@@ -491,6 +677,7 @@ function FieldInput({
           <div className="flex gap-2">
             <Input
               type="number"
+              disabled={disabled}
               value={numValue != null ? String(numValue) : ''}
               onChange={(e) =>
                 onChange(e.target.value ? { value: Number(e.target.value), unit: field.config.unit } : null)
@@ -520,6 +707,7 @@ function FieldInput({
             )}
           </Label>
           <Select
+            disabled={disabled}
             value={currentTarget || ''}
             onValueChange={(v) => onLinkChange(v || null)}
           >

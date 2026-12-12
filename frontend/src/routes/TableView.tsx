@@ -5,7 +5,7 @@ import { AgGridReact } from 'ag-grid-react'
 import type { ColDef, CellValueChangedEvent, GridReadyEvent, GridApi } from 'ag-grid-community'
 import { themeQuartz } from 'ag-grid-community'
 import { toast } from 'sonner'
-import { Eye, Plus, AlertTriangle, Link } from 'lucide-react'
+import { Eye, Plus, AlertTriangle, Link, Lock } from 'lucide-react'
 import { getItemType, listItems, createItem, updateItem } from '@/api/client'
 import type { HydratedItem, FieldDefinition, HydratedLink } from '@/api/types'
 import { Button } from '@/components/ui/button'
@@ -250,7 +250,9 @@ export function TableView() {
             sortable: true,
             filter: true,
             resizable: true,
-            editable: true,
+            // Released and Obsolete items are immutable; edit them via a new revision.
+            editable: (params) =>
+              ((params.data as HydratedItem | undefined)?.lifecycle_state ?? 'Draft') === 'Draft',
             flex: 1,
             minWidth: 100,
           }}
@@ -356,7 +358,21 @@ function CodeCellRenderer(props: { value: string }) {
   return <span className="font-mono text-sm">{props.value}</span>
 }
 
-function RevisionCellRenderer(props: { value: string }) {
+function RevisionCellRenderer(props: { value: string; data?: HydratedItem }) {
+  const state = props.data?.lifecycle_state
+  if (state && state !== 'Draft') {
+    return (
+      <Tooltip>
+        <TooltipTrigger asChild>
+          <Badge variant={state === 'Released' ? 'success' : 'secondary'} className="gap-1">
+            <Lock className="h-3 w-3" />
+            {props.value}
+          </Badge>
+        </TooltipTrigger>
+        <TooltipContent>{state}</TooltipContent>
+      </Tooltip>
+    )
+  }
   return <Badge variant="outline">{props.value}</Badge>
 }
 

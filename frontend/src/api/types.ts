@@ -60,14 +60,20 @@ export interface HydratedLink {
   pinned_target_revision: string | null
 }
 
+export type LifecycleState = 'Draft' | 'Released' | 'Obsolete'
+
 export interface HydratedItem {
   id: string
   item_code: string
   revision: string
   is_latest: boolean
+  /** Optional until the backend exposes it; treat missing as Draft. */
+  lifecycle_state?: LifecycleState
   label: string
   properties: Record<string, unknown>
   links: Record<string, HydratedLink>
+  /** Resolved lookup values keyed by lookup field key (newer backends only). */
+  lookups?: Record<string, unknown>
   created_at: string
   updated_at: string
 }
@@ -82,6 +88,7 @@ export interface RevisionInfo {
   id: string
   revision: string
   is_latest: boolean
+  lifecycle_state?: LifecycleState
   created_at: string
 }
 
