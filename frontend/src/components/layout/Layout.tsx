@@ -9,6 +9,7 @@ import {
   Inbox,
   LayoutDashboard,
   Network,
+  Radar,
   Search,
 } from 'lucide-react'
 import { listApprovals, listItemTypes, search } from '@/api/client'
@@ -158,6 +159,12 @@ export function Layout({ children }: LayoutProps) {
             label="Relationship map"
             isActive={pathname === '/graph'}
             onClick={() => navigate('/graph')}
+          />
+          <NavLink
+            icon={<Radar className="h-4 w-4" />}
+            label="Impact"
+            isActive={pathname === '/impact'}
+            onClick={() => navigate('/impact')}
           />
         </div>
 

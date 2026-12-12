@@ -15,6 +15,7 @@ import {
   Clock,
   MessageSquareWarning,
   Network,
+  Radar,
   GitCompare,
 } from 'lucide-react'
 import {
@@ -314,12 +315,22 @@ export function RecordInspectorSheet({ itemId, onClose }: RecordInspectorSheetPr
                 <Button
                   variant="ghost"
                   size="sm"
-                  className="ml-auto mr-6 h-7"
+                  className="ml-auto h-7"
                   onClick={() => navigate(`/graph?focus=${item.id}`)}
                   title="See this record and everything linked to it on the relationship map"
                 >
                   <Network className="h-3.5 w-3.5 mr-1" />
                   Map
+                </Button>
+                <Button
+                  variant="ghost"
+                  size="sm"
+                  className="mr-6 h-7"
+                  onClick={() => navigate(`/impact?focus=${item.id}`)}
+                  title="See every record that depends on this one: what changing it would touch"
+                >
+                  <Radar className="h-3.5 w-3.5 mr-1" />
+                  Impact
                 </Button>
               </div>
               <SheetDescription>{item.label}</SheetDescription>

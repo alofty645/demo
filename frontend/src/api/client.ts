@@ -46,6 +46,8 @@ import type {
   CreateBaseline,
   CreateMultiBaseline,
   RelationshipGraph,
+  Impact,
+  ChangeNoticeSummary,
   ApprovalFlow,
   ApprovalFlowStepInput,
   ItemApproval,
@@ -619,6 +621,25 @@ export async function getRelationshipGraph(
   if (focus && depth) params.set('depth', String(depth))
   const query = params.toString()
   const response = await apiFetch(`${API_BASE}/graph${query ? `?${query}` : ''}`)
+  return handleResponse(response)
+}
+
+/** Everything a change to a record, or a Windchill change notice, reaches through links. */
+export async function getImpact(
+  source: { focus: string } | { changeNotice: string },
+  depth?: number
+): Promise<Impact> {
+  const params = new URLSearchParams()
+  if ('focus' in source) params.set('focus', source.focus)
+  else params.set('change_notice', source.changeNotice)
+  if (depth) params.set('depth', String(depth))
+  const response = await apiFetch(`${API_BASE}/impact?${params}`)
+  return handleResponse(response)
+}
+
+/** Change notices the Windchill copies refer to, newest first. */
+export async function listChangeNotices(): Promise<ChangeNoticeSummary[]> {
+  const response = await apiFetch(`${API_BASE}/impact/change-notices`)
   return handleResponse(response)
 }
 
