@@ -1,5 +1,7 @@
 import type {
   ItemTypeWithFields,
+  ItemTypeView,
+  DesignAuditRow,
   NoteVersion,
   FieldDefinition,
   HydratedItem,
@@ -457,11 +459,14 @@ export async function saveApprovalFlow(
   steps: ApprovalFlowStepInput[],
   design?: string | null
 ): Promise<ApprovalFlow> {
-  const response = await apiFetch(`${API_BASE}/item-types/${slug}/approval-flow${draftQs(design)}`, {
-    method: 'PUT',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ steps }),
-  })
+  const response = await apiFetch(
+    `${API_BASE}/item-types/${slug}/approval-flow${draftQs(design)}`,
+    {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ steps }),
+    }
+  )
   return handleResponse(response)
 }
 
@@ -945,11 +950,14 @@ export async function createWindchillColumn(
   data: WindchillColumnInput,
   design?: string | null
 ): Promise<FieldDefinition[]> {
-  const response = await apiFetch(`${API_BASE}/item-types/${slug}/windchill-columns${draftQs(design)}`, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify(data),
-  })
+  const response = await apiFetch(
+    `${API_BASE}/item-types/${slug}/windchill-columns${draftQs(design)}`,
+    {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(data),
+    }
+  )
   return handleResponse(response)
 }
 

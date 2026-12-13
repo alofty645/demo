@@ -39,6 +39,7 @@ import {
   getIssueItems,
   getBucketRecords,
   getTableOwner,
+  openTableDraft,
   setRecordOwner,
   setTableOwner,
 } from '@/api/client'
@@ -56,6 +57,9 @@ import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover
 import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip'
 import { Tabs, TabsList, TabsTrigger } from '@/components/ui/tabs'
 import { DashboardView } from '@/components/dashboard/DashboardView'
+import { DraftBar } from '@/components/design/DraftBar'
+import { useDesignParam } from '@/lib/draftParam'
+import { useCurrentUser } from '@/lib/actor'
 import { AddColumnDialog } from '@/components/dialogs/AddColumnDialog'
 import { RecordInspectorSheet } from '@/components/dialogs/RecordInspectorSheet'
 import { NewRecordDialog } from '@/components/dialogs/NewRecordDialog'
@@ -185,6 +189,56 @@ export function TableView() {
     queryFn: () => getItemType(slug!),
     enabled: !!slug,
   })
+
+  // Table design (columns, rules, formatting, owner, approvers) changes in a
+  // draft named by `?design=`; the grid itself always shows live data
+  const [design, setDesign] = useDesignParam()
+  const me = useCurrentUser()
+  const { data: designType } = useQuery({
+    queryKey: ['itemType', slug, design],
+    queryFn: () => getItemType(slug!, design),
+    enabled: !!slug && !!design,
+  })
+  const myDesign =
+    design && designType?.draft?.author_id === me?.id && designType?.draft?.state === 'draft'
+      ? design
+      : null
+  const refreshDesign = useCallback(() => {
+    queryClient.invalidateQueries({ queryKey: ['itemType', slug] })
+    queryClient.invalidateQueries({ queryKey: ['tableOwner', slug] })
+    queryClient.invalidateQueries({ queryKey: ['formatRules', slug] })
+  }, [queryClient, slug])
+  /** Run `then` with the person's table design draft, opening it if needed. */
+  const withDesign = useCallback(
+    async (then: (draftId: string) => void) => {
+      if (myDesign) return then(myDesign)
+      try {
+        const d = await openTableDraft(slug!)
+        if (d.state !== 'draft') {
+          toast.error('Your table design draft is waiting on review; it can change once decided')
+          return
+        }
+        setDesign(d.id)
+        refreshDesign()
+        then(d.id)
+      } catch (e) {
+        toast.error((e as Error).message)
+      }
+    },
+    [myDesign, slug, setDesign, refreshDesign]
+  )
+  const withDesignRef = useRef(withDesign)
+  useEffect(() => {
+    withDesignRef.current = withDesign
+  }, [withDesign])
+  const openDesign = useMutation({
+    mutationFn: () => openTableDraft(slug!),
+    onSuccess: (d) => {
+      setDesign(d.id)
+      refreshDesign()
+    },
+    onError: (e: Error) => toast.error(e.message),
+  })
   // Windchill tables are read-only copies of Windchill objects
   const fromWindchill = windchillKind(itemType)
 
@@ -201,20 +255,23 @@ export function TableView() {
 
   // Owners: the table's default, and records' own owners for the selected rows
   const { data: tableOwner } = useQuery({
-    queryKey: ['tableOwner', slug],
-    queryFn: () => getTableOwner(slug!),
+    queryKey: ['tableOwner', slug, design],
+    queryFn: () => getTableOwner(slug!, design),
     enabled: !!slug,
   })
   const changeTableOwner = useMutation({
-    mutationFn: (owner: OwnerRef | null) => setTableOwner(slug!, owner),
+    mutationFn: ({ owner, draft }: { owner: OwnerRef | null; draft: string }) =>
+      setTableOwner(slug!, owner, draft),
     onSuccess: (saved) => {
       queryClient.invalidateQueries({ queryKey: ['tableOwner', slug] })
+      queryClient.invalidateQueries({ queryKey: ['itemType', slug] })
       queryClient.invalidateQueries({ queryKey: ['items', slug] })
       queryClient.invalidateQueries({ queryKey: ['my-work'] })
       toast.success(
         saved.owner
-          ? `${saved.owner.name} now owns this table's records`
-          : 'The table has no owner: each record belongs to whoever created it'
+          ? `Owner ${saved.owner.name} added to your table design draft`
+          : 'Removing the table owner is in your table design draft',
+        { description: "It takes effect once the table's approvers approve it." }
       )
     },
     onError: (e: Error) =>
@@ -619,6 +676,12 @@ export function TableView() {
     enabled: !!slug,
   })
   const rules = useMemo(() => formatRules?.rules ?? [], [formatRules])
+  // The draft's rules, for the formatting dialog (the grid colours stay live)
+  const { data: designRules } = useQuery({
+    queryKey: ['formatRules', slug, design],
+    queryFn: () => getFormatRules(slug!, design),
+    enabled: !!slug && !!design,
+  })
   // Colours per row object, per rule set; a saved row is a new object, so it is worked out again
   const coloursOf = useMemo(() => {
     const cache = new WeakMap<object, RowColours>()
@@ -771,7 +834,7 @@ export function TableView() {
       const col = createColumnDef(field, {
         itemTypes: allItemTypes,
         onSaveLinks: saveLinks,
-        onEditRules: setRulesField,
+        onEditRules: (f: FieldDefinition) => withDesignRef.current(() => setRulesField(f)),
       })
       // The name column is what people read first: don't squeeze it to "Pump mo..."
       if (field.key === itemType.label_field_key) {
@@ -973,7 +1036,7 @@ export function TableView() {
                 tableOwner?.owner ? { kind: tableOwner.owner.kind, id: tableOwner.owner.id } : null
               }
               clearLabel="No table owner (each record's creator owns it)"
-              onPick={(owner) => changeTableOwner.mutate(owner)}
+              onPick={(owner) => withDesign((draft) => changeTableOwner.mutate({ owner, draft }))}
             >
               <button
                 type="button"
@@ -1043,7 +1106,11 @@ export function TableView() {
           </Popover>
           {!fromWindchill && (
             <>
-              <Button variant="outline" size="sm" onClick={() => setAddColumnOpen(true)}>
+              <Button
+                variant="outline"
+                size="sm"
+                onClick={() => withDesign(() => setAddColumnOpen(true))}
+              >
                 <Plus className="h-4 w-4 mr-1" />
                 Add Column
               </Button>
@@ -1070,6 +1137,21 @@ export function TableView() {
       {view !== 'table' && (
         <div className="flex-1 min-h-0 overflow-auto">
           <DashboardView itemType={itemType} />
+        </div>
+      )}
+
+      {view === 'table' && (
+        <div className="px-4 pt-2 shrink-0">
+          <DraftBar
+            what="table design"
+            draft={designType?.draft}
+            openDraft={itemType.open_draft ?? undefined}
+            onEdit={() => openDesign.mutate()}
+            editing={openDesign.isPending}
+            onLeave={() => setDesign(null)}
+            invalidate={refreshDesign}
+            draftNote="Add columns, change rules, formatting or the owner: they collect here. The grid keeps showing live data until the draft is approved."
+          />
         </div>
       )}
 
@@ -1145,7 +1227,11 @@ export function TableView() {
               {collapsed.size > 0 ? 'Expand all' : 'Collapse all'}
             </Button>
           )}
-          <Button variant="outline" size="sm" onClick={() => setFormattingOpen(true)}>
+          <Button
+            variant="outline"
+            size="sm"
+            onClick={() => withDesign(() => setFormattingOpen(true))}
+          >
             <Paintbrush className="h-4 w-4 mr-1" />
             Formatting
             {rules.length > 0 && (
@@ -1290,14 +1376,20 @@ export function TableView() {
       {view === 'table' && <StatusBar shown={shownCount} total={rowData.length} stats={stats} />}
 
       {/* Add Column Dialog */}
-      <AddColumnDialog open={addColumnOpen} onOpenChange={setAddColumnOpen} itemType={itemType} />
+      <AddColumnDialog
+        open={addColumnOpen}
+        onOpenChange={setAddColumnOpen}
+        itemType={designType ?? itemType}
+        design={myDesign ?? design}
+      />
 
       {/* Edit an existing column's rules */}
       <AddColumnDialog
         open={!!rulesField}
         onOpenChange={(open) => !open && setRulesField(null)}
-        itemType={itemType}
-        field={rulesField}
+        itemType={designType ?? itemType}
+        field={(rulesField && designType?.fields.find((f) => f.id === rulesField.id)) ?? rulesField}
+        design={myDesign ?? design}
       />
 
       {/* Tables using the team's own IDs ask for the ID first */}
@@ -1318,8 +1410,9 @@ export function TableView() {
       <FormattingDialog
         open={formattingOpen}
         onOpenChange={setFormattingOpen}
-        itemType={itemType}
-        rules={rules}
+        itemType={designType ?? itemType}
+        rules={designRules?.rules ?? rules}
+        design={myDesign ?? design}
       />
 
       <FindReplaceDialog

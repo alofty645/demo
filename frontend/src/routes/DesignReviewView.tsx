@@ -310,9 +310,11 @@ function ChangeCard({ change }: { change: DesignChange }) {
         >
           {ACTION_LABEL[change.action]}
         </span>
-        <span className="text-muted-foreground">
-          {ELEMENT_LABEL[change.element] ?? change.element}
-        </span>
+        {(ELEMENT_LABEL[change.element] ?? change.element) !== change.name && (
+          <span className="text-muted-foreground">
+            {ELEMENT_LABEL[change.element] ?? change.element}
+          </span>
+        )}
         <span className="font-medium truncate">{change.name}</span>
       </div>
       <ChangeBody change={change} />
@@ -354,7 +356,8 @@ function ChangeBody({ change }: { change: DesignChange }) {
       return f ? `${f.name}: ${f.summary}` : ''
     }
     if (!before) return <div className="text-sm">{show(after)}</div>
-    if (!after) return <div className="text-sm line-through text-muted-foreground">{show(before)}</div>
+    if (!after)
+      return <div className="text-sm line-through text-muted-foreground">{show(before)}</div>
     return <BeforeAfter before={show(before)} after={show(after)} />
   }
   if (element === 'format_rules') {

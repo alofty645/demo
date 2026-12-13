@@ -28,6 +28,8 @@ interface FormattingDialogProps {
   onOpenChange: (open: boolean) => void
   itemType: ItemTypeWithFields
   rules: FormatRule[]
+  /** The table design draft the rules go into */
+  design?: string | null
 }
 
 const selectClass =
@@ -38,7 +40,13 @@ const selectClass =
  * are shared: everyone who opens the table sees the same colours. Earlier
  * rules win when two colour the same cell.
  */
-export function FormattingDialog({ open, onOpenChange, itemType, rules }: FormattingDialogProps) {
+export function FormattingDialog({
+  open,
+  onOpenChange,
+  itemType,
+  rules,
+  design,
+}: FormattingDialogProps) {
   const queryClient = useQueryClient()
   const [draft, setDraft] = useState<FormatRule[]>([])
   const [errors, setErrors] = useState<Record<string, string>>({})
@@ -52,9 +60,17 @@ export function FormattingDialog({ open, onOpenChange, itemType, rules }: Format
   }, [open, rules])
 
   const save = useMutation({
-    mutationFn: () => putFormatRules(itemType.slug, draft),
+    mutationFn: () => putFormatRules(itemType.slug, draft, design),
     onSuccess: (saved) => {
-      queryClient.setQueryData(['formatRules', itemType.slug], saved)
+      queryClient.invalidateQueries({ queryKey: ['formatRules', itemType.slug] })
+      queryClient.invalidateQueries({ queryKey: ['itemType', itemType.slug] })
+      if (design) {
+        toast.success('Formatting changed in your draft', {
+          description: "It goes live once the table's approvers approve it.",
+        })
+        onOpenChange(false)
+        return
+      }
       toast.success(
         saved.rules.length === 0
           ? 'Formatting cleared'
