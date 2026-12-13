@@ -206,8 +206,25 @@ pub fn decide_blocker(
     deciders: &[Person],
     approved: &[Uuid],
 ) -> Option<String> {
-    let step = request.step();
-    if request.submitted_by_id == Some(actor.id) {
+    step_blocker(
+        actor,
+        request.submitted_by_id,
+        request.step(),
+        deciders,
+        approved,
+    )
+}
+
+/// Why `actor` can't decide `step` of something `submitter` sent for
+/// approval (a record or a design draft), or `None` when they can.
+pub fn step_blocker(
+    actor: &Actor,
+    submitter: Option<Uuid>,
+    step: &FlowStep,
+    deciders: &[Person],
+    approved: &[Uuid],
+) -> Option<String> {
+    if submitter == Some(actor.id) {
         return Some("You can't approve your own submission.".to_string());
     }
     if approved.contains(&actor.id) {

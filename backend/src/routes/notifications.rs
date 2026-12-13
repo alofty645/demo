@@ -30,6 +30,8 @@ pub struct Notification {
     /// A kept report (`report_ready`) and its dashboard, to open it
     pub snapshot_id: Option<Uuid>,
     pub dashboard_id: Option<Uuid>,
+    /// A design draft to review or that was decided
+    pub draft_id: Option<Uuid>,
     pub created_at: DateTime<Utc>,
     pub read_at: Option<DateTime<Utc>>,
 }
@@ -53,7 +55,7 @@ pub async fn list_notifications(
     let limit = query.limit.unwrap_or(30).clamp(1, 100);
     let notifications = sqlx::query_as::<_, Notification>(
         r#"SELECT n.id, n.kind, n.title, n.body, n.actor_name, n.item_id, t.slug AS type_slug,
-                  n.snapshot_id, r.dashboard_id, n.created_at, n.read_at
+                  n.snapshot_id, r.dashboard_id, n.draft_id, n.created_at, n.read_at
            FROM notifications n
            LEFT JOIN items i ON i.id = n.item_id
            LEFT JOIN item_types t ON t.id = i.item_type_id

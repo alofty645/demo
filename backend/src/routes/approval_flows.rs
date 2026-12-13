@@ -68,24 +68,7 @@ async fn flow_view(conn: &mut PgConnection, item_type: &ItemType) -> AppResult<A
     let configured = approvals::configured_flow(conn, item_type.id).await?;
     let is_default = configured.is_none();
     let steps = configured.unwrap_or_else(approvals::default_flow);
-    let mut views = Vec::with_capacity(steps.len());
-    for step in steps {
-        let approvers = approvals::step_deciders(conn, &step, None).await?;
-        let groups = sqlx::query_as::<_, Person>(
-            "SELECT id, name FROM groups WHERE id = ANY($1) ORDER BY array_position($1, id)",
-        )
-        .bind(&step.group_ids)
-        .fetch_all(&mut *conn)
-        .await?;
-        views.push(FlowStepView {
-            name: step.name,
-            rule: step.rule,
-            approver_ids: step.approver_ids,
-            group_ids: step.group_ids,
-            groups,
-            approvers,
-        });
-    }
+    let views = step_views(conn, steps).await?;
     let (updated_at, updated_by, in_review): (Option<DateTime<Utc>>, Option<String>, i64) =
         sqlx::query_as(
             r#"SELECT t.approval_flow_updated_at, t.approval_flow_updated_by,
@@ -105,6 +88,32 @@ async fn flow_view(conn: &mut PgConnection, item_type: &ItemType) -> AppResult<A
         updated_at,
         updated_by,
     })
+}
+
+/// Steps with who decides each, for flow screens.
+pub async fn step_views(
+    conn: &mut PgConnection,
+    steps: Vec<FlowStep>,
+) -> AppResult<Vec<FlowStepView>> {
+    let mut views = Vec::with_capacity(steps.len());
+    for step in steps {
+        let approvers = approvals::step_deciders(conn, &step, None).await?;
+        let groups = sqlx::query_as::<_, Person>(
+            "SELECT id, name FROM groups WHERE id = ANY($1) ORDER BY array_position($1, id)",
+        )
+        .bind(&step.group_ids)
+        .fetch_all(&mut *conn)
+        .await?;
+        views.push(FlowStepView {
+            name: step.name,
+            rule: step.rule,
+            approver_ids: step.approver_ids,
+            group_ids: step.group_ids,
+            groups,
+            approvers,
+        });
+    }
+    Ok(views)
 }
 
 async fn type_by_slug(conn: &mut PgConnection, slug: &str) -> AppResult<ItemType> {
@@ -168,11 +177,64 @@ pub async fn put_flow(
         .execute(&mut *tx)
         .await?;
 
+    let steps = validate_steps(&mut tx, &input).await?;
+
+    sqlx::query("DELETE FROM approval_steps WHERE item_type_id = $1")
+        .bind(item_type.id)
+        .execute(&mut *tx)
+        .await?;
+    for (i, step) in steps.iter().enumerate() {
+        sqlx::query(
+            r#"INSERT INTO approval_steps (id, item_type_id, position, name, rule, approver_ids, group_ids)
+               VALUES ($1, $2, $3, $4, $5, $6, $7)"#,
+        )
+        .bind(Uuid::now_v7())
+        .bind(item_type.id)
+        .bind(i as i32)
+        .bind(&step.name)
+        .bind(&step.rule)
+        .bind(&step.approver_ids)
+        .bind(&step.group_ids)
+        .execute(&mut *tx)
+        .await?;
+    }
+    sqlx::query(
+        "UPDATE item_types SET approval_flow_updated_at = NOW(), approval_flow_updated_by = $1 WHERE id = $2",
+    )
+    .bind(&actor.name)
+    .bind(item_type.id)
+    .execute(&mut *tx)
+    .await?;
+    insert_outbox(
+        &mut tx,
+        "item_type",
+        item_type.id,
+        "APPROVAL_FLOW_UPDATED",
+        serde_json::json!({ "slug": item_type.slug, "steps": steps, "updated_by": actor.name }),
+    )
+    .await?;
+    let view = flow_view(&mut tx, &item_type).await?;
+    tx.commit().await?;
+    Ok(Json(view))
+}
+
+/// Check a flow's steps (names, rules, known people and groups) and return
+/// them cleaned; 422 details keyed `steps.{i}.{field}`.
+pub async fn validate_steps(
+    conn: &mut PgConnection,
+    input: &FlowInput,
+) -> AppResult<Vec<FlowStep>> {
+    if input.steps.len() > MAX_STEPS {
+        return Err(AppError::field(
+            "steps",
+            format!("A flow can have at most {} steps", MAX_STEPS),
+        ));
+    }
     let known: Vec<Uuid> = sqlx::query_scalar("SELECT id FROM users")
-        .fetch_all(&mut *tx)
+        .fetch_all(&mut *conn)
         .await?;
     let known_groups: Vec<Uuid> = sqlx::query_scalar("SELECT id FROM groups")
-        .fetch_all(&mut *tx)
+        .fetch_all(&mut *conn)
         .await?;
     let mut errors = std::collections::HashMap::new();
     let mut steps = Vec::with_capacity(input.steps.len());
@@ -229,7 +291,7 @@ pub async fn put_flow(
         };
         if flow_step.rule == RULE_ALL
             && (flow_step.is_open_to_approvers()
-                || approvals::step_deciders(&mut tx, &flow_step, None)
+                || approvals::step_deciders(conn, &flow_step, None)
                     .await?
                     .len()
                     < 2)
@@ -246,41 +308,5 @@ pub async fn put_flow(
         return Err(AppError::Validation(errors));
     }
 
-    sqlx::query("DELETE FROM approval_steps WHERE item_type_id = $1")
-        .bind(item_type.id)
-        .execute(&mut *tx)
-        .await?;
-    for (i, step) in steps.iter().enumerate() {
-        sqlx::query(
-            r#"INSERT INTO approval_steps (id, item_type_id, position, name, rule, approver_ids, group_ids)
-               VALUES ($1, $2, $3, $4, $5, $6, $7)"#,
-        )
-        .bind(Uuid::now_v7())
-        .bind(item_type.id)
-        .bind(i as i32)
-        .bind(&step.name)
-        .bind(&step.rule)
-        .bind(&step.approver_ids)
-        .bind(&step.group_ids)
-        .execute(&mut *tx)
-        .await?;
-    }
-    sqlx::query(
-        "UPDATE item_types SET approval_flow_updated_at = NOW(), approval_flow_updated_by = $1 WHERE id = $2",
-    )
-    .bind(&actor.name)
-    .bind(item_type.id)
-    .execute(&mut *tx)
-    .await?;
-    insert_outbox(
-        &mut tx,
-        "item_type",
-        item_type.id,
-        "APPROVAL_FLOW_UPDATED",
-        serde_json::json!({ "slug": item_type.slug, "steps": steps, "updated_by": actor.name }),
-    )
-    .await?;
-    let view = flow_view(&mut tx, &item_type).await?;
-    tx.commit().await?;
-    Ok(Json(view))
+    Ok(steps)
 }

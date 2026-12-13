@@ -58,6 +58,14 @@ pub enum AppError {
     #[error("Bad request: {0}")]
     BadRequest(String),
 
+    /// A 409 with its own code (e.g. `DRAFT_REQUIRED`, `DRAFT_OPEN`) and optional details.
+    #[error("Conflict {code}: {message}")]
+    CodedConflict {
+        code: &'static str,
+        message: String,
+        details: Option<serde_json::Value>,
+    },
+
     #[error("Internal error: {0}")]
     Internal(#[from] anyhow::Error),
 
@@ -116,6 +124,16 @@ impl IntoResponse for AppError {
                     "changed_by": changed_by,
                     "changed_at": changed_at,
                 })),
+            ),
+            AppError::CodedConflict {
+                code,
+                message,
+                details,
+            } => (
+                StatusCode::CONFLICT,
+                *code,
+                message.clone(),
+                details.clone(),
             ),
             AppError::BadRequest(msg) => {
                 (StatusCode::BAD_REQUEST, "BAD_REQUEST", msg.clone(), None)

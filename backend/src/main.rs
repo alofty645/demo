@@ -2,7 +2,9 @@ use std::sync::Arc;
 
 use plm_api::{
     auth::AuthMode,
-    build_router_with, seed,
+    build_router_full,
+    design::DesignPolicy,
+    seed,
     windchill::{self, WindchillClient, WindchillConfig, WindchillState},
 };
 use sqlx::postgres::PgPoolOptions;
@@ -70,7 +72,14 @@ async fn main() -> anyhow::Result<()> {
     plm_api::routes::dashboards::reports::spawn_scheduler(pool.clone());
 
     // Build router
-    let app = build_router_with(pool.clone(), auth_mode, WindchillState(windchill));
+    let design_policy = DesignPolicy::from_env();
+    tracing::info!(approvals = design_policy.approvals, "design changes");
+    let app = build_router_full(
+        pool.clone(),
+        auth_mode,
+        WindchillState(windchill),
+        design_policy,
+    );
 
     // Start server
     let listener = tokio::net::TcpListener::bind(&bind_addr).await?;
