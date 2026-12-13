@@ -6,6 +6,8 @@ import type {
   GroupedChartConfig,
   GroupedChartData,
   KpiChartData,
+  NoteConfig,
+  NoteData,
   ProgressChartData,
   ScatterChartData,
 } from '@/api/types'
@@ -21,6 +23,7 @@ import {
   TrendChart,
   type BucketClick,
 } from './charts'
+import { NoteBody } from './NoteBody'
 
 /** Draws one chart's data in the form its kind asks for (or as a table). */
 export function ChartBody({
@@ -48,6 +51,7 @@ export function ChartBody({
       </div>
     )
   }
+  if (kind === 'note') return <NoteBody config={config as NoteConfig} data={data as NoteData} />
   if (kind === 'line') {
     const d = data as ProgressChartData
     return asTable ? <ProgressTable data={d} /> : <LineChart data={d} />

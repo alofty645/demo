@@ -1079,6 +1079,30 @@ async fn seed(api: &Api, windchill: bool) -> AppResult<()> {
             progress.clone(),
         ),
     ];
+    // Commentary for the exec reader: Priya's words, live numbers, a RAG rule
+    api.post(
+        &format!(
+            "/api/dashboards/{}/charts",
+            shared["id"].as_str().unwrap_or_default()
+        ),
+        PRIYA,
+        json!({ "table": "parts", "title": "Programme status", "kind": "note", "config": {
+            "text": "{released_pct} of parts are released and {failed} tests have failed so far ({test_hours} test hours booked). Failed tests are the main risk to the build date; retests are booked for next week.",
+            "values": [
+                { "name": "released_pct", "table": "parts", "measure": "percent",
+                  "filters": [{ "column": "lifecycle_state", "values": ["Released"] }] },
+                { "name": "failed", "table": "tests", "measure": "count",
+                  "filters": [{ "column": "result", "values": ["Fail"] }] },
+                { "name": "test_hours", "table": "tests", "measure": "sum", "value_field": "hours" }
+            ],
+            "rag_rules": [
+                { "value": "failed", "operator": "gte", "threshold": 5, "color": "red" },
+                { "value": "failed", "operator": "gte", "threshold": 1, "color": "amber" }
+            ],
+            "default_color": "green"
+        } }),
+    )
+    .await?;
     for (table, title, kind, config) in shared_charts {
         api.post(
             &format!(

@@ -70,7 +70,7 @@ export function SharedReportView() {
         key={chart.id}
         chart={chart}
         itemType={itemType}
-        tableName={chart.type_name}
+        tableName={chart.kind === 'note' ? undefined : chart.type_name}
         isFirst={i === 0}
         isLast={i === charts.length - 1}
         onEdit={noop}

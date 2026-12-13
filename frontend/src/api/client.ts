@@ -1,5 +1,6 @@
 import type {
   ItemTypeWithFields,
+  NoteVersion,
   FieldDefinition,
   HydratedItem,
   HydratedItemWithType,
@@ -1071,4 +1072,10 @@ export async function reorderSharedCharts(id: string, chartIds: string[]): Promi
       body: JSON.stringify({ chart_ids: chartIds }),
     })
   )
+}
+
+/** Every saved version of a commentary block, newest first. */
+export async function listNoteVersions(chartId: string): Promise<NoteVersion[]> {
+  const response = await apiFetch(`${API_BASE}/dashboard-notes/${chartId}/versions`)
+  return handleResponse(response)
 }

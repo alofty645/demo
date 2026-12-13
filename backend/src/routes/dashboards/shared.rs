@@ -21,7 +21,7 @@ use uuid::Uuid;
 
 use super::engine::{self, check_filters, describe, parse_filters, Columns, Filter, Schema};
 use super::{
-    chart_data, history_chart, line_data, problem, resolve_tz, validate_chart, ChartInput,
+    chart_data, history_chart, line_data, notes, problem, resolve_tz, validate_any, ChartInput,
     DashboardChart, ReorderInput, ValuesQuery, CHART_COLUMNS, MAX_CHARTS,
 };
 use crate::actor::Actor;
@@ -398,6 +398,11 @@ pub async fn build(
         filters,
     )?;
 
+    // Commentary values over a table on this dashboard follow its share of the filters
+    let note_filters: HashMap<Uuid, Vec<Filter>> = tables
+        .iter()
+        .map(|(t, _)| (t.id, split[&t.slug].0.clone()))
+        .collect();
     let mut data: Vec<Option<SharedChart>> = (0..rows.len()).map(|_| None).collect();
     let mut rows: Vec<Option<DashboardChart>> = rows.into_iter().map(|(c, _)| Some(c)).collect();
     for (item_type, schema) in &tables {
@@ -421,6 +426,8 @@ pub async fn build(
                     Ok(v) => v,
                     Err(message) => problem(&message),
                 }
+            } else if chart.kind == notes::KIND {
+                notes::data(pool, Some(chart.id), &chart.config, &note_filters).await?
             } else {
                 match chart_data(&mut columns, &shown, &chart.kind, &chart.config).await? {
                     Ok(v) => v,
@@ -597,7 +604,7 @@ pub async fn add_chart(
         other => other?,
     };
     let schema = Schema::load(&pool, item_type.id).await?;
-    let (title, config) = validate_chart(&input.chart, &schema)?;
+    let (title, config) = validate_any(&pool, &input.chart, &schema).await?;
 
     let mut tx = pool.begin().await?;
     lock(&mut tx, id).await?;
@@ -628,6 +635,9 @@ pub async fn add_chart(
     .bind(actor.id)
     .fetch_one(&mut *tx)
     .await?;
+    if chart.kind == notes::KIND {
+        notes::record_version(&mut tx, chart.id, &chart.title, &chart.config, &actor).await?;
+    }
     touch(&mut tx, id).await?;
     insert_outbox(
         &mut tx,
@@ -653,7 +663,7 @@ pub async fn update_shared_chart(
     lock(&mut tx, id).await?;
     let existing = fetch_chart(&mut tx, id, chart_id).await?;
     let schema = Schema::load(&pool, existing.item_type_id).await?;
-    let (title, config) = validate_chart(&input.chart, &schema)?;
+    let (title, config) = validate_any(&pool, &input.chart, &schema).await?;
     let chart = sqlx::query_as::<_, DashboardChart>(&format!(
         r#"UPDATE dashboard_charts SET title = $2, kind = $3, config = $4, updated_at = now()
            WHERE id = $1 RETURNING {}"#,
@@ -665,6 +675,9 @@ pub async fn update_shared_chart(
     .bind(&config)
     .fetch_one(&mut *tx)
     .await?;
+    if chart.kind == notes::KIND {
+        notes::record_version(&mut tx, chart.id, &chart.title, &chart.config, &actor).await?;
+    }
     touch(&mut tx, id).await?;
     insert_outbox(
         &mut tx,

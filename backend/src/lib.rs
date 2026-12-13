@@ -246,6 +246,10 @@ pub fn build_router_with(
         )
         .route("/api/my-work", get(routes::my_work::my_work))
         .route(
+            "/api/dashboard-notes/{id}/versions",
+            get(routes::dashboards::notes::list_versions),
+        )
+        .route(
             "/api/items/{id}",
             get(routes::items::get_item).patch(routes::items::update_item),
         )
