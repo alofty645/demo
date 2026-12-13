@@ -1,7 +1,6 @@
 import { useEffect, useMemo, useState } from 'react'
 import { useQuery } from '@tanstack/react-query'
 import { Filter, Plus, X } from 'lucide-react'
-import { getColumnValues } from '@/api/client'
 import type { ChartFilter, ItemTypeWithFields } from '@/api/types'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
@@ -17,7 +16,8 @@ import {
 import { cn } from '@/lib/utils'
 import { SelectGroup, SelectLabel } from '@/components/ui/select'
 import { describeFilter } from '@/lib/dashboard'
-import { useChartColumns, type ChartColumn } from '@/lib/chartColumns'
+import type { ChartColumn } from '@/lib/chartColumns'
+import { useTableSource, type FilterSource } from '@/lib/filterSource'
 
 /** Column options grouped under "This table" / "Through <link>" headings. */
 export function ColumnOptions({ columns }: { columns: ChartColumn[] }) {
@@ -51,10 +51,7 @@ export function ColumnOptions({ columns }: { columns: ChartColumn[] }) {
  */
 export function FilterChips({
   itemType,
-  filters,
-  onChange,
-  addLabel = 'Filter',
-  className,
+  ...rest
 }: {
   itemType: ItemTypeWithFields
   filters: ChartFilter[]
@@ -62,14 +59,32 @@ export function FilterChips({
   addLabel?: string
   className?: string
 }) {
+  const source = useTableSource(itemType)
+  return <SourceFilterChips source={source} {...rest} />
+}
+
+/** Filter chips over any [`FilterSource`]: a shared dashboard's columns, for one. */
+export function SourceFilterChips({
+  source,
+  filters,
+  onChange,
+  addLabel = 'Filter',
+  className,
+}: {
+  source: FilterSource
+  filters: ChartFilter[]
+  onChange: (filters: ChartFilter[]) => void
+  addLabel?: string
+  className?: string
+}) {
   const [editing, setEditing] = useState<number | 'new' | null>(null)
-  const { nameOf } = useChartColumns(itemType)
+  const { nameOf } = source
   return (
     <div className={cn('flex flex-wrap items-center gap-2', className)}>
       {filters.map((f, i) => (
         <FilterPopover
           key={`${f.column}-${i}`}
-          itemType={itemType}
+          source={source}
           filter={f}
           open={editing === i}
           onOpenChange={(o) => setEditing(o ? i : null)}
@@ -81,7 +96,7 @@ export function FilterChips({
               className="pl-3 pr-1 py-1 hover:underline"
               onClick={() => setEditing(i)}
             >
-              <ChipText itemType={itemType} filter={f} />
+              <ChipText source={source} filter={f} />
             </button>
             <button
               type="button"
@@ -98,7 +113,7 @@ export function FilterChips({
         </FilterPopover>
       ))}
       <FilterPopover
-        itemType={itemType}
+        source={source}
         open={editing === 'new'}
         onOpenChange={(o) => setEditing(o ? 'new' : null)}
         onApply={(nf) => onChange([...filters, nf])}
@@ -122,12 +137,12 @@ export function FilterChips({
 }
 
 /** Chip text, with link/choice keys shown by their labels where the values list has them. */
-function ChipText({ itemType, filter }: { itemType: ItemTypeWithFields; filter: ChartFilter }) {
-  const { kindOf, nameOf } = useChartColumns(itemType)
+function ChipText({ source, filter }: { source: FilterSource; filter: ChartFilter }) {
+  const { kindOf, nameOf } = source
   const isDate = kindOf(filter.column) === 'date'
   const { data } = useQuery({
-    queryKey: ['columnValues', itemType.slug, filter.column],
-    queryFn: () => getColumnValues(itemType.slug, filter.column),
+    queryKey: [...source.cacheKey, filter.column],
+    queryFn: () => source.loadValues(filter.column),
     enabled: !!filter.values && !isDate,
     staleTime: 60_000,
   })
@@ -140,14 +155,14 @@ function ChipText({ itemType, filter }: { itemType: ItemTypeWithFields; filter: 
 }
 
 function FilterPopover({
-  itemType,
+  source,
   filter,
   open,
   onOpenChange,
   onApply,
   children,
 }: {
-  itemType: ItemTypeWithFields
+  source: FilterSource
   filter?: ChartFilter
   open: boolean
   onOpenChange: (open: boolean) => void
@@ -160,7 +175,7 @@ function FilterPopover({
       <PopoverContent align="start" className="w-72 p-3">
         {open && (
           <FilterForm
-            itemType={itemType}
+            source={source}
             initial={filter}
             onApply={(f) => {
               onApply(f)
@@ -174,15 +189,15 @@ function FilterPopover({
 }
 
 function FilterForm({
-  itemType,
+  source,
   initial,
   onApply,
 }: {
-  itemType: ItemTypeWithFields
+  source: FilterSource
   initial?: ChartFilter
   onApply: (f: ChartFilter) => void
 }) {
-  const { columns, kindOf } = useChartColumns(itemType)
+  const { columns, kindOf } = source
   const [column, setColumn] = useState(initial?.column ?? '')
   const [picked, setPicked] = useState<(string | null)[]>(initial?.values ?? [])
   const [min, setMin] = useState(initial?.min !== undefined ? String(initial.min) : '')
@@ -201,8 +216,8 @@ function FilterForm({
   }, [column, initial?.column])
 
   const { data: values, isLoading } = useQuery({
-    queryKey: ['columnValues', itemType.slug, column],
-    queryFn: () => getColumnValues(itemType.slug, column),
+    queryKey: [...source.cacheKey, column],
+    queryFn: () => source.loadValues(column),
     enabled: !!column && !ranged,
   })
   const shown = (values ?? []).filter((v) => v.label.toLowerCase().includes(search.toLowerCase()))

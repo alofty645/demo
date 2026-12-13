@@ -32,6 +32,10 @@ import type {
   ChartSelection,
   Dashboard,
   DashboardChart,
+  ReportSchedule,
+  ReportScheduleInput,
+  ReportSnapshot,
+  ReportSnapshotInfo,
   SharedDashboard,
   SharedDashboardInfo,
   RevisionHistoryEntry,
@@ -871,11 +875,95 @@ export async function createSharedDashboard(input: {
   )
 }
 
-export async function getSharedDashboard(id: string): Promise<SharedDashboard> {
+export async function getSharedDashboard(
+  id: string,
+  filters: ChartFilter[] = []
+): Promise<SharedDashboard> {
   const tz = Intl.DateTimeFormat().resolvedOptions().timeZone
+  const params = new URLSearchParams({ tz })
+  if (filters.length) params.set('filters', JSON.stringify(filters))
+  return handleResponse(await apiFetch(`${API_BASE}/dashboards/${id}?${params}`))
+}
+
+/** Values a column holds across every table on a shared dashboard that has it. */
+export async function getSharedColumnValues(
+  id: string,
+  column: string
+): Promise<{ key: string | null; label: string; count: number }[]> {
+  const params = new URLSearchParams({ column })
+  return handleResponse(await apiFetch(`${API_BASE}/dashboards/${id}/values?${params}`))
+}
+
+export async function listReportSchedules(id: string): Promise<ReportSchedule[]> {
+  return handleResponse(await apiFetch(`${API_BASE}/dashboards/${id}/schedules`))
+}
+
+export async function createReportSchedule(
+  id: string,
+  input: ReportScheduleInput
+): Promise<ReportSchedule> {
   return handleResponse(
-    await apiFetch(`${API_BASE}/dashboards/${id}?${new URLSearchParams({ tz })}`)
+    await apiFetch(`${API_BASE}/dashboards/${id}/schedules`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(input),
+    })
   )
+}
+
+export async function updateReportSchedule(
+  id: string,
+  scheduleId: string,
+  input: ReportScheduleInput
+): Promise<ReportSchedule> {
+  return handleResponse(
+    await apiFetch(`${API_BASE}/dashboards/${id}/schedules/${scheduleId}`, {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(input),
+    })
+  )
+}
+
+export async function deleteReportSchedule(id: string, scheduleId: string): Promise<void> {
+  await handleResponse(
+    await apiFetch(`${API_BASE}/dashboards/${id}/schedules/${scheduleId}`, { method: 'DELETE' })
+  )
+}
+
+export async function runReportSchedule(
+  id: string,
+  scheduleId: string
+): Promise<ReportSnapshotInfo> {
+  return handleResponse(
+    await apiFetch(`${API_BASE}/dashboards/${id}/schedules/${scheduleId}/run`, { method: 'POST' })
+  )
+}
+
+export async function listReportSnapshots(id: string): Promise<ReportSnapshotInfo[]> {
+  return handleResponse(await apiFetch(`${API_BASE}/dashboards/${id}/snapshots`))
+}
+
+export async function createReportSnapshot(
+  id: string,
+  filters: ChartFilter[]
+): Promise<ReportSnapshotInfo> {
+  const timezone = Intl.DateTimeFormat().resolvedOptions().timeZone
+  return handleResponse(
+    await apiFetch(`${API_BASE}/dashboards/${id}/snapshots`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ filters, timezone }),
+    })
+  )
+}
+
+export async function getReportSnapshot(snapshotId: string): Promise<ReportSnapshot> {
+  return handleResponse(await apiFetch(`${API_BASE}/snapshots/${snapshotId}`))
+}
+
+export async function deleteReportSnapshot(snapshotId: string): Promise<void> {
+  await handleResponse(await apiFetch(`${API_BASE}/snapshots/${snapshotId}`, { method: 'DELETE' }))
 }
 
 export async function updateSharedDashboard(

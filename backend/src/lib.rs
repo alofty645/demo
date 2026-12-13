@@ -190,6 +190,35 @@ pub fn build_router_with(
             "/api/dashboards/{id}/order",
             put(routes::dashboards::shared::reorder_shared_charts),
         )
+        .route(
+            "/api/dashboards/{id}/values",
+            get(routes::dashboards::shared::dashboard_values),
+        )
+        // Scheduled reports and kept snapshots of shared dashboards
+        .route(
+            "/api/dashboards/{id}/schedules",
+            get(routes::dashboards::reports::list_schedules)
+                .post(routes::dashboards::reports::create_schedule),
+        )
+        .route(
+            "/api/dashboards/{id}/schedules/{schedule_id}",
+            patch(routes::dashboards::reports::update_schedule)
+                .delete(routes::dashboards::reports::delete_schedule),
+        )
+        .route(
+            "/api/dashboards/{id}/schedules/{schedule_id}/run",
+            post(routes::dashboards::reports::run_schedule_now),
+        )
+        .route(
+            "/api/dashboards/{id}/snapshots",
+            get(routes::dashboards::reports::list_snapshots)
+                .post(routes::dashboards::reports::create_snapshot),
+        )
+        .route(
+            "/api/snapshots/{id}",
+            get(routes::dashboards::reports::get_snapshot)
+                .delete(routes::dashboards::reports::delete_snapshot),
+        )
         // Items by type
         .route(
             "/api/item-types/{slug}/items",
