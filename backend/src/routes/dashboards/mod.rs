@@ -18,8 +18,10 @@
 //! - `kpi`: `{ measure, value_field? }`, one number.
 //! - `line`: `{ series, cumulative }`. `series` is any of `created`,
 //!   `submitted`, `released`; one point per day from the first event to today.
+//! - `note`: commentary with live values and a red/amber/green flag; see [`notes`].
 
 pub mod engine;
+pub mod notes;
 pub mod reports;
 pub mod shared;
 
@@ -49,7 +51,9 @@ pub use engine::LIFECYCLE_KEY;
 const MAX_CHARTS: i64 = 24;
 /// Progress charts show at most this many days; earlier events form the baseline.
 const MAX_DAYS: u64 = 365;
-const KINDS: [&str; 7] = ["bar", "pie", "table", "trend", "scatter", "kpi", "line"];
+const KINDS: [&str; 8] = [
+    "bar", "pie", "table", "trend", "scatter", "kpi", "line", "note",
+];
 const SERIES: [(&str, &str); 3] = [
     ("created", "Created"),
     ("submitted", "Submitted for review"),
@@ -156,6 +160,9 @@ pub async fn get_dashboard(
     for chart in charts {
         let data = if chart.kind == "line" {
             line_data(&pool, item_type.id, &chart.config, codes.as_deref(), &tz).await?
+        } else if chart.kind == notes::KIND {
+            let dashboard = HashMap::from([(item_type.id, filters.clone())]);
+            notes::data(&pool, Some(chart.id), &chart.config, &dashboard).await?
         } else {
             match chart_data(&mut columns, &shown, &chart.kind, &chart.config).await? {
                 Ok(data) => data,
@@ -466,15 +473,22 @@ pub async fn preview_chart(
 ) -> AppResult<Json<Value>> {
     let item_type = get_item_type_by_slug(&pool, &slug).await?;
     let schema = Schema::load(&pool, item_type.id).await?;
-    let (_, config) = validate_chart(
+    let (_, config) = validate_any(
+        &pool,
         &ChartInput {
             title: "Preview".into(),
             kind: input.kind.clone(),
             config: input.config,
         },
         &schema,
-    )?;
+    )
+    .await?;
     let filters = query_filters(query.filters.as_deref(), &schema)?;
+    if input.kind == notes::KIND {
+        let dashboard = HashMap::from([(item_type.id, filters.clone())]);
+        let data = notes::data(&pool, None, &config, &dashboard).await?;
+        return Ok(Json(json!({ "config": config, "data": data })));
+    }
     let records = engine::load_records(&pool, &item_type, schema.fields()).await?;
     let mut columns = Columns::new(&pool, &schema, &records);
     let shown = columns
@@ -594,6 +608,25 @@ fn dimension_of(
     Ok(info)
 }
 
+/// [`validate_chart`], or [`notes::validate`] for commentary blocks.
+pub(crate) async fn validate_any(
+    pool: &PgPool,
+    input: &ChartInput,
+    fields: &Schema,
+) -> AppResult<(String, Value)> {
+    if input.kind != notes::KIND {
+        return validate_chart(input, fields);
+    }
+    let title = input.title.trim().to_string();
+    if title.is_empty() || title.chars().count() > 120 {
+        return Err(AppError::field(
+            "title",
+            "Give the note a title (up to 120 characters)",
+        ));
+    }
+    Ok((title, notes::validate(pool, &input.config).await?))
+}
+
 /// Check a chart against the table's columns; returns the normalized config.
 fn validate_chart(input: &ChartInput, fields: &Schema) -> AppResult<(String, Value)> {
     let title = input.title.trim().to_string();
@@ -610,7 +643,7 @@ fn validate_chart(input: &ChartInput, fields: &Schema) -> AppResult<(String, Val
     if !KINDS.contains(&kind) {
         return Err(AppError::field(
             "kind",
-            "Chart type must be bar, pie, table, trend, scatter, kpi or line",
+            "Chart type must be bar, pie, table, trend, scatter, kpi, line or note",
         ));
     }
     let config = &input.config;
@@ -766,7 +799,7 @@ pub async fn create_chart(
 ) -> AppResult<Json<DashboardChart>> {
     let item_type = get_item_type_by_slug(&pool, &slug).await?;
     let schema = Schema::load(&pool, item_type.id).await?;
-    let (title, config) = validate_chart(&input, &schema)?;
+    let (title, config) = validate_any(&pool, &input, &schema).await?;
 
     let mut tx = pool.begin().await?;
     // Lock the table's row so two adds don't take the same position
@@ -800,6 +833,9 @@ pub async fn create_chart(
     .bind(actor.id)
     .fetch_one(&mut *tx)
     .await?;
+    if chart.kind == notes::KIND {
+        notes::record_version(&mut tx, chart.id, &chart.title, &chart.config, &actor).await?;
+    }
     insert_outbox(
         &mut tx,
         "item_type",
@@ -821,7 +857,7 @@ pub async fn update_chart(
 ) -> AppResult<Json<DashboardChart>> {
     let item_type = get_item_type_by_slug(&pool, &slug).await?;
     let schema = Schema::load(&pool, item_type.id).await?;
-    let (title, config) = validate_chart(&input, &schema)?;
+    let (title, config) = validate_any(&pool, &input, &schema).await?;
 
     let mut tx = pool.begin().await?;
     fetch_chart(&mut tx, item_type.id, chart_id).await?;
@@ -836,6 +872,9 @@ pub async fn update_chart(
     .bind(&config)
     .fetch_one(&mut *tx)
     .await?;
+    if chart.kind == notes::KIND {
+        notes::record_version(&mut tx, chart.id, &chart.title, &chart.config, &actor).await?;
+    }
     insert_outbox(
         &mut tx,
         "item_type",
