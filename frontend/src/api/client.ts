@@ -69,7 +69,12 @@ import type {
   GroupInput,
   MyWork,
   OwnerRef,
+  OwnerInfo,
   TableOwner,
+  DraftInfo,
+  DesignDraftDetail,
+  DesignDraftSummary,
+  DashboardFlow,
   Attachment,
 } from './types'
 import { getActorId } from '@/lib/actor'
@@ -638,40 +643,62 @@ export async function bulkUpdateItems(
 // Dashboards
 
 /** A table's dashboard: summary counts and each saved chart with its data. */
-export async function getDashboard(slug: string, filters: ChartFilter[] = []): Promise<Dashboard> {
+export async function getDashboard(
+  slug: string,
+  filters: ChartFilter[] = [],
+  draft?: string | null
+): Promise<Dashboard> {
   const tz = Intl.DateTimeFormat().resolvedOptions().timeZone
   const params = new URLSearchParams({ tz })
   if (filters.length) params.set('filters', JSON.stringify(filters))
+  if (draft) params.set('draft', draft)
   const response = await apiFetch(`${API_BASE}/item-types/${slug}/dashboard?${params}`)
   return handleResponse(response)
 }
 
-export async function createChart(slug: string, input: ChartInput): Promise<DashboardChart> {
-  const response = await apiFetch(`${API_BASE}/item-types/${slug}/dashboard/charts`, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify(input),
-  })
+/** `?draft=<id>` for design endpoints, or nothing for live. */
+function draftQs(draft?: string | null): string {
+  return draft ? `?draft=${encodeURIComponent(draft)}` : ''
+}
+
+export async function createChart(
+  slug: string,
+  input: ChartInput,
+  draft?: string | null
+): Promise<DashboardChart> {
+  const response = await apiFetch(
+    `${API_BASE}/item-types/${slug}/dashboard/charts${draftQs(draft)}`,
+    {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(input),
+    }
+  )
   return handleResponse(response)
 }
 
 export async function updateChart(
   slug: string,
   id: string,
-  input: ChartInput
+  input: ChartInput,
+  draft?: string | null
 ): Promise<DashboardChart> {
-  const response = await apiFetch(`${API_BASE}/item-types/${slug}/dashboard/charts/${id}`, {
-    method: 'PATCH',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify(input),
-  })
+  const response = await apiFetch(
+    `${API_BASE}/item-types/${slug}/dashboard/charts/${id}${draftQs(draft)}`,
+    {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(input),
+    }
+  )
   return handleResponse(response)
 }
 
-export async function deleteChart(slug: string, id: string): Promise<void> {
-  const response = await apiFetch(`${API_BASE}/item-types/${slug}/dashboard/charts/${id}`, {
-    method: 'DELETE',
-  })
+export async function deleteChart(slug: string, id: string, draft?: string | null): Promise<void> {
+  const response = await apiFetch(
+    `${API_BASE}/item-types/${slug}/dashboard/charts/${id}${draftQs(draft)}`,
+    { method: 'DELETE' }
+  )
   await handleResponse(response)
 }
 
@@ -717,12 +744,19 @@ export async function getColumnValues(
   return handleResponse(response)
 }
 
-export async function reorderCharts(slug: string, chartIds: string[]): Promise<void> {
-  const response = await apiFetch(`${API_BASE}/item-types/${slug}/dashboard/order`, {
-    method: 'PUT',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ chart_ids: chartIds }),
-  })
+export async function reorderCharts(
+  slug: string,
+  chartIds: string[],
+  draft?: string | null
+): Promise<void> {
+  const response = await apiFetch(
+    `${API_BASE}/item-types/${slug}/dashboard/order${draftQs(draft)}`,
+    {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ chart_ids: chartIds }),
+    }
+  )
   await handleResponse(response)
 }
 
@@ -925,11 +959,13 @@ export async function createSharedDashboard(input: {
 
 export async function getSharedDashboard(
   id: string,
-  filters: ChartFilter[] = []
+  filters: ChartFilter[] = [],
+  draft?: string | null
 ): Promise<SharedDashboard> {
   const tz = Intl.DateTimeFormat().resolvedOptions().timeZone
   const params = new URLSearchParams({ tz })
   if (filters.length) params.set('filters', JSON.stringify(filters))
+  if (draft) params.set('draft', draft)
   return handleResponse(await apiFetch(`${API_BASE}/dashboards/${id}?${params}`))
 }
 
@@ -1016,10 +1052,11 @@ export async function deleteReportSnapshot(snapshotId: string): Promise<void> {
 
 export async function updateSharedDashboard(
   id: string,
-  input: { name?: string; description?: string | null }
+  input: { name?: string; description?: string | null },
+  draft?: string | null
 ): Promise<SharedDashboardInfo> {
   return handleResponse(
-    await apiFetch(`${API_BASE}/dashboards/${id}`, {
+    await apiFetch(`${API_BASE}/dashboards/${id}${draftQs(draft)}`, {
       method: 'PATCH',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(input),
@@ -1033,10 +1070,11 @@ export async function deleteSharedDashboard(id: string): Promise<void> {
 
 export async function addSharedChart(
   id: string,
-  input: ChartInput & { table: string }
+  input: ChartInput & { table: string },
+  draft?: string | null
 ): Promise<DashboardChart> {
   return handleResponse(
-    await apiFetch(`${API_BASE}/dashboards/${id}/charts`, {
+    await apiFetch(`${API_BASE}/dashboards/${id}/charts${draftQs(draft)}`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(input),
@@ -1047,10 +1085,11 @@ export async function addSharedChart(
 export async function updateSharedChart(
   id: string,
   chartId: string,
-  input: ChartInput
+  input: ChartInput,
+  draft?: string | null
 ): Promise<DashboardChart> {
   return handleResponse(
-    await apiFetch(`${API_BASE}/dashboards/${id}/charts/${chartId}`, {
+    await apiFetch(`${API_BASE}/dashboards/${id}/charts/${chartId}${draftQs(draft)}`, {
       method: 'PATCH',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(input),
@@ -1058,15 +1097,25 @@ export async function updateSharedChart(
   )
 }
 
-export async function deleteSharedChart(id: string, chartId: string): Promise<void> {
+export async function deleteSharedChart(
+  id: string,
+  chartId: string,
+  draft?: string | null
+): Promise<void> {
   await handleResponse(
-    await apiFetch(`${API_BASE}/dashboards/${id}/charts/${chartId}`, { method: 'DELETE' })
+    await apiFetch(`${API_BASE}/dashboards/${id}/charts/${chartId}${draftQs(draft)}`, {
+      method: 'DELETE',
+    })
   )
 }
 
-export async function reorderSharedCharts(id: string, chartIds: string[]): Promise<void> {
+export async function reorderSharedCharts(
+  id: string,
+  chartIds: string[],
+  draft?: string | null
+): Promise<void> {
   await handleResponse(
-    await apiFetch(`${API_BASE}/dashboards/${id}/order`, {
+    await apiFetch(`${API_BASE}/dashboards/${id}/order${draftQs(draft)}`, {
       method: 'PUT',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ chart_ids: chartIds }),
@@ -1078,4 +1127,99 @@ export async function reorderSharedCharts(id: string, chartIds: string[]): Promi
 export async function listNoteVersions(chartId: string): Promise<NoteVersion[]> {
   const response = await apiFetch(`${API_BASE}/dashboard-notes/${chartId}/versions`)
   return handleResponse(response)
+}
+
+// Design drafts: changes to dashboards (and table design) go through approval
+
+/** Open (or resume) the acting person's draft of a table's Dashboard tab. */
+export async function openTableDashboardDraft(slug: string): Promise<DraftInfo> {
+  return handleResponse(
+    await apiFetch(`${API_BASE}/item-types/${slug}/dashboard/draft`, { method: 'POST' })
+  )
+}
+
+/** Open (or resume) the acting person's draft of a shared dashboard. */
+export async function openSharedDashboardDraft(id: string): Promise<DraftInfo> {
+  return handleResponse(await apiFetch(`${API_BASE}/dashboards/${id}/draft`, { method: 'POST' }))
+}
+
+export async function getDesignDraft(id: string): Promise<DesignDraftDetail> {
+  return handleResponse(await apiFetch(`${API_BASE}/design-drafts/${id}`))
+}
+
+export async function listDesignDrafts(
+  which: { mine?: boolean; waiting?: boolean } = {}
+): Promise<DesignDraftSummary[]> {
+  const params = new URLSearchParams()
+  if (which.mine) params.set('mine', '1')
+  if (which.waiting) params.set('waiting', '1')
+  return handleResponse(await apiFetch(`${API_BASE}/design-drafts?${params}`))
+}
+
+async function draftAction(
+  id: string,
+  action: 'submit' | 'approve' | 'reject',
+  body: Record<string, unknown>
+): Promise<DesignDraftDetail> {
+  return handleResponse(
+    await apiFetch(`${API_BASE}/design-drafts/${id}/${action}`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(body),
+    })
+  )
+}
+
+export const submitDesignDraft = (id: string, note?: string) =>
+  draftAction(id, 'submit', { note: note || null })
+export const approveDesignDraft = (id: string, comment?: string) =>
+  draftAction(id, 'approve', { comment: comment || null })
+export const rejectDesignDraft = (id: string, comment: string) =>
+  draftAction(id, 'reject', { comment })
+
+export async function discardDesignDraft(id: string): Promise<void> {
+  await handleResponse(
+    await apiFetch(`${API_BASE}/design-drafts/${id}/discard`, { method: 'POST' })
+  )
+}
+
+export async function getDashboardOwner(
+  id: string,
+  draft?: string | null
+): Promise<{ dashboard_id: string; owner: OwnerInfo | null }> {
+  return handleResponse(await apiFetch(`${API_BASE}/dashboards/${id}/owner${draftQs(draft)}`))
+}
+
+export async function putDashboardOwner(
+  id: string,
+  owner: OwnerRef | null,
+  draft?: string | null
+): Promise<{ dashboard_id: string; owner: OwnerInfo | null }> {
+  return handleResponse(
+    await apiFetch(`${API_BASE}/dashboards/${id}/owner${draftQs(draft)}`, {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ owner }),
+    })
+  )
+}
+
+export async function getDashboardFlow(id: string, draft?: string | null): Promise<DashboardFlow> {
+  return handleResponse(
+    await apiFetch(`${API_BASE}/dashboards/${id}/approval-flow${draftQs(draft)}`)
+  )
+}
+
+export async function putDashboardFlow(
+  id: string,
+  steps: ApprovalFlowStepInput[],
+  draft?: string | null
+): Promise<DashboardFlow> {
+  return handleResponse(
+    await apiFetch(`${API_BASE}/dashboards/${id}/approval-flow${draftQs(draft)}`, {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ steps }),
+    })
+  )
 }

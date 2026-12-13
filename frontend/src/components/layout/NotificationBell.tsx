@@ -26,6 +26,7 @@ function target(n: AppNotification): string | null {
       ? `/dashboards/${n.dashboard_id}/reports/${n.snapshot_id}`
       : null
   }
+  if (n.draft_id) return `/design-reviews/${n.draft_id}`
   if (!n.item_id) return null
   if (n.kind === 'suspect') {
     return n.type_slug ? `/t/${n.type_slug}?view=table&item=${n.item_id}` : null
