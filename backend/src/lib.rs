@@ -1,5 +1,6 @@
 pub mod actor;
 pub mod approvals;
+pub mod attachments;
 pub mod audit;
 pub mod auth;
 pub mod data_quality;
@@ -21,7 +22,7 @@ use axum::{
     extract::DefaultBodyLimit,
     http::{header, HeaderName, HeaderValue, Method, StatusCode},
     middleware,
-    routing::{get, patch, post, put},
+    routing::{delete, get, patch, post, put},
     Router,
 };
 use sqlx::PgPool;
@@ -41,6 +42,9 @@ pub const IMPORT_BODY_LIMIT: usize = 10 * 1024 * 1024;
 
 /// Imports get longer: a 20,000-row file is checked row by row.
 pub const IMPORT_TIMEOUT: Duration = Duration::from_secs(300);
+
+/// Attachment uploads and downloads (up to 25 MB) get longer on slow links.
+pub const ATTACHMENT_TIMEOUT: Duration = Duration::from_secs(120);
 
 /// Requests that take longer than this are cut off with 408.
 pub const REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
@@ -327,6 +331,28 @@ pub fn build_router_with(
                 .layer(TimeoutLayer::with_status_code(
                     StatusCode::REQUEST_TIMEOUT,
                     IMPORT_TIMEOUT,
+                )),
+        )
+        // File attachments: bodies up to 25 MB and time for slow connections
+        .merge(
+            Router::new()
+                .route(
+                    "/api/items/{id}/attachments",
+                    get(routes::attachments::list_attachments)
+                        .post(routes::attachments::upload_attachment),
+                )
+                .route(
+                    "/api/attachments/{id}",
+                    delete(routes::attachments::delete_attachment),
+                )
+                .route(
+                    "/api/attachments/{id}/content",
+                    get(routes::attachments::download_attachment),
+                )
+                .layer(DefaultBodyLimit::max(attachments::ATTACHMENT_BODY_LIMIT))
+                .layer(TimeoutLayer::with_status_code(
+                    StatusCode::REQUEST_TIMEOUT,
+                    ATTACHMENT_TIMEOUT,
                 )),
         )
         // Sign-in wraps every route, the import routes included.

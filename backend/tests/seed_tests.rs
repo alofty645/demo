@@ -29,6 +29,18 @@ async fn test_seed_builds_the_demo_dataset_once(pool: PgPool) {
     assert_eq!(count("requirements"), 15);
     assert_eq!(count("tests"), 20);
 
+    // Demo attachments: test reports (10 + one rig log) and three supplier certificates
+    let files: Vec<(String, String)> = sqlx::query_as(
+        "SELECT a.filename, a.preview FROM attachments a JOIN items i ON i.id = a.item_id \
+         WHERE i.is_latest ORDER BY a.filename",
+    )
+    .fetch_all(&pool)
+    .await
+    .unwrap();
+    assert_eq!(files.len(), 14, "{:?}", files);
+    assert!(files.contains(&("TST-001 test report.pdf".into(), "pdf".into())));
+    assert!(files.contains(&("TST-001 rig data.csv".into(), "text".into())));
+
     // The legacy problems the demo fixes on stage
     let parts = &table(&quality, "parts")["counts"];
     assert_eq!(parts["duplicate"], 2, "{}", parts);
