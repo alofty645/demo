@@ -17,6 +17,7 @@ use serde::Serialize;
 use sqlx::PgPool;
 use uuid::Uuid;
 
+use super::design::DraftSummary;
 use crate::actor::Actor;
 use crate::data_quality::{self, ViolationKind};
 use crate::error::AppResult;
@@ -32,6 +33,8 @@ const SECTION_LIMIT: usize = 100;
 pub struct MyWork {
     pub counts: Counts,
     pub waiting: Vec<PendingApproval>,
+    /// Design changes (tables, dashboards) the person can decide now
+    pub design_waiting: Vec<DraftSummary>,
     pub suspect: Vec<WorkItem>,
     pub problems: Vec<WorkItem>,
     pub in_progress: Vec<WorkItem>,
@@ -40,6 +43,7 @@ pub struct MyWork {
 #[derive(Debug, Serialize)]
 pub struct Counts {
     pub waiting: usize,
+    pub design_waiting: usize,
     pub suspect: usize,
     pub problems: usize,
     pub in_progress: usize,
@@ -154,6 +158,7 @@ pub async fn my_work(State(pool): State<PgPool>, actor: Actor) -> AppResult<Json
     let mut in_progress = Vec::new();
     let mut counts = Counts {
         waiting: 0,
+        design_waiting: 0,
         suspect: 0,
         problems: 0,
         in_progress: 0,
@@ -202,6 +207,8 @@ pub async fn my_work(State(pool): State<PgPool>, actor: Actor) -> AppResult<Json
             in_progress.push(work);
         }
     }
+    let design_waiting = super::design::waiting_for(&mut conn, &actor).await?;
+    counts.design_waiting = design_waiting.len();
     drop(conn);
 
     let Json(pending) = super::items::list_approvals(State(pool.clone()), actor.clone()).await?;
@@ -211,6 +218,7 @@ pub async fn my_work(State(pool): State<PgPool>, actor: Actor) -> AppResult<Json
     Ok(Json(MyWork {
         counts,
         waiting,
+        design_waiting,
         suspect,
         problems: with_problems,
         in_progress,

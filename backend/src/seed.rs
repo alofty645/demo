@@ -1130,6 +1130,45 @@ async fn seed(api: &Api, windchill: bool) -> AppResult<()> {
         )
         .await?;
     }
+
+    // Priya owns the programme view and approves changes to it; Sam has a
+    // change waiting on her (design drafts work the same with approvals off)
+    let shared_id = shared["id"].as_str().unwrap_or_default();
+    api.call(
+        Method::PUT,
+        &format!("/api/dashboards/{shared_id}/owner"),
+        PRIYA,
+        json!({ "owner": { "kind": "user", "id": PRIYA } }),
+    )
+    .await?;
+    api.call(
+        Method::PUT,
+        &format!("/api/dashboards/{shared_id}/approval-flow"),
+        PRIYA,
+        json!({ "steps": [{ "name": "Programme lead", "rule": "any", "approver_ids": [PRIYA] }] }),
+    )
+    .await?;
+    let draft = api
+        .post(
+            &format!("/api/dashboards/{shared_id}/draft"),
+            SAM,
+            json!({}),
+        )
+        .await?;
+    let draft_id = draft["id"].as_str().unwrap_or_default();
+    api.post(
+        &format!("/api/dashboards/{shared_id}/charts?draft={draft_id}"),
+        SAM,
+        json!({ "table": "parts", "title": "Parts by supplier country", "kind": "bar",
+                "config": { "group_by": "approved_suppliers.country", "split_by": "lifecycle_state" } }),
+    )
+    .await?;
+    api.post(
+        &format!("/api/design-drafts/{draft_id}/submit"),
+        SAM,
+        json!({ "note": "Supplier spread for the sourcing review" }),
+    )
+    .await?;
     Ok(())
 }
 

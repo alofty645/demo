@@ -3,6 +3,7 @@ pub mod approval_flows;
 pub mod attachments;
 pub mod baselines;
 pub mod dashboards;
+pub mod design;
 pub mod format_rules;
 pub mod graph;
 pub mod groups;

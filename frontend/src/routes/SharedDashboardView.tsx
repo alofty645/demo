@@ -12,6 +12,7 @@ import {
   Pencil,
   Plus,
   Trash2,
+  UserCheck,
 } from 'lucide-react'
 import {
   addSharedChart,
@@ -19,6 +20,7 @@ import {
   deleteSharedDashboard,
   getSharedDashboard,
   listItemTypes,
+  openSharedDashboardDraft,
   reorderSharedCharts,
   updateSharedChart,
 } from '@/api/client'
@@ -38,6 +40,9 @@ import { useSharedSource } from '@/lib/filterSource'
 import { ReportsDialog } from '@/components/dashboard/ReportsDialog'
 import { ChartDialog } from '@/components/dashboard/ChartDialog'
 import { NoteDialog } from '@/components/dashboard/NoteDialog'
+import { DashboardApproversDialog } from '@/components/design/DashboardApproversDialog'
+import { DraftBar } from '@/components/design/DraftBar'
+import { useDraftParam } from '@/lib/draftParam'
 import { DashboardDetailsDialog } from '@/components/dashboard/SharedDashboardDialogs'
 import { tableIcon } from '@/lib/tableIcons'
 import { describeFilter } from '@/lib/dashboard'
@@ -61,10 +66,12 @@ export function SharedDashboardView() {
   } | null>(null)
   const [reportsOpen, setReportsOpen] = useState(false)
   const [filters, setFilters] = useDashboardFilters()
+  const [draft, setDraft] = useDraftParam()
+  const [approversOpen, setApproversOpen] = useState(false)
 
   const { data, isLoading, isError, error } = useQuery({
-    queryKey: ['sharedDashboard', id, filters],
-    queryFn: () => getSharedDashboard(id, filters),
+    queryKey: ['sharedDashboard', id, filters, draft],
+    queryFn: () => getSharedDashboard(id, filters, draft),
     placeholderData: keepPreviousData,
   })
   const { data: itemTypes = [] } = useQuery({ queryKey: ['itemTypes'], queryFn: listItemTypes })
@@ -83,20 +90,32 @@ export function SharedDashboardView() {
     queryClient.invalidateQueries({ queryKey: ['sharedDashboards'] })
   }
 
+  // Changes go to the person's own draft; the live view is read only
+  const editable = !!data?.draft && data.draft.state === 'draft'
+  const openDraft = useMutation({
+    mutationFn: () => openSharedDashboardDraft(id),
+    onSuccess: (d) => setDraft(d.id),
+    onError: (e: Error) => toast.error(e.message),
+  })
+
   const remove = useMutation({
-    mutationFn: (chart: SharedChartWithData) => deleteSharedChart(id, chart.id),
+    mutationFn: (chart: SharedChartWithData) => deleteSharedChart(id, chart.id, draft),
     onSuccess: (_, chart) => {
       refresh()
       toast.success(`Removed "${chart.title}"`, {
         action: {
           label: 'Undo',
           onClick: () =>
-            addSharedChart(id, {
-              table: chart.type_slug,
-              title: chart.title,
-              kind: chart.kind,
-              config: chart.config,
-            })
+            addSharedChart(
+              id,
+              {
+                table: chart.type_slug,
+                title: chart.title,
+                kind: chart.kind,
+                config: chart.config,
+              },
+              draft
+            )
               .then(refresh)
               .catch((e: Error) => toast.error(e.message)),
         },
@@ -110,7 +129,7 @@ export function SharedDashboardView() {
       const ids = (data?.charts ?? []).map((c) => c.id)
       const [moved] = ids.splice(from, 1)
       ids.splice(to, 0, moved)
-      return reorderSharedCharts(id, ids)
+      return reorderSharedCharts(id, ids, draft)
     },
     onSuccess: refresh,
     onError: (e: Error) => {
@@ -160,6 +179,7 @@ export function SharedDashboardView() {
         tableName={chart.kind === 'note' ? undefined : chart.type_name}
         isFirst={i === 0}
         isLast={i === charts.length - 1}
+        editable={editable}
         onEdit={() =>
           chart.kind === 'note'
             ? setNoteEditor({ host: chart.type_slug, chart })
@@ -205,9 +225,15 @@ export function SharedDashboardView() {
             <FileDown className="h-4 w-4 mr-1" />
             Save as PDF
           </Button>
-          <Button size="sm" variant="ghost" onClick={() => setRenaming(true)} aria-label="Rename">
-            <Pencil className="h-4 w-4" />
+          <Button size="sm" variant="outline" onClick={() => setApproversOpen(true)}>
+            <UserCheck className="h-4 w-4 mr-1" />
+            Owner and approvers
           </Button>
+          {editable && (
+            <Button size="sm" variant="ghost" onClick={() => setRenaming(true)} aria-label="Rename">
+              <Pencil className="h-4 w-4" />
+            </Button>
+          )}
           <Button
             size="sm"
             variant="ghost"
@@ -222,6 +248,7 @@ export function SharedDashboardView() {
           <Button
             size="sm"
             variant="outline"
+            className={editable ? undefined : 'hidden'}
             disabled={!itemTypes.length}
             onClick={() =>
               setNoteEditor({ host: charts[0]?.type_slug ?? itemTypes[0].slug, chart: null })
@@ -230,11 +257,25 @@ export function SharedDashboardView() {
             <MessageSquareText className="h-4 w-4 mr-1" />
             Add commentary
           </Button>
-          <Button size="sm" onClick={() => setPickTable(true)}>
-            <Plus className="h-4 w-4 mr-1" />
-            Add chart
-          </Button>
+          {editable && (
+            <Button size="sm" onClick={() => setPickTable(true)}>
+              <Plus className="h-4 w-4 mr-1" />
+              Add chart
+            </Button>
+          )}
         </div>
+      </div>
+
+      <div className="px-6 pt-3 print:hidden">
+        <DraftBar
+          what="dashboard"
+          draft={data.draft}
+          openDraft={data.open_draft}
+          onEdit={() => openDraft.mutate()}
+          editing={openDraft.isPending}
+          onLeave={() => setDraft(null)}
+          invalidate={refresh}
+        />
       </div>
 
       {charts.length > 0 && (
@@ -257,10 +298,12 @@ export function SharedDashboardView() {
               Add charts from any table here, or use "Add to a shared dashboard" on a chart of a
               table's Dashboard tab.
             </p>
-            <Button size="sm" onClick={() => setPickTable(true)}>
-              <Plus className="h-4 w-4 mr-1" />
-              Add chart
-            </Button>
+            {editable && (
+              <Button size="sm" onClick={() => setPickTable(true)}>
+                <Plus className="h-4 w-4 mr-1" />
+                Add chart
+              </Button>
+            )}
           </div>
         ) : (
           <>
@@ -314,8 +357,8 @@ export function SharedDashboardView() {
           chart={noteEditor.chart}
           saveTo={async (input) => {
             const saved = noteEditor.chart
-              ? await updateSharedChart(id, noteEditor.chart.id, input)
-              : await addSharedChart(id, { ...input, table: noteEditor.host })
+              ? await updateSharedChart(id, noteEditor.chart.id, input, draft)
+              : await addSharedChart(id, { ...input, table: noteEditor.host }, draft)
             refresh()
             return saved
           }}
@@ -330,14 +373,26 @@ export function SharedDashboardView() {
           chart={builder.chart}
           saveTo={async (input) => {
             const saved = builder.chart
-              ? await updateSharedChart(id, builder.chart.id, input)
-              : await addSharedChart(id, { ...input, table: builder.itemType.slug })
+              ? await updateSharedChart(id, builder.chart.id, input, draft)
+              : await addSharedChart(id, { ...input, table: builder.itemType.slug }, draft)
             refresh()
             return saved
           }}
         />
       )}
-      <DashboardDetailsDialog open={renaming} onOpenChange={setRenaming} dashboard={data} />
+      <DashboardDetailsDialog
+        open={renaming}
+        onOpenChange={setRenaming}
+        dashboard={data}
+        draft={draft}
+      />
+      <DashboardApproversDialog
+        open={approversOpen}
+        onOpenChange={setApproversOpen}
+        dashboardId={id}
+        draft={editable ? draft : null}
+        onSaved={refresh}
+      />
       <ReportsDialog
         open={reportsOpen}
         onOpenChange={setReportsOpen}

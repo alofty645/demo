@@ -7,6 +7,7 @@ import { ActivityView } from '@/routes/ActivityView'
 import { ApprovalsView } from '@/routes/ApprovalsView'
 import { ApprovalFlowsView } from '@/routes/ApprovalFlowsView'
 import { ApprovalReviewView } from '@/routes/ApprovalReviewView'
+import { DesignReviewView } from '@/routes/DesignReviewView'
 import { QualityView } from '@/routes/QualityView'
 import { BaselinesView } from '@/routes/BaselinesView'
 import { BaselineView } from '@/routes/BaselineView'
@@ -31,6 +32,7 @@ function App() {
           <Route path="/approvals" element={<ApprovalsView />} />
           <Route path="/approvals/flows" element={<ApprovalFlowsView />} />
           <Route path="/approvals/review/:itemId" element={<ApprovalReviewView />} />
+          <Route path="/design-reviews/:id" element={<DesignReviewView />} />
           <Route path="/quality" element={<QualityView />} />
           <Route path="/baselines" element={<BaselinesView />} />
           <Route path="/baselines/:id" element={<BaselineView />} />

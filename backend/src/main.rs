@@ -2,7 +2,8 @@ use std::sync::Arc;
 
 use plm_api::{
     auth::AuthMode,
-    build_router_with,
+    build_router_full,
+    design::DesignPolicy,
     rate_limit::RateLimits,
     seed,
     windchill::{self, WindchillClient, WindchillConfig, WindchillState},
@@ -85,8 +86,15 @@ async fn main() -> anyhow::Result<()> {
     plm_api::routes::dashboards::reports::spawn_scheduler(pool.clone());
 
     // Build router
-    let app = build_router_with(pool.clone(), auth_mode, WindchillState(windchill))
-        .layer(axum::Extension(rate_limits));
+    let design_policy = DesignPolicy::from_env();
+    info!(approvals = design_policy.approvals, "design changes");
+    let app = build_router_full(
+        pool.clone(),
+        auth_mode,
+        WindchillState(windchill),
+        design_policy,
+    )
+    .layer(axum::Extension(rate_limits));
 
     // Start server
     let listener = tokio::net::TcpListener::bind(&bind_addr).await?;

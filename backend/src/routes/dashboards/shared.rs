@@ -11,7 +11,7 @@ use std::collections::HashMap;
 
 use axum::{
     extract::{Path, Query, State},
-    Json,
+    Extension, Json,
 };
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
@@ -26,10 +26,17 @@ use super::{
 };
 use crate::actor::Actor;
 use crate::audit::insert_outbox;
+use crate::design::{
+    self, ChartScope, DesignPolicy, DraftInfo, DraftParam, DraftQuery, OpenDraftInfo, Target,
+};
 use crate::error::{AppError, AppResult};
+use crate::owners::OwnerRef;
 use crate::routes::items::hydrate::get_item_type_by_slug;
 
 const MAX_NAME: usize = 120;
+
+/// A shared dashboard's chart rows, live or one draft's (`$1` dashboard id, `$2` draft id or NULL).
+const SHARED_CHARTS: &str = "dashboard_id = $1 AND draft_id IS NOT DISTINCT FROM $2";
 const MAX_DESCRIPTION: usize = 500;
 
 #[derive(Debug, Serialize)]
@@ -44,6 +51,8 @@ pub struct DashboardInfo {
     pub id: Uuid,
     pub name: String,
     pub description: Option<String>,
+    /// Who looks after it (decides nothing by itself; the flow decides changes)
+    pub owner: Option<Value>,
     pub chart_count: i64,
     pub tables: Vec<TableRef>,
     pub created_by: Option<String>,
@@ -72,6 +81,12 @@ pub struct SharedDashboard {
     /// The dashboard filters asked for
     pub filters: Vec<Filter>,
     pub charts: Vec<SharedChart>,
+    /// With `?draft=`: the draft being shown
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub draft: Option<DraftInfo>,
+    /// Someone's open draft of this dashboard (live view only)
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub open_draft: Option<OpenDraftInfo>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -100,6 +115,8 @@ pub struct SharedQuery {
     /// Dashboard filters, a JSON list of [`engine::Filter`]; each applies to
     /// the charts whose table has its column
     pub filters: Option<String>,
+    /// Show this design draft instead of live
+    pub draft: Option<Uuid>,
 }
 
 fn clean_name(name: Option<&str>) -> AppResult<String> {
@@ -155,10 +172,16 @@ async fn infos(pool: &PgPool, id: Option<Uuid>) -> AppResult<Vec<DashboardInfo>>
         DateTime<Utc>,
         DateTime<Utc>,
         i64,
+        Option<Uuid>,
+        Option<Uuid>,
+        Option<String>,
     )> = sqlx::query_as(
         r#"SELECT d.id, d.name, d.description, u.name, d.created_at, d.updated_at,
-                  (SELECT count(*) FROM dashboard_charts c WHERE c.dashboard_id = d.id)
+                  (SELECT count(*) FROM dashboard_charts c WHERE c.dashboard_id = d.id AND c.draft_id IS NULL),
+                  d.owner_user_id, d.owner_group_id, COALESCE(ou.name, og.name)
            FROM dashboards d LEFT JOIN users u ON u.id = d.created_by_id
+                LEFT JOIN users ou ON ou.id = d.owner_user_id
+                LEFT JOIN groups og ON og.id = d.owner_group_id
            WHERE $1::uuid IS NULL OR d.id = $1
            ORDER BY lower(d.name)"#,
     )
@@ -170,7 +193,8 @@ async fn infos(pool: &PgPool, id: Option<Uuid>) -> AppResult<Vec<DashboardInfo>>
     let tables: Vec<(Uuid, String, String, String)> = sqlx::query_as(
         r#"SELECT c.dashboard_id, t.slug, t.name, t.icon
            FROM dashboard_charts c JOIN item_types t ON t.id = c.item_type_id
-           WHERE c.dashboard_id IS NOT NULL AND ($1::uuid IS NULL OR c.dashboard_id = $1)
+           WHERE c.dashboard_id IS NOT NULL AND c.draft_id IS NULL
+             AND ($1::uuid IS NULL OR c.dashboard_id = $1)
            GROUP BY c.dashboard_id, t.slug, t.name, t.icon
            ORDER BY c.dashboard_id, min(c.position)"#,
     )
@@ -188,11 +212,25 @@ async fn infos(pool: &PgPool, id: Option<Uuid>) -> AppResult<Vec<DashboardInfo>>
     Ok(rows
         .into_iter()
         .map(
-            |(id, name, description, created_by, created_at, updated_at, chart_count)| {
+            |(
+                id,
+                name,
+                description,
+                created_by,
+                created_at,
+                updated_at,
+                chart_count,
+                owner_user,
+                owner_group,
+                owner_name,
+            )| {
+                let owner = OwnerRef::from_columns(owner_user, owner_group)
+                    .map(|o| json!({ "kind": o.kind, "id": o.id, "name": owner_name }));
                 DashboardInfo {
                     id,
                     name,
                     description,
+                    owner,
                     chart_count,
                     tables: by_dashboard.remove(&id).unwrap_or_default(),
                     created_by,
@@ -283,7 +321,37 @@ pub async fn get_shared_dashboard(
 ) -> AppResult<Json<SharedDashboard>> {
     let tz = resolve_tz(&pool, query.tz.as_deref()).await?;
     let filters = query_filters(query.filters.as_deref())?;
-    Ok(Json(build(&pool, id, &tz, &filters).await?))
+    let target = Target::Dashboard(id);
+    let mut conn = pool.acquire().await?;
+    info(&pool, id).await?;
+    let (scope, draft) =
+        design::read_scope(&mut conn, &DraftQuery { draft: query.draft }, target).await?;
+    let mut out = build_scoped(&pool, id, &tz, &filters, scope).await?;
+    match &draft {
+        Some(d) => {
+            // The draft's own name, description and owner
+            if let Some(name) = d.content["name"].as_str() {
+                out.info.name = name.to_string();
+            }
+            if let Some(description) = d.content.get("description") {
+                out.info.description = description.as_str().map(String::from);
+            }
+            if let Some(owner) = d.content.get("owner") {
+                out.info.owner = match serde_json::from_value::<Option<OwnerRef>>(owner.clone())
+                    .unwrap_or(None)
+                {
+                    Some(o) => {
+                        let name = crate::owners::owner_name(&mut conn, o).await?;
+                        Some(json!({ "kind": o.kind, "id": o.id, "name": name }))
+                    }
+                    None => None,
+                };
+            }
+            out.draft = Some(design::draft_info(&mut conn, d).await?);
+        }
+        None => out.open_draft = design::open_draft_info(&mut conn, target).await?,
+    }
+    Ok(Json(out))
 }
 
 /// Dashboard filters from the query string (not yet checked against tables).
@@ -348,14 +416,26 @@ pub async fn build(
     tz: &str,
     filters: &[Filter],
 ) -> AppResult<SharedDashboard> {
+    build_scoped(pool, id, tz, filters, ChartScope::Live).await
+}
+
+/// [`build`] over the live charts or one draft's.
+pub async fn build_scoped(
+    pool: &PgPool,
+    id: Uuid,
+    tz: &str,
+    filters: &[Filter],
+    scope: ChartScope,
+) -> AppResult<SharedDashboard> {
     let info = info(pool, id).await?;
 
     let rows: Vec<(DashboardChart, String)> = {
         let charts = sqlx::query_as::<_, DashboardChart>(&format!(
-            "SELECT {} FROM dashboard_charts WHERE dashboard_id = $1 ORDER BY position, created_at",
-            CHART_COLUMNS
+            "SELECT {} FROM dashboard_charts WHERE {} ORDER BY position, created_at",
+            CHART_COLUMNS, SHARED_CHARTS
         ))
         .bind(id)
+        .bind(scope.draft_id())
         .fetch_all(pool)
         .await?;
         let slugs: HashMap<Uuid, String> = sqlx::query_as::<_, (Uuid, String)>(
@@ -427,7 +507,8 @@ pub async fn build(
                     Err(message) => problem(&message),
                 }
             } else if chart.kind == notes::KIND {
-                notes::data(pool, Some(chart.id), &chart.config, &note_filters).await?
+                let versions = chart.source_chart_id.unwrap_or(chart.id);
+                notes::data(pool, Some(versions), &chart.config, &note_filters).await?
             } else {
                 match chart_data(&mut columns, &shown, &chart.kind, &chart.config).await? {
                     Ok(v) => v,
@@ -450,6 +531,8 @@ pub async fn build(
         info,
         filters: filters.to_vec(),
         charts: data.into_iter().flatten().collect(),
+        draft: None,
+        open_draft: None,
     })
 }
 
@@ -464,7 +547,9 @@ pub async fn dashboard_values(
     info(&pool, id).await?;
     let slugs: Vec<String> = sqlx::query_scalar(
         r#"SELECT t.slug FROM dashboard_charts c JOIN item_types t ON t.id = c.item_type_id
-           WHERE c.dashboard_id = $1 GROUP BY t.slug ORDER BY min(c.position)"#,
+           WHERE c.dashboard_id = $1 AND (c.draft_id IS NULL OR c.draft_id IN
+               (SELECT id FROM design_drafts WHERE dashboard_id = $1 AND state IN ('draft', 'in_review')))
+           GROUP BY t.slug ORDER BY min(c.position)"#,
     )
     .bind(id)
     .fetch_all(&pool)
@@ -508,11 +593,41 @@ pub async fn dashboard_values(
 /// `PATCH /api/dashboards/{id}` `{ name?, description? }`
 pub async fn update_dashboard(
     State(pool): State<PgPool>,
+    Extension(policy): Extension<DesignPolicy>,
     actor: Actor,
     Path(id): Path<Uuid>,
+    Query(dq): DraftParam,
     Json(input): Json<DashboardInput>,
 ) -> AppResult<Json<DashboardInfo>> {
     let mut tx = pool.begin().await?;
+    let (scope, _) =
+        design::write_scope(&mut tx, policy, &dq, Target::Dashboard(id), &actor).await?;
+    if let ChartScope::Draft(draft_id) = scope {
+        let mut patch = serde_json::Map::new();
+        if input.name.is_some() {
+            let name = clean_name(input.name.as_deref())?;
+            name_taken(&mut tx, &name, Some(id)).await?;
+            patch.insert("name".into(), json!(name));
+        }
+        if let Some(description) = &input.description {
+            patch.insert(
+                "description".into(),
+                json!(clean_description(description.as_deref())?),
+            );
+        }
+        design::merge_content(&mut tx, draft_id, Value::Object(patch)).await?;
+        tx.commit().await?;
+        let mut out = info(&pool, id).await?;
+        let mut conn = pool.acquire().await?;
+        let draft = design::draft_for_read(&mut conn, draft_id).await?;
+        if let Some(name) = draft.content["name"].as_str() {
+            out.name = name.to_string();
+        }
+        if let Some(description) = draft.content.get("description") {
+            out.description = description.as_str().map(String::from);
+        }
+        return Ok(Json(out));
+    }
     lock(&mut tx, id).await?;
     if input.name.is_some() {
         let name = clean_name(input.name.as_deref())?;
@@ -546,11 +661,15 @@ pub async fn update_dashboard(
 /// `DELETE /api/dashboards/{id}` (its charts go with it; tables' own charts stay)
 pub async fn delete_dashboard(
     State(pool): State<PgPool>,
+    Extension(policy): Extension<DesignPolicy>,
     actor: Actor,
     Path(id): Path<Uuid>,
 ) -> AppResult<Json<Value>> {
     let mut tx = pool.begin().await?;
     lock(&mut tx, id).await?;
+    if policy.approvals {
+        design::check_can_delete_dashboard(&mut tx, id, &actor).await?;
+    }
     sqlx::query("DELETE FROM dashboards WHERE id = $1")
         .bind(id)
         .execute(&mut *tx)
@@ -573,13 +692,15 @@ async fn fetch_chart(
     conn: &mut PgConnection,
     dashboard_id: Uuid,
     chart_id: Uuid,
+    scope: ChartScope,
 ) -> AppResult<DashboardChart> {
     sqlx::query_as::<_, DashboardChart>(&format!(
-        "SELECT {} FROM dashboard_charts WHERE id = $1 AND dashboard_id = $2 FOR UPDATE",
-        CHART_COLUMNS
+        "SELECT {} FROM dashboard_charts WHERE {} AND id = $3 FOR UPDATE",
+        CHART_COLUMNS, SHARED_CHARTS
     ))
-    .bind(chart_id)
     .bind(dashboard_id)
+    .bind(scope.draft_id())
+    .bind(chart_id)
     .fetch_optional(conn)
     .await?
     .ok_or_else(|| AppError::NotFound("Chart not found".into()))
@@ -588,8 +709,10 @@ async fn fetch_chart(
 /// `POST /api/dashboards/{id}/charts` `{ table, title, kind, config }`
 pub async fn add_chart(
     State(pool): State<PgPool>,
+    Extension(policy): Extension<DesignPolicy>,
     actor: Actor,
     Path(id): Path<Uuid>,
+    Query(dq): DraftParam,
     Json(input): Json<SharedChartInput>,
 ) -> AppResult<Json<DashboardChart>> {
     let slug = input
@@ -607,11 +730,15 @@ pub async fn add_chart(
     let (title, config) = validate_any(&pool, &input.chart, &schema).await?;
 
     let mut tx = pool.begin().await?;
+    let (scope, _) =
+        design::write_scope(&mut tx, policy, &dq, Target::Dashboard(id), &actor).await?;
     lock(&mut tx, id).await?;
-    let (count, next): (i64, i32) = sqlx::query_as(
-        "SELECT count(*), COALESCE(max(position) + 1, 0) FROM dashboard_charts WHERE dashboard_id = $1",
-    )
+    let (count, next): (i64, i32) = sqlx::query_as(&format!(
+        "SELECT count(*), COALESCE(max(position) + 1, 0) FROM dashboard_charts WHERE {}",
+        SHARED_CHARTS
+    ))
     .bind(id)
+    .bind(scope.draft_id())
     .fetch_one(&mut *tx)
     .await?;
     if count >= MAX_CHARTS {
@@ -621,8 +748,8 @@ pub async fn add_chart(
         )));
     }
     let chart = sqlx::query_as::<_, DashboardChart>(&format!(
-        r#"INSERT INTO dashboard_charts (id, item_type_id, dashboard_id, title, kind, config, position, created_by_id)
-           VALUES ($1, $2, $3, $4, $5, $6, $7, $8) RETURNING {}"#,
+        r#"INSERT INTO dashboard_charts (id, item_type_id, dashboard_id, title, kind, config, position, created_by_id, draft_id)
+           VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9) RETURNING {}"#,
         CHART_COLUMNS
     ))
     .bind(Uuid::now_v7())
@@ -633,8 +760,14 @@ pub async fn add_chart(
     .bind(&config)
     .bind(next)
     .bind(actor.id)
+    .bind(scope.draft_id())
     .fetch_one(&mut *tx)
     .await?;
+    if let ChartScope::Draft(draft_id) = scope {
+        design::touch(&mut tx, draft_id).await?;
+        tx.commit().await?;
+        return Ok(Json(chart));
+    }
     if chart.kind == notes::KIND {
         notes::record_version(&mut tx, chart.id, &chart.title, &chart.config, &actor).await?;
     }
@@ -655,13 +788,17 @@ pub async fn add_chart(
 /// the chart keeps its table.
 pub async fn update_shared_chart(
     State(pool): State<PgPool>,
+    Extension(policy): Extension<DesignPolicy>,
     actor: Actor,
     Path((id, chart_id)): Path<(Uuid, Uuid)>,
+    Query(dq): DraftParam,
     Json(input): Json<SharedChartInput>,
 ) -> AppResult<Json<DashboardChart>> {
     let mut tx = pool.begin().await?;
+    let (scope, _) =
+        design::write_scope(&mut tx, policy, &dq, Target::Dashboard(id), &actor).await?;
     lock(&mut tx, id).await?;
-    let existing = fetch_chart(&mut tx, id, chart_id).await?;
+    let existing = fetch_chart(&mut tx, id, chart_id, scope).await?;
     let schema = Schema::load(&pool, existing.item_type_id).await?;
     let (title, config) = validate_any(&pool, &input.chart, &schema).await?;
     let chart = sqlx::query_as::<_, DashboardChart>(&format!(
@@ -675,6 +812,11 @@ pub async fn update_shared_chart(
     .bind(&config)
     .fetch_one(&mut *tx)
     .await?;
+    if let ChartScope::Draft(draft_id) = scope {
+        design::touch(&mut tx, draft_id).await?;
+        tx.commit().await?;
+        return Ok(Json(chart));
+    }
     if chart.kind == notes::KIND {
         notes::record_version(&mut tx, chart.id, &chart.title, &chart.config, &actor).await?;
     }
@@ -694,16 +836,25 @@ pub async fn update_shared_chart(
 /// `DELETE /api/dashboards/{id}/charts/{chart_id}`
 pub async fn delete_shared_chart(
     State(pool): State<PgPool>,
+    Extension(policy): Extension<DesignPolicy>,
     actor: Actor,
     Path((id, chart_id)): Path<(Uuid, Uuid)>,
+    Query(dq): DraftParam,
 ) -> AppResult<Json<Value>> {
     let mut tx = pool.begin().await?;
+    let (scope, _) =
+        design::write_scope(&mut tx, policy, &dq, Target::Dashboard(id), &actor).await?;
     lock(&mut tx, id).await?;
-    fetch_chart(&mut tx, id, chart_id).await?;
+    fetch_chart(&mut tx, id, chart_id, scope).await?;
     sqlx::query("DELETE FROM dashboard_charts WHERE id = $1")
         .bind(chart_id)
         .execute(&mut *tx)
         .await?;
+    if let ChartScope::Draft(draft_id) = scope {
+        design::touch(&mut tx, draft_id).await?;
+        tx.commit().await?;
+        return Ok(Json(json!({ "deleted": chart_id })));
+    }
     touch(&mut tx, id).await?;
     insert_outbox(
         &mut tx,
@@ -720,17 +871,24 @@ pub async fn delete_shared_chart(
 /// `PUT /api/dashboards/{id}/order` `{ chart_ids }`: must name each chart once.
 pub async fn reorder_shared_charts(
     State(pool): State<PgPool>,
+    Extension(policy): Extension<DesignPolicy>,
     actor: Actor,
     Path(id): Path<Uuid>,
+    Query(dq): DraftParam,
     Json(input): Json<ReorderInput>,
 ) -> AppResult<Json<Value>> {
     let mut tx = pool.begin().await?;
+    let (scope, _) =
+        design::write_scope(&mut tx, policy, &dq, Target::Dashboard(id), &actor).await?;
     lock(&mut tx, id).await?;
-    let existing: Vec<Uuid> =
-        sqlx::query_scalar("SELECT id FROM dashboard_charts WHERE dashboard_id = $1")
-            .bind(id)
-            .fetch_all(&mut *tx)
-            .await?;
+    let existing: Vec<Uuid> = sqlx::query_scalar(&format!(
+        "SELECT id FROM dashboard_charts WHERE {}",
+        SHARED_CHARTS
+    ))
+    .bind(id)
+    .bind(scope.draft_id())
+    .fetch_all(&mut *tx)
+    .await?;
     let given: std::collections::HashSet<Uuid> = input.chart_ids.iter().copied().collect();
     if given.len() != input.chart_ids.len()
         || given
@@ -750,6 +908,11 @@ pub async fn reorder_shared_charts(
             .execute(&mut *tx)
             .await?;
     }
+    if let ChartScope::Draft(draft_id) = scope {
+        design::touch(&mut tx, draft_id).await?;
+        tx.commit().await?;
+        return Ok(Json(json!({ "chart_ids": input.chart_ids })));
+    }
     touch(&mut tx, id).await?;
     insert_outbox(
         &mut tx,
@@ -761,4 +924,18 @@ pub async fn reorder_shared_charts(
     .await?;
     tx.commit().await?;
     Ok(Json(json!({ "chart_ids": input.chart_ids })))
+}
+
+/// `POST /api/dashboards/{id}/draft`: open (or resume) the acting person's
+/// draft of this dashboard.
+pub async fn open_dashboard_draft(
+    State(pool): State<PgPool>,
+    actor: Actor,
+    Path(id): Path<Uuid>,
+) -> AppResult<Json<DraftInfo>> {
+    let mut tx = pool.begin().await?;
+    let draft = design::open_draft(&mut tx, Target::Dashboard(id), &actor).await?;
+    let info = design::draft_info(&mut tx, &draft).await?;
+    tx.commit().await?;
+    Ok(Json(info))
 }

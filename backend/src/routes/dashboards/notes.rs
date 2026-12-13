@@ -408,6 +408,18 @@ pub async fn record_version(
     config: &Value,
     actor: &Actor,
 ) -> AppResult<()> {
+    record_version_by(conn, chart_id, title, config, &actor.name, actor.user_ref()).await
+}
+
+/// Keep a save of a note by a named person (at publish: the draft's author).
+pub async fn record_version_by(
+    conn: &mut PgConnection,
+    chart_id: Uuid,
+    title: &str,
+    config: &Value,
+    saved_by: &str,
+    saved_by_id: Option<Uuid>,
+) -> AppResult<()> {
     sqlx::query(
         r#"INSERT INTO dashboard_note_versions (id, chart_id, title, config, saved_by, saved_by_id)
            VALUES ($1, $2, $3, $4, $5, $6)"#,
@@ -416,8 +428,8 @@ pub async fn record_version(
     .bind(chart_id)
     .bind(title)
     .bind(config)
-    .bind(&actor.name)
-    .bind(actor.user_ref())
+    .bind(saved_by)
+    .bind(saved_by_id)
     .execute(conn)
     .await?;
     Ok(())

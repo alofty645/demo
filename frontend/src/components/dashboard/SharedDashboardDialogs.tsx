@@ -5,6 +5,7 @@ import { toast } from 'sonner'
 import { LayoutDashboard, Plus } from 'lucide-react'
 import {
   addSharedChart,
+  openSharedDashboardDraft,
   createSharedDashboard,
   listSharedDashboards,
   updateSharedDashboard,
@@ -30,11 +31,14 @@ export function DashboardDetailsDialog({
   onOpenChange,
   dashboard,
   onSaved,
+  draft,
 }: {
   open: boolean
   onOpenChange: (open: boolean) => void
   dashboard?: SharedDashboardInfo | null
   onSaved?: (d: SharedDashboardInfo) => void
+  /** Renaming goes into this draft */
+  draft?: string | null
 }) {
   const queryClient = useQueryClient()
   const [name, setName] = useState('')
@@ -50,7 +54,9 @@ export function DashboardDetailsDialog({
   const save = useMutation({
     mutationFn: () => {
       const input = { name: name.trim(), description: description.trim() || null }
-      return dashboard ? updateSharedDashboard(dashboard.id, input) : createSharedDashboard(input)
+      return dashboard
+        ? updateSharedDashboard(dashboard.id, input, draft)
+        : createSharedDashboard(input)
     },
     onSuccess: (d) => {
       queryClient.invalidateQueries({ queryKey: ['sharedDashboards'] })
@@ -134,14 +140,23 @@ export function CopyToDashboardDialog({
     enabled: open,
   })
 
+  // The copy goes into the person's draft of that dashboard, to submit for approval
   const copy = useMutation({
-    mutationFn: (d: SharedDashboardInfo) => addSharedChart(d.id, { ...chart!, table }),
-    onSuccess: (_, d) => {
+    mutationFn: async (d: SharedDashboardInfo) => {
+      const draft = await openSharedDashboardDraft(d.id)
+      await addSharedChart(d.id, { ...chart!, table }, draft.id)
+      return draft.id
+    },
+    onSuccess: (draftId, d) => {
       queryClient.invalidateQueries({ queryKey: ['sharedDashboards'] })
       queryClient.invalidateQueries({ queryKey: ['sharedDashboard', d.id] })
       onOpenChange(false)
-      toast.success(`Added "${chart?.title}" to ${d.name}`, {
-        action: { label: 'Open', onClick: () => navigate(`/dashboards/${d.id}`) },
+      toast.success(`Added "${chart?.title}" to your draft of ${d.name}`, {
+        description: 'Submit the draft for approval to put it live.',
+        action: {
+          label: 'Open draft',
+          onClick: () => navigate(`/dashboards/${d.id}?draft=${draftId}`),
+        },
       })
     },
     onError: (e: Error) => toast.error(e.message),
@@ -154,8 +169,8 @@ export function CopyToDashboardDialog({
           <DialogHeader>
             <DialogTitle>Add to a shared dashboard</DialogTitle>
             <DialogDescription>
-              A copy of "{chart?.title}" goes on the dashboard you pick; this table's chart stays as
-              it is.
+              A copy of "{chart?.title}" goes into your draft of the dashboard you pick, ready to
+              submit for approval; this table's chart stays as it is.
             </DialogDescription>
           </DialogHeader>
           <div className="space-y-1 max-h-72 overflow-auto py-1">

@@ -1,9 +1,16 @@
 import { ReactNode } from 'react'
 import { useQuery } from '@tanstack/react-query'
 import { useNavigate } from 'react-router-dom'
-import { AlertTriangle, ClipboardCheck, Inbox, Link2Off, PencilLine } from 'lucide-react'
+import {
+  AlertTriangle,
+  ClipboardCheck,
+  Inbox,
+  LayoutDashboard,
+  Link2Off,
+  PencilLine,
+} from 'lucide-react'
 import { getMyWork } from '@/api/client'
-import type { PendingApproval, WorkItem } from '@/api/types'
+import type { DesignDraftSummary, PendingApproval, WorkItem } from '@/api/types'
 import { Badge } from '@/components/ui/badge'
 import { ScrollArea } from '@/components/ui/scroll-area'
 import { LifecycleBadge } from '@/components/LifecycleBadge'
@@ -44,7 +51,12 @@ export function MyWorkView() {
         <div className="p-4 space-y-6 max-w-5xl">
           {counts && (
             <div className="grid grid-cols-4 gap-3">
-              <Tile label="Waiting on you" value={counts.waiting} tone="blue" href="#waiting" />
+              <Tile
+                label="Waiting on you"
+                value={counts.waiting + counts.design_waiting}
+                tone="blue"
+                href="#waiting"
+              />
               <Tile label="Suspect links" value={counts.suspect} tone="amber" href="#suspect" />
               <Tile label="Breaking a rule" value={counts.problems} tone="red" href="#problems" />
               <Tile label="In progress" value={counts.in_progress} href="#in-progress" />
@@ -70,6 +82,25 @@ export function MyWorkView() {
                   />
                 ))}
               </Section>
+
+              {counts!.design_waiting > 0 && (
+                <Section
+                  id="design-waiting"
+                  icon={<LayoutDashboard className="h-4 w-4" />}
+                  title="Dashboard and table changes to review"
+                  hint="Nobody sees these changes until they are approved."
+                  count={counts!.design_waiting}
+                  empty=""
+                >
+                  {data.design_waiting.map((d) => (
+                    <DesignRow
+                      key={d.id}
+                      d={d}
+                      onOpen={() => navigate(`/design-reviews/${d.id}`)}
+                    />
+                  ))}
+                </Section>
+              )}
 
               <Section
                 id="suspect"
@@ -238,6 +269,28 @@ function ApprovalRow({ p, onOpen }: { p: PendingApproval; onOpen: () => void }) 
       <span className="ml-auto text-xs text-muted-foreground whitespace-nowrap">
         {p.step_name} · from {p.submitted_by} · {relativeTime(p.submitted_at)}
         {p.waiting_on.length > 1 && ` · also ${joinNames(p.waiting_on, 'or')}`}
+      </span>
+    </button>
+  )
+}
+
+function DesignRow({ d, onOpen }: { d: DesignDraftSummary; onOpen: () => void }) {
+  const Icon = d.target.icon ? tableIcon(d.target.icon) : LayoutDashboard
+  return (
+    <button
+      onClick={onOpen}
+      className="w-full text-left px-3 py-2 flex items-center gap-3 hover:bg-accent/50 text-sm"
+    >
+      <Icon className="h-4 w-4 text-muted-foreground shrink-0" />
+      <span className="truncate font-medium">
+        {d.target.name} {d.target.kind === 'table' ? 'table' : 'dashboard'}
+      </span>
+      <span className="text-xs text-muted-foreground">
+        {d.changes === 1 ? '1 change' : `${d.changes} changes`}
+      </span>
+      <span className="ml-auto text-xs text-muted-foreground whitespace-nowrap">
+        {d.step_count > 1 && `${d.step_name} · `}from {d.author}
+        {d.submitted_at && ` · ${relativeTime(d.submitted_at)}`}
       </span>
     </button>
   )

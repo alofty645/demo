@@ -18,7 +18,17 @@ import {
   Trash2,
   BarChart3,
 } from 'lucide-react'
-import { createChart, deleteChart, getDashboard, previewChart, reorderCharts } from '@/api/client'
+import {
+  createChart,
+  deleteChart,
+  getDashboard,
+  openTableDashboardDraft,
+  previewChart,
+  reorderCharts,
+  updateChart,
+} from '@/api/client'
+import { DraftBar } from '@/components/design/DraftBar'
+import { useDraftParam } from '@/lib/draftParam'
 import type {
   ChartData,
   ChartFilter,
@@ -121,17 +131,25 @@ export function DashboardView({ itemType }: { itemType: ItemTypeWithFields }) {
   const [copying, setCopying] = useState<ChartInput | null>(null)
 
   const [filters, setFilters] = useDashboardFilters()
+  const [draft, setDraft] = useDraftParam()
   const { data, isLoading, isError, error } = useQuery({
-    queryKey: ['dashboard', slug, filters],
-    queryFn: () => getDashboard(slug, filters),
+    queryKey: ['dashboard', slug, filters, draft],
+    queryFn: () => getDashboard(slug, filters, draft),
     placeholderData: (prev) => prev,
   })
 
   const refresh = () => queryClient.invalidateQueries({ queryKey: ['dashboard', slug] })
+  // Changes go to the person's own draft; the live view is read only
+  const editable = !!data?.draft && data.draft.state === 'draft'
+  const openDraft = useMutation({
+    mutationFn: () => openTableDashboardDraft(slug),
+    onSuccess: (d) => setDraft(d.id),
+    onError: (e: Error) => toast.error(e.message),
+  })
 
   const addSuggested = useMutation({
     mutationFn: async () => {
-      for (const chart of suggestedCharts(itemType)) await createChart(slug, chart)
+      for (const chart of suggestedCharts(itemType)) await createChart(slug, chart, draft)
     },
     onSuccess: () => {
       refresh()
@@ -141,14 +159,14 @@ export function DashboardView({ itemType }: { itemType: ItemTypeWithFields }) {
   })
 
   const remove = useMutation({
-    mutationFn: (chart: DashboardChartWithData) => deleteChart(slug, chart.id),
+    mutationFn: (chart: DashboardChartWithData) => deleteChart(slug, chart.id, draft),
     onSuccess: (_, chart) => {
       refresh()
       toast.success(`Removed "${chart.title}"`, {
         action: {
           label: 'Undo',
           onClick: () =>
-            createChart(slug, { title: chart.title, kind: chart.kind, config: chart.config })
+            createChart(slug, { title: chart.title, kind: chart.kind, config: chart.config }, draft)
               .then(refresh)
               .catch((e: Error) => toast.error(e.message)),
         },
@@ -162,7 +180,7 @@ export function DashboardView({ itemType }: { itemType: ItemTypeWithFields }) {
       const ids = (data?.charts ?? []).map((c) => c.id)
       const [id] = ids.splice(from, 1)
       ids.splice(to, 0, id)
-      return reorderCharts(slug, ids)
+      return reorderCharts(slug, ids, draft)
     },
     onSuccess: refresh,
     onError: (e: Error) => {
@@ -178,6 +196,7 @@ export function DashboardView({ itemType }: { itemType: ItemTypeWithFields }) {
       itemType={itemType}
       isFirst={i === 0}
       isLast={i === (data?.charts.length ?? 0) - 1}
+      editable={editable}
       onEdit={() => {
         setEditing(chart)
         if (chart.kind === 'note') setNoteOpen(true)
@@ -211,8 +230,20 @@ export function DashboardView({ itemType }: { itemType: ItemTypeWithFields }) {
     )
   }
 
+  const saveTo = (input: ChartInput) =>
+    editing ? updateChart(slug, editing.id, input, draft) : createChart(slug, input, draft)
+
   return (
     <div className="p-4 space-y-4">
+      <DraftBar
+        what="dashboard"
+        draft={data.draft}
+        openDraft={data.open_draft}
+        onEdit={() => openDraft.mutate()}
+        editing={openDraft.isPending}
+        onLeave={() => setDraft(null)}
+        invalidate={refresh}
+      />
       <FilterChips
         itemType={itemType}
         filters={filters}
@@ -223,7 +254,7 @@ export function DashboardView({ itemType }: { itemType: ItemTypeWithFields }) {
 
       <div className="flex items-center justify-between">
         <h3 className="text-sm font-medium text-muted-foreground">Charts</h3>
-        <div className="flex gap-2">
+        <div className={cn('flex gap-2', !editable && 'hidden')}>
           <Button
             size="sm"
             variant="outline"
@@ -250,7 +281,7 @@ export function DashboardView({ itemType }: { itemType: ItemTypeWithFields }) {
             Count, add up or average records by any column, follow dates over time, or compare two
             numbers.
           </p>
-          <div className="flex justify-center gap-2">
+          <div className={cn('flex justify-center gap-2', !editable && 'hidden')}>
             <Button
               size="sm"
               onClick={() => addSuggested.mutate()}
@@ -283,6 +314,7 @@ export function DashboardView({ itemType }: { itemType: ItemTypeWithFields }) {
         onOpenChange={setDialogOpen}
         itemType={itemType}
         chart={editing}
+        saveTo={saveTo}
       />
       <NoteDialog
         open={noteOpen}
@@ -290,6 +322,7 @@ export function DashboardView({ itemType }: { itemType: ItemTypeWithFields }) {
         hostSlug={slug}
         defaultTable={slug}
         chart={editing}
+        saveTo={saveTo}
       />
       <CopyToDashboardDialog
         open={!!copying}
@@ -391,6 +424,7 @@ export function ChartCard({
   onCopy,
   note,
   readOnly = false,
+  editable = true,
 }: {
   chart: DashboardChartWithData
   itemType: ItemTypeWithFields
@@ -410,6 +444,8 @@ export function ChartCard({
   note?: string
   /** A kept report: no editing, moving or clicking through, only viewing and download */
   readOnly?: boolean
+  /** Show edit, move and remove (off on a live dashboard: changes go through a draft) */
+  editable?: boolean
 }) {
   const [asTable, setAsTable] = useState(false)
   const [historyOpen, setHistoryOpen] = useState(false)
@@ -666,7 +702,7 @@ export function ChartCard({
               <LayoutDashboard className="h-3.5 w-3.5" />
             </IconButton>
           )}
-          {!readOnly && (
+          {!readOnly && editable && (
             <>
               <IconButton label="Move earlier" onClick={() => onMove(-1)} disabled={isFirst}>
                 <ArrowLeft className="h-3.5 w-3.5" />

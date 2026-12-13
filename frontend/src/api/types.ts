@@ -181,8 +181,17 @@ export interface WorkItem {
 }
 
 export interface MyWork {
-  counts: { waiting: number; suspect: number; problems: number; in_progress: number; owned: number }
+  counts: {
+    waiting: number
+    design_waiting: number
+    suspect: number
+    problems: number
+    in_progress: number
+    owned: number
+  }
   waiting: PendingApproval[]
+  /** Design changes (dashboards, tables) the person can decide now */
+  design_waiting: DesignDraftSummary[]
   suspect: WorkItem[]
   problems: WorkItem[]
   in_progress: WorkItem[]
@@ -475,6 +484,8 @@ export interface AppNotification {
   /** A kept report (`report_ready`) and its dashboard */
   snapshot_id: string | null
   dashboard_id: string | null
+  /** A design draft to review, or one that was decided */
+  draft_id: string | null
   created_at: string
   read_at: string | null
 }
@@ -656,6 +667,8 @@ export interface DashboardChart extends ChartInput {
   position: number
   created_at: string
   updated_at: string
+  /** In a draft: the live chart this copies (absent = added by the draft) */
+  source_chart_id?: string
 }
 
 export interface ChartPart {
@@ -761,6 +774,10 @@ export interface Dashboard {
     clean_pct: number
   }
   charts: DashboardChartWithData[]
+  /** With `?draft=`: the draft shown */
+  draft?: DraftInfo
+  /** Someone's open draft of this dashboard (live view only) */
+  open_draft?: OpenDraftInfo
 }
 
 /** The records behind one bar, slice, stacked part or pivot cell. */
@@ -1109,6 +1126,7 @@ export interface SharedDashboardInfo {
   id: string
   name: string
   description: string | null
+  owner: OwnerInfo | null
   chart_count: number
   tables: TableRef[]
   created_by: string | null
@@ -1130,6 +1148,8 @@ export interface SharedDashboard extends SharedDashboardInfo {
   /** The dashboard filters asked for */
   filters: ChartFilter[]
   charts: SharedChartWithData[]
+  draft?: DraftInfo
+  open_draft?: OpenDraftInfo
 }
 
 // Scheduled reports
@@ -1276,4 +1296,101 @@ export interface ChangeNoticeSummary {
   changed_count: number
   /** The first few of them */
   changed: { code: string; name: string | null }[]
+}
+
+// Design drafts
+
+/** An owner by name (dashboards) */
+export interface OwnerInfo extends OwnerRef {
+  name: string | null
+}
+
+export type DraftState = 'draft' | 'in_review' | 'published' | 'discarded'
+export type DesignTargetKind = 'table' | 'table_dashboard' | 'dashboard'
+
+export interface DraftInfo {
+  id: string
+  state: DraftState
+  author: string
+  author_id: string | null
+  reject_comment: string | null
+  rejected_by: string | null
+  changes: number
+}
+
+export interface OpenDraftInfo {
+  id: string
+  state: DraftState
+  author: string
+  author_id: string | null
+}
+
+export interface DesignTarget {
+  kind: DesignTargetKind
+  name: string
+  slug: string | null
+  icon: string | null
+  dashboard_id: string | null
+}
+
+export interface DesignChange {
+  element: 'chart' | 'note' | 'order' | 'name' | 'description' | 'owner' | 'flow' | string
+  key: string | null
+  name: string
+  action: 'add' | 'change' | 'remove'
+  before: unknown
+  after: unknown
+}
+
+export interface DesignDraft {
+  id: string
+  target_kind: DesignTargetKind
+  item_type_id: string | null
+  dashboard_id: string | null
+  state: DraftState
+  note: string | null
+  reject_comment: string | null
+  rejected_by: string | null
+  created_by: string
+  created_by_id: string | null
+  created_at: string
+  updated_at: string
+  submitted_at: string | null
+  closed_at: string | null
+  current_step: number
+}
+
+export interface DesignDraftDetail {
+  draft: DesignDraft
+  target: DesignTarget
+  steps: ApprovalFlowStep[]
+  decisions: ApprovalDecision[]
+  can_decide: boolean
+  decide_blocker: string | null
+  waiting_on: string[]
+  changes: DesignChange[]
+}
+
+export interface DesignDraftSummary {
+  id: string
+  state: DraftState
+  target: DesignTarget
+  author: string
+  author_id: string | null
+  note: string | null
+  reject_comment: string | null
+  rejected_by: string | null
+  step_name: string | null
+  step_number: number
+  step_count: number
+  changes: number
+  can_decide: boolean
+  submitted_at: string | null
+  updated_at: string
+}
+
+export interface DashboardFlow {
+  dashboard_id: string
+  is_default: boolean
+  steps: ApprovalFlowStep[]
 }

@@ -5,6 +5,7 @@ pub mod audit;
 pub mod auth;
 pub mod data_quality;
 pub mod dates;
+pub mod design;
 pub mod error;
 pub mod formula;
 pub mod graph_engine;
@@ -87,11 +88,37 @@ pub fn build_router_with_auth(pool: PgPool, mode: auth::AuthMode) -> Router {
     build_router_with(pool, mode, windchill::WindchillState::default())
 }
 
-/// The router with a sign-in mode and a Windchill connection (or none).
+/// The demo router with design approvals as given (tests of drafts turn them on).
+pub fn build_router_with_design(pool: PgPool, policy: design::DesignPolicy) -> Router {
+    build_router_full(
+        pool,
+        auth::AuthMode::Demo,
+        windchill::WindchillState::default(),
+        policy,
+    )
+}
+
+/// The router with a sign-in mode and a Windchill connection (or none);
+/// design changes apply directly (tests of other features, the seeder).
 pub fn build_router_with(
     pool: PgPool,
     mode: auth::AuthMode,
     windchill: windchill::WindchillState,
+) -> Router {
+    build_router_full(
+        pool,
+        mode,
+        windchill,
+        design::DesignPolicy { approvals: false },
+    )
+}
+
+/// Everything set: `main` passes `DesignPolicy::from_env()`.
+pub fn build_router_full(
+    pool: PgPool,
+    mode: auth::AuthMode,
+    windchill: windchill::WindchillState,
+    design_policy: design::DesignPolicy,
 ) -> Router {
     let auth_layer = auth::AuthLayer {
         pool: pool.clone(),
@@ -165,6 +192,41 @@ pub fn build_router_with(
         .route(
             "/api/item-types/{slug}/dashboard/order",
             put(routes::dashboards::reorder_charts),
+        )
+        .route(
+            "/api/item-types/{slug}/dashboard/draft",
+            post(routes::dashboards::open_table_dashboard_draft),
+        )
+        .route(
+            "/api/dashboards/{id}/draft",
+            post(routes::dashboards::shared::open_dashboard_draft),
+        )
+        .route(
+            "/api/dashboards/{id}/owner",
+            get(routes::design::get_dashboard_owner).put(routes::design::put_dashboard_owner),
+        )
+        .route(
+            "/api/dashboards/{id}/approval-flow",
+            get(routes::design::get_dashboard_flow).put(routes::design::put_dashboard_flow),
+        )
+        // Design drafts: review and decide changes to tables and dashboards
+        .route("/api/design-drafts", get(routes::design::list_drafts))
+        .route("/api/design-drafts/{id}", get(routes::design::get_draft))
+        .route(
+            "/api/design-drafts/{id}/submit",
+            post(routes::design::submit_draft),
+        )
+        .route(
+            "/api/design-drafts/{id}/approve",
+            post(routes::design::approve_draft),
+        )
+        .route(
+            "/api/design-drafts/{id}/reject",
+            post(routes::design::reject_draft),
+        )
+        .route(
+            "/api/design-drafts/{id}/discard",
+            post(routes::design::discard_draft),
         )
         // Shared dashboards (charts from several tables)
         .route(
@@ -394,6 +456,7 @@ pub fn build_router_with(
             auth::require_sign_in,
         ))
         .layer(axum::Extension(windchill))
+        .layer(axum::Extension(design_policy))
         .layer(CatchPanicLayer::custom(error::panic_response))
         // Outside the timeout and panic layers so their bare responses get our JSON shape too.
         .layer(middleware::map_response(error::envelope_bare_errors))

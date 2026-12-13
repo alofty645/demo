@@ -43,7 +43,8 @@ A graph-native, low-code Product Lifecycle Management platform for engineers to 
 │   │   ├── 0019_attachments.sql
 │   │   ├── 0020_windchill_pulls_and_history_charts.sql
 │   │   ├── 0021_owners_groups.sql
-│   │   └── 0022_dashboard_notes.sql
+│   │   ├── 0022_dashboard_notes.sql
+│   │   └── 0023_design_drafts.sql
 │   ├── src/
 │   │   ├── main.rs           # Thin entrypoint
 │   │   ├── lib.rs            # Router builder, app state
@@ -57,6 +58,7 @@ A graph-native, low-code Product Lifecycle Management platform for engineers to 
 │   │   ├── formula.rs        # calculated (`formula`) columns: parse, check, evaluate
 │   │   ├── approvals.rs      # Approval flow steps, deciders (people + groups), notifications
 │   │   ├── owners.rs         # Effective owner (record → table → creator), group members, owned-by SQL
+│   │   ├── design/           # design drafts: open/edit scope (mod.rs), diff, submit/approve/reject, publish + design audit (review.rs)
 │   │   ├── attachments.rs    # file type allow-list + content check, names, blob storage, revise copy
 │   │   ├── import/           # parse (xlsx/csv) and run (dry run/commit)
 │   │   ├── audit.rs          # audit_logs / outbox_events row helpers
@@ -83,6 +85,7 @@ A graph-native, low-code Product Lifecycle Management platform for engineers to 
 │   │   │   ├── format_rules.rs # conditional formatting rules per table (shared)
 │   │   │   ├── groups.rs     # groups of people (own tables/records, approve steps)
 │   │   │   ├── owners.rs     # set table owner / records' own owner
+│   │   │   ├── design.rs     # design draft review, lists, decisions; shared dashboard owner and flow
 │   │   │   ├── my_work.rs    # the acting person's work: approvals, suspects, rule problems, drafts
 │   │   │   ├── attachments.rs # list, upload, download, remove files on a record
 │   │   │   ├── windchill.rs  # status, search, resolve, sync, Windchill reference columns
@@ -109,6 +112,7 @@ A graph-native, low-code Product Lifecycle Management platform for engineers to 
         │   ├── grid/         # AG Grid config, Excel-style selection/fill/undo, views, status bar, formatting, group by, find/replace, .xlsx export
         │   ├── dashboard/    # Table + shared dashboards, chart builder (live preview), ECharts, drill-down, export, commentary (NoteBody/NoteDialog)
         │   ├── approvals/    # Diff view, flow steps
+        │   ├── design/       # DraftBar (edit / submit / discard a dashboard draft), dashboard owner and approvers
         │   ├── windchill/    # WC mark, open-in-Windchill link, sync panel
         │   └── dialogs/      # AddColumn, NewTable, etc.
         └── routes/           # Page components (ImpactView: impact of a change)
@@ -297,6 +301,17 @@ docker run --rm -v "$PWD/frontend:/app" -w /app node:22-alpine sh -c "npm ci && 
 - `data { values: { name: { value, unit, records, display } | { problem } }, rag: { color, rule (index or null for the default) } | null, updated_by, updated_at }`; values use the chart engine over current records (link paths and Windchill tables work); dashboard filters narrow values over the tables they apply to (on a shared dashboard, tables that have charts there); rules are checked in order, first match wins, a value that can't be worked out matches nothing
 - Each create/update keeps a version in `dashboard_note_versions` (title, config, who, when); `GET /api/dashboard-notes/{id}/versions` → `[{ title, text, saved_by, saved_at }]` newest first (max 50)
 
+### Design drafts and approvals (dashboards; tables next)
+- `DESIGN_APPROVALS` (default on; `off|false|0` turns it off) is read in `main` into a `design::DesignPolicy` extension; `build_router`/`build_router_with` (tests of other features, the seeder) run with it off, `build_router_with_design(pool, policy)` picks. Draft endpoints work either way
+- With approvals on, every chart/commentary write (create, update, delete, order) on a table tab or shared dashboard, and a shared dashboard's rename, owner and flow, need `?draft=<id>` of the caller's open draft: without it 409 `DRAFT_REQUIRED`; another person's draft 403; a draft in review 409 `DRAFT_IN_REVIEW`; a closed one 409 `DRAFT_CLOSED`. Creating a table or a shared dashboard stays direct
+- `POST /api/item-types/{slug}/dashboard/draft`, `POST /api/dashboards/{id}/draft` → `{ id, state, author, author_id, reject_comment, rejected_by, changes }`: the caller's open draft, opened if none (live charts copied as `dashboard_charts` rows with `draft_id` and `source_chart_id`); one open draft per target, someone else's = 409 `DRAFT_OPEN` (`details.author`)
+- Reads take `?draft=` too (anyone may view an open draft): `GET .../dashboard?draft=`, `GET /api/dashboards/{id}?draft=` add `draft`; live views add `open_draft` (`{ id, state, author, author_id }`) when someone has one. Live reads never include draft rows. Draft notes record no versions until publish
+- Shared dashboards have `owner` (`{ kind, id, name }`) and their own flow: `GET|PUT /api/dashboards/{id}/owner?draft=` `{ owner | null }`, `GET|PUT /api/dashboards/{id}/approval-flow?draft=` (table flow body; `[]` = any Approver). Changes to owner/flow are decided by the flow in force now. A table tab's changes use the table's flow
+- `GET /api/design-drafts?mine=1|waiting=1` → open drafts (summaries with `target { kind, name, slug, icon, dashboard_id }`, `changes`, `step_name`, `can_decide`); `GET /api/design-drafts/{id}` → `{ draft, target, steps, decisions, can_decide, decide_blocker, waiting_on, changes: [{ element: chart|note|order|name|description|owner|flow, key, name, action: add|change|remove, before, after }] }`
+- `POST /api/design-drafts/{id}/submit` `{ note? }` (author; 409 `NO_CHANGES`, or a step with nobody but the author), `/approve` `{ comment? }`, `/reject` `{ comment }` (required, back to `draft` with `reject_comment`), `/discard` (author, not in review). Same decider rules as records (author never decides; approvals count per submit round). The last approval publishes: 409 `DRAFT_STALE` if the target's version moved since the draft opened; charts applied by `source_chart_id`, note versions saved as the author's, one `design_audit` row per change (proposed_by, approved_by), version bumped, outbox `DESIGN_SUBMITTED|PUBLISHED|REJECTED|DISCARDED` (aggregate `design_draft`)
+- Notifications for drafts carry `draft_id` (kinds `approval_waiting`, `approval_progress`, `approved`, `rejected`); the app opens `/design-reviews/{id}`. My work adds `counts.design_waiting` and `design_waiting` (drafts the person can decide)
+- With approvals on, deleting a shared dashboard needs an Approver, its owner (or a member of the owning group) or, with no owner, its creator; it writes a `design_audit` remove row
+
 ### Scheduled reports (shared dashboards)
 - `GET|POST /api/dashboards/{id}/schedules` `{ name, frequency: daily|weekdays|weekly|monthly, time_of_day: "HH:MM", weekday? (1 = Mon, weekly), day_of_month? (1..28, monthly), timezone (IANA), filters?, recipients? (emails, max 20), enabled? }`; `PATCH|DELETE .../schedules/{sid}`; `POST .../schedules/{sid}/run` takes it now; 409 a name the dashboard already uses or more than 20; 422 details keyed by field
 - `next_run_at` is worked out in Postgres from the local time and zone (daylight saving safe); the scheduler (`reports::spawn_scheduler`, every minute) claims due schedules with `FOR UPDATE SKIP LOCKED`, missed runs collapse into one, a failure is kept in `last_error` and the schedule moves on
@@ -442,6 +457,7 @@ Status codes: 400 (malformed), 401 (`UNAUTHORIZED`, entra mode), 403 (`FORBIDDEN
 | 2026-12-13 | Groups are managed in the app (`groups`, `group_members`), not Entra groups | Works in demo mode and before IT turns sign-in on; can be linked to Entra groups later |
 | 2026-12-13 | Owner changes are metadata: allowed in any lifecycle state, don't bump `updated_at`, audited as `SET_OWNER` | Handing over a Released record shouldn't need a revision or cause edit conflicts in open grids |
 | 2026-12-13 | Commentary blocks are `dashboard_charts` rows of kind `note` whose values are worked out on read by the chart engine; RAG colour comes from rules people set, evaluated on read; each save keeps a text version | Reuses ordering, shared dashboards, reports and export; numbers in the text can't go stale; who wrote which words is kept |
+| 2026-12-13 | Dashboard changes are made in a draft (copies of the chart rows tagged `draft_id`), reviewed through the target's approval flow and published as one batch with `design_audit` rows; `DESIGN_APPROVALS` switches enforcement, tests and the seeder run with it off | Execs see only reviewed dashboards; reusing chart rows keeps the builder, engine and commentary unchanged in a draft; one publish keeps the change atomic |
 | 2026-12-13 | Group approval steps read group membership when deciding, while the step list is still copied at submit | Someone who leaves a team stops being asked; flow edits still never touch requests in progress |
 | 2026-12-12 | Saved views are personal settings (`saved_views`), with no audit or outbox rows; the last view used per table is remembered in the browser | They change how one person sees data, not the data; nothing for Windchill sync |
 | 2026-12-12 | Entra users matched by `oid`, created on first sign-in; role from app roles (`PLM.Engineer`/`PLM.Approver`) on every request | IT stays the source of truth for roles; no user admin screen needed |
