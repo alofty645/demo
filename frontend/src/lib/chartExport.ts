@@ -1,4 +1,5 @@
 import type {
+  NoteData,
   ChartData,
   ChartKind,
   GroupedChartData,
@@ -57,6 +58,15 @@ export function chartCsv(kind: ChartKind, data: ChartData): string | null {
         if (d.color) row.push(d.series?.find((s) => s.key === p.group)?.label ?? p.group ?? '')
         return row
       }),
+    ])
+  }
+  if (kind === 'note') {
+    const d = data as NoteData
+    return toCsv([
+      ['Value', 'Shown', 'Number', 'Records'],
+      ...Object.entries(d.values).map(([name, v]) =>
+        'problem' in v ? [name, v.problem, '', ''] : [name, v.display, v.value, v.records]
+      ),
     ])
   }
   if (kind === 'kpi') {

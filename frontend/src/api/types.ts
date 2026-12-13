@@ -558,6 +558,8 @@ export type ChartKind =
   | 'line'
   /** Values at the end of each day, rebuilt from the activity log */
   | 'history'
+  /** Commentary: text with live values and a red/amber/green flag */
+  | 'note'
 export type ChartMeasure = 'count' | 'sum' | 'avg' | 'min' | 'max'
 export type DateStep = 'day' | 'week' | 'month' | 'quarter' | 'year'
 export type ProgressSeries = 'created' | 'submitted' | 'released'
@@ -607,8 +609,40 @@ export interface ProgressChartConfig {
   cumulative?: boolean
 }
 
+export type RagColor = 'red' | 'amber' | 'green'
+export type RagOperator = 'lt' | 'lte' | 'gt' | 'gte' | 'eq' | 'ne'
+export type NoteMeasure = ChartMeasure | 'percent'
+
+/** One live value a commentary block uses as `{name}` in its text. */
+export interface NoteValue {
+  name: string
+  /** Table slug the value counts */
+  table: string
+  measure: NoteMeasure
+  value_field?: string
+  filters?: ChartFilter[]
+  /** percent only: the records it is a share of (default all) */
+  of_filters?: ChartFilter[]
+  /** Decimals shown, 0-3 */
+  places?: number
+}
+
+export interface RagRule {
+  value: string
+  operator: RagOperator
+  threshold: number
+  color: RagColor
+}
+
+export interface NoteConfig {
+  text: string
+  values: NoteValue[]
+  rag_rules?: RagRule[]
+  default_color?: RagColor | null
+}
+
 export type ChartConfig =
-  GroupedChartConfig | ScatterChartConfig | KpiChartConfig | ProgressChartConfig
+  GroupedChartConfig | ScatterChartConfig | KpiChartConfig | ProgressChartConfig | NoteConfig
 
 export interface ChartInput {
   title: string
@@ -693,8 +727,26 @@ export interface ChartProblem {
   problem: string
 }
 
+export type NoteValueData =
+  { value: number | null; unit: string | null; records: number; display: string } | ChartProblem
+
+export interface NoteData {
+  values: Record<string, NoteValueData>
+  /** null when no rule matched and there is no default colour */
+  rag: { color: RagColor; rule: number | null } | null
+  updated_by: string | null
+  updated_at: string | null
+}
+
+export interface NoteVersion {
+  title: string
+  text: string
+  saved_by: string
+  saved_at: string
+}
+
 export type ChartData =
-  GroupedChartData | ScatterChartData | KpiChartData | ProgressChartData | ChartProblem
+  GroupedChartData | ScatterChartData | KpiChartData | ProgressChartData | NoteData | ChartProblem
 
 export interface DashboardChartWithData extends DashboardChart {
   data: ChartData

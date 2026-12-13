@@ -8,6 +8,7 @@ import {
   CalendarClock,
   FileDown,
   LayoutDashboard,
+  MessageSquareText,
   Pencil,
   Plus,
   Trash2,
@@ -36,6 +37,7 @@ import { SourceFilterChips } from '@/components/dashboard/Filters'
 import { useSharedSource } from '@/lib/filterSource'
 import { ReportsDialog } from '@/components/dashboard/ReportsDialog'
 import { ChartDialog } from '@/components/dashboard/ChartDialog'
+import { NoteDialog } from '@/components/dashboard/NoteDialog'
 import { DashboardDetailsDialog } from '@/components/dashboard/SharedDashboardDialogs'
 import { tableIcon } from '@/lib/tableIcons'
 import { describeFilter } from '@/lib/dashboard'
@@ -53,6 +55,10 @@ export function SharedDashboardView() {
     chart: SharedChartWithData | null
   } | null>(null)
 
+  const [noteEditor, setNoteEditor] = useState<{
+    host: string
+    chart: SharedChartWithData | null
+  } | null>(null)
   const [reportsOpen, setReportsOpen] = useState(false)
   const [filters, setFilters] = useDashboardFilters()
 
@@ -151,10 +157,14 @@ export function SharedDashboardView() {
         key={chart.id}
         chart={chart}
         itemType={itemType}
-        tableName={chart.type_name}
+        tableName={chart.kind === 'note' ? undefined : chart.type_name}
         isFirst={i === 0}
         isLast={i === charts.length - 1}
-        onEdit={() => setBuilder({ itemType, chart })}
+        onEdit={() =>
+          chart.kind === 'note'
+            ? setNoteEditor({ host: chart.type_slug, chart })
+            : setBuilder({ itemType, chart })
+        }
         onDelete={() => remove.mutate(chart)}
         onMove={(dir) => move.mutate({ from: i, to: i + dir })}
         dashboardFilters={chart.filters}
@@ -208,6 +218,17 @@ export function SharedDashboardView() {
             }}
           >
             <Trash2 className="h-4 w-4" />
+          </Button>
+          <Button
+            size="sm"
+            variant="outline"
+            disabled={!itemTypes.length}
+            onClick={() =>
+              setNoteEditor({ host: charts[0]?.type_slug ?? itemTypes[0].slug, chart: null })
+            }
+          >
+            <MessageSquareText className="h-4 w-4 mr-1" />
+            Add commentary
           </Button>
           <Button size="sm" onClick={() => setPickTable(true)}>
             <Plus className="h-4 w-4 mr-1" />
@@ -283,6 +304,23 @@ export function SharedDashboardView() {
           </div>
         </DialogContent>
       </Dialog>
+
+      {noteEditor && (
+        <NoteDialog
+          open
+          onOpenChange={(o) => !o && setNoteEditor(null)}
+          hostSlug={noteEditor.host}
+          defaultTable={noteEditor.host}
+          chart={noteEditor.chart}
+          saveTo={async (input) => {
+            const saved = noteEditor.chart
+              ? await updateSharedChart(id, noteEditor.chart.id, input)
+              : await addSharedChart(id, { ...input, table: noteEditor.host })
+            refresh()
+            return saved
+          }}
+        />
+      )}
 
       {builder && (
         <ChartDialog

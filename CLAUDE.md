@@ -42,7 +42,8 @@ A graph-native, low-code Product Lifecycle Management platform for engineers to 
 │   │   ├── 0018_scheduled_reports.sql
 │   │   ├── 0019_attachments.sql
 │   │   ├── 0020_windchill_pulls_and_history_charts.sql
-│   │   └── 0021_owners_groups.sql
+│   │   ├── 0021_owners_groups.sql
+│   │   └── 0022_dashboard_notes.sql
 │   ├── src/
 │   │   ├── main.rs           # Thin entrypoint
 │   │   ├── lib.rs            # Router builder, app state
@@ -71,7 +72,7 @@ A graph-native, low-code Product Lifecycle Management platform for engineers to 
 │   │   │   ├── baselines.rs  # save, view, compare with today
 │   │   │   ├── imports.rs    # preview and import
 │   │   │   ├── quality.rs    # data quality dashboard
-│   │   │   ├── dashboards/   # per-table charts (mod.rs), shared dashboards (shared.rs), scheduled reports (reports.rs), chart engine (engine.rs), past-day values (history.rs)
+│   │   │   ├── dashboards/   # per-table charts (mod.rs), shared dashboards (shared.rs), scheduled reports (reports.rs), chart engine (engine.rs), past-day values (history.rs), commentary blocks (notes.rs)
 │   │   │   ├── graph.rs      # relationship map (records + links across tables)
 │   │   │   ├── impact.rs     # impact view: what a record or change notice reaches back through links
 │   │   │   ├── approval_flows.rs # per-table approval flow builder
@@ -105,7 +106,7 @@ A graph-native, low-code Product Lifecycle Management platform for engineers to 
         │   ├── ui/           # shadcn/ui components
         │   ├── layout/       # Sidebar, header
         │   ├── grid/         # AG Grid config, Excel-style selection/fill/undo, views, status bar, formatting, group by, find/replace, .xlsx export
-        │   ├── dashboard/    # Table + shared dashboards, chart builder (live preview), ECharts, drill-down, export
+        │   ├── dashboard/    # Table + shared dashboards, chart builder (live preview), ECharts, drill-down, export, commentary (NoteBody/NoteDialog)
         │   ├── approvals/    # Diff view, flow steps
         │   ├── windchill/    # WC mark, open-in-Windchill link, sync panel
         │   └── dialogs/      # AddColumn, NewTable, etc.
@@ -285,6 +286,12 @@ docker run --rm -v "$PWD/frontend:/app" -w /app node:22-alpine sh -c "npm ci && 
 - Shared charts are `dashboard_charts` rows with `dashboard_id` set; a table's own tab shows only rows with `dashboard_id` NULL. Drill-down, values and record lookups use the chart's table endpoints
 - Export is in the browser: per chart PNG (the ECharts SVG drawn to a 2x canvas) and CSV (`lib/chartExport.ts`, UTF-8 BOM, formula-looking text prefixed with `'`); "Save as PDF" prints the shared dashboard (print styles in `index.css`, A4 landscape)
 
+### Commentary blocks (`note` kind, on table and shared dashboards)
+- A dashboard item with `kind: "note"` and config `{ text, values: [{ name, table, measure: count|sum|avg|min|max|percent, value_field?, filters?, of_filters? (percent only), places? (0-3) }], rag_rules?: [{ value, operator: lt|lte|gt|gte|eq|ne, threshold, color: red|amber|green }], default_color? }`; text max 4000, max 12 values (names `[a-z][a-z0-9_]{0,31}`), max 10 rules; every `{name}` in the text must be a value; 422 details keyed `text`, `values.{i}.{field}`, `rag_rules.{i}.{field}`
+- `percent` = records matching `filters` out of those matching `of_filters` (default all), shown and compared as 0-100
+- `data { values: { name: { value, unit, records, display } | { problem } }, rag: { color, rule (index or null for the default) } | null, updated_by, updated_at }`; values use the chart engine over current records (link paths and Windchill tables work); dashboard filters narrow values over the tables they apply to (on a shared dashboard, tables that have charts there); rules are checked in order, first match wins, a value that can't be worked out matches nothing
+- Each create/update keeps a version in `dashboard_note_versions` (title, config, who, when); `GET /api/dashboard-notes/{id}/versions` → `[{ title, text, saved_by, saved_at }]` newest first (max 50)
+
 ### Scheduled reports (shared dashboards)
 - `GET|POST /api/dashboards/{id}/schedules` `{ name, frequency: daily|weekdays|weekly|monthly, time_of_day: "HH:MM", weekday? (1 = Mon, weekly), day_of_month? (1..28, monthly), timezone (IANA), filters?, recipients? (emails, max 20), enabled? }`; `PATCH|DELETE .../schedules/{sid}`; `POST .../schedules/{sid}/run` takes it now; 409 a name the dashboard already uses or more than 20; 422 details keyed by field
 - `next_run_at` is worked out in Postgres from the local time and zone (daylight saving safe); the scheduler (`reports::spawn_scheduler`, every minute) claims due schedules with `FOR UPDATE SKIP LOCKED`, missed runs collapse into one, a failure is kept in `last_error` and the schedule moves on
@@ -429,6 +436,7 @@ Status codes: 400 (malformed), 401 (`UNAUTHORIZED`, entra mode), 403 (`FORBIDDEN
 | 2026-12-13 | Owners are one person or one group on the table (default) and optionally on the record; effective owner = record → table → revision creator | Teams own whole tables; a row can be handed to someone else; nothing is ever ownerless |
 | 2026-12-13 | Groups are managed in the app (`groups`, `group_members`), not Entra groups | Works in demo mode and before IT turns sign-in on; can be linked to Entra groups later |
 | 2026-12-13 | Owner changes are metadata: allowed in any lifecycle state, don't bump `updated_at`, audited as `SET_OWNER` | Handing over a Released record shouldn't need a revision or cause edit conflicts in open grids |
+| 2026-12-13 | Commentary blocks are `dashboard_charts` rows of kind `note` whose values are worked out on read by the chart engine; RAG colour comes from rules people set, evaluated on read; each save keeps a text version | Reuses ordering, shared dashboards, reports and export; numbers in the text can't go stale; who wrote which words is kept |
 | 2026-12-13 | Group approval steps read group membership when deciding, while the step list is still copied at submit | Someone who leaves a team stops being asked; flow edits still never touch requests in progress |
 | 2026-12-12 | Saved views are personal settings (`saved_views`), with no audit or outbox rows; the last view used per table is remembered in the browser | They change how one person sees data, not the data; nothing for Windchill sync |
 | 2026-12-12 | Entra users matched by `oid`, created on first sign-in; role from app roles (`PLM.Engineer`/`PLM.Approver`) on every request | IT stays the source of truth for roles; no user admin screen needed |

@@ -8,6 +8,8 @@ import {
   ArrowRight,
   ChevronRight,
   Download,
+  History,
+  MessageSquareText,
   LayoutDashboard,
   Pencil,
   Plus,
@@ -42,6 +44,8 @@ import { CopyToDashboardDialog } from './SharedDashboardDialogs'
 import { FilterChips } from './Filters'
 import { useDashboardFilters } from '@/lib/dashboardFilters'
 import { ChartBody } from './ChartBody'
+import { RAG_STYLES } from '@/lib/notes'
+import { NoteDialog, NoteHistoryDialog } from './NoteDialog'
 import { useChartColumns } from '@/lib/chartColumns'
 import {
   LIFECYCLE_KEY,
@@ -113,6 +117,7 @@ export function DashboardView({ itemType }: { itemType: ItemTypeWithFields }) {
   const slug = itemType.slug
   const [dialogOpen, setDialogOpen] = useState(false)
   const [editing, setEditing] = useState<DashboardChartWithData | null>(null)
+  const [noteOpen, setNoteOpen] = useState(false)
   const [copying, setCopying] = useState<ChartInput | null>(null)
 
   const [filters, setFilters] = useDashboardFilters()
@@ -175,13 +180,18 @@ export function DashboardView({ itemType }: { itemType: ItemTypeWithFields }) {
       isLast={i === (data?.charts.length ?? 0) - 1}
       onEdit={() => {
         setEditing(chart)
-        setDialogOpen(true)
+        if (chart.kind === 'note') setNoteOpen(true)
+        else setDialogOpen(true)
       }}
       onDelete={() => remove.mutate(chart)}
       onMove={(dir) => move.mutate({ from: i, to: i + dir })}
       dashboardFilters={filters}
       onFilter={(add) => setFilters([...filters, ...add])}
-      onCopy={() => setCopying({ title: chart.title, kind: chart.kind, config: chart.config })}
+      onCopy={
+        chart.kind === 'note'
+          ? undefined
+          : () => setCopying({ title: chart.title, kind: chart.kind, config: chart.config })
+      }
     />
   )
 
@@ -213,10 +223,23 @@ export function DashboardView({ itemType }: { itemType: ItemTypeWithFields }) {
 
       <div className="flex items-center justify-between">
         <h3 className="text-sm font-medium text-muted-foreground">Charts</h3>
-        <Button size="sm" variant="outline" onClick={openNew}>
-          <Plus className="h-4 w-4 mr-1" />
-          Add chart
-        </Button>
+        <div className="flex gap-2">
+          <Button
+            size="sm"
+            variant="outline"
+            onClick={() => {
+              setEditing(null)
+              setNoteOpen(true)
+            }}
+          >
+            <MessageSquareText className="h-4 w-4 mr-1" />
+            Add commentary
+          </Button>
+          <Button size="sm" variant="outline" onClick={openNew}>
+            <Plus className="h-4 w-4 mr-1" />
+            Add chart
+          </Button>
+        </div>
       </div>
 
       {data.charts.length === 0 ? (
@@ -259,6 +282,13 @@ export function DashboardView({ itemType }: { itemType: ItemTypeWithFields }) {
         open={dialogOpen}
         onOpenChange={setDialogOpen}
         itemType={itemType}
+        chart={editing}
+      />
+      <NoteDialog
+        open={noteOpen}
+        onOpenChange={setNoteOpen}
+        hostSlug={slug}
+        defaultTable={slug}
         chart={editing}
       />
       <CopyToDashboardDialog
@@ -382,6 +412,7 @@ export function ChartCard({
   readOnly?: boolean
 }) {
   const [asTable, setAsTable] = useState(false)
+  const [historyOpen, setHistoryOpen] = useState(false)
   const boxRef = useRef<HTMLDivElement>(null)
   const [exportOpen, setExportOpen] = useState(false)
   const { nameOf, groupable, kindOf } = useChartColumns(itemType)
@@ -490,7 +521,7 @@ export function ChartCard({
   } else if (kind === 'scatter') {
     const d = chartData as ScatterChartData
     subtitle = `${d.y.name} against ${d.x.name}${d.color ? `, coloured by ${d.color.toLowerCase()}` : ''}`
-  } else if (kind === 'kpi') {
+  } else if (kind === 'kpi' || kind === 'note') {
     subtitle = ''
   } else if (kind === 'history') {
     const d = chartData as GroupedChartData
@@ -504,7 +535,7 @@ export function ChartCard({
     const split = d.split ? ` and ${d.split.name.toLowerCase()}` : ''
     subtitle = `${measureName(d.measure, d.value_field)} by ${by}${split} · ${d.records.toLocaleString()} records`
   }
-  if (chartFilters.length && !problem && !current) {
+  if (kind !== 'note' && chartFilters.length && !problem && !current) {
     subtitle += `${subtitle ? ' · ' : ''}only ${chartFilters.map((f) => describeFilter(nameOf, f)).join('; ')}`
   }
 
@@ -521,9 +552,11 @@ export function ChartCard({
     const ok = box ? await downloadChartPng(box, chart.title).catch(() => false) : false
     if (!ok) toast.error('This chart has no picture to save; try CSV')
   }
-  const drawable = !asTable && !['kpi', 'table'].includes(kind) && !problem
+  const drawable = !asTable && !['kpi', 'table', 'note'].includes(kind) && !problem
+  const isNote = chart.kind === 'note'
+  const rag = isNote && chartData && 'rag' in chartData ? chartData.rag : null
 
-  const wide = ['line', 'trend', 'table', 'history'].includes(chart.kind)
+  const wide = ['line', 'trend', 'table', 'history', 'note'].includes(chart.kind)
 
   const body = !chartData ? (
     <p className="text-sm text-muted-foreground py-6">Counting…</p>
@@ -553,7 +586,8 @@ export function ChartCard({
       data-chart-card
       className={cn(
         'border rounded-xl p-4 bg-card text-card-foreground min-w-0 group/card relative break-inside-avoid',
-        wide && 'lg:col-span-2'
+        wide && 'lg:col-span-2',
+        rag && cn('border-l-4', RAG_STYLES[rag.color].bar)
       )}
     >
       <div className={cn('flex items-start justify-between gap-2', chart.kind !== 'kpi' && 'mb-3')}>
@@ -585,7 +619,12 @@ export function ChartCard({
               : 'opacity-60'
           )}
         >
-          {chart.kind !== 'kpi' && chart.kind !== 'table' && (
+          {isNote && !readOnly && (
+            <IconButton label="Earlier versions of the text" onClick={() => setHistoryOpen(true)}>
+              <History className="h-3.5 w-3.5" />
+            </IconButton>
+          )}
+          {chart.kind !== 'kpi' && chart.kind !== 'table' && !isNote && (
             <IconButton
               label="Show as table"
               onClick={() => setAsTable((v) => !v)}
@@ -635,10 +674,10 @@ export function ChartCard({
               <IconButton label="Move later" onClick={() => onMove(1)} disabled={isLast}>
                 <ArrowRight className="h-3.5 w-3.5" />
               </IconButton>
-              <IconButton label="Edit chart" onClick={onEdit}>
+              <IconButton label={isNote ? 'Edit commentary' : 'Edit chart'} onClick={onEdit}>
                 <Pencil className="h-3.5 w-3.5" />
               </IconButton>
-              <IconButton label="Remove chart" onClick={onDelete}>
+              <IconButton label={isNote ? 'Remove commentary' : 'Remove chart'} onClick={onDelete}>
                 <Trash2 className="h-3.5 w-3.5" />
               </IconButton>
             </>
@@ -751,6 +790,9 @@ export function ChartCard({
           </>
         )}
       </div>
+      {isNote && (
+        <NoteHistoryDialog chartId={chart.id} open={historyOpen} onOpenChange={setHistoryOpen} />
+      )}
     </div>
   )
 }
