@@ -5,6 +5,8 @@
 //! transaction), so link changes, their audit rows and outbox events commit
 //! or roll back together with the handler's own change.
 
+use std::collections::HashMap;
+
 use chrono::{DateTime, Utc};
 use sqlx::{PgConnection, PgPool};
 use uuid::Uuid;
@@ -12,7 +14,10 @@ use uuid::Uuid;
 use crate::actor::Actor;
 use crate::audit::{insert_audit, insert_outbox};
 use crate::error::{AppError, AppResult};
-use crate::models::{FieldDefinition, Item, ItemLink, FIELD_COLUMNS, ITEM_COLUMNS, LINK_COLUMNS};
+use crate::models::{
+    FieldDefinition, Item, ItemLink, ItemType, FIELD_COLUMNS, ITEM_COLUMNS, ITEM_TYPE_COLUMNS,
+    LINK_COLUMNS,
+};
 
 fn validation_error(field_key: &str, message: &str) -> AppError {
     AppError::field(field_key, message.to_string())
@@ -539,93 +544,303 @@ pub async fn clear_suspect(
     .await
 }
 
-type BoxFuture<'a, T> = std::pin::Pin<Box<dyn std::future::Future<Output = T> + Send + 'a>>;
-
-async fn fields_for_type(pool: &PgPool, item_type_id: Uuid) -> AppResult<Vec<FieldDefinition>> {
-    Ok(sqlx::query_as::<_, FieldDefinition>(&format!(
-        "SELECT {} FROM field_definitions WHERE item_type_id = $1 ORDER BY display_order, name",
-        FIELD_COLUMNS
-    ))
-    .bind(item_type_id)
-    .fetch_all(pool)
-    .await?)
+/// Records, their outbound links and their tables, loaded in batches for one
+/// request. Hydrating a whole table then takes a handful of queries instead of
+/// several per record (links, each link's target, each lookup's targets).
+#[derive(Default)]
+pub struct GraphCache {
+    items: HashMap<Uuid, Item>,
+    /// Outbound links by source record, ordered by field key then position.
+    links: HashMap<Uuid, Vec<ItemLink>>,
+    types: HashMap<Uuid, ItemType>,
+    fields: HashMap<Uuid, Vec<FieldDefinition>>,
 }
 
-/// Resolve lookup fields by following each lookup's record_link to the
-/// linked revision. Chained lookups recurse; table-level lookup cycles are
-/// rejected when fields are created, and depth is capped as a backstop.
-pub fn compute_lookups<'a>(
-    pool: &'a PgPool,
-    item: &'a Item,
-    fields: &'a [FieldDefinition],
-    depth: usize,
-) -> BoxFuture<'a, AppResult<serde_json::Map<String, serde_json::Value>>> {
-    Box::pin(async move {
-        let mut lookups = serde_json::Map::new();
-        let lookup_fields: Vec<&FieldDefinition> =
-            fields.iter().filter(|f| f.data_type == "lookup").collect();
-        if lookup_fields.is_empty() || depth > 8 {
-            return Ok(lookups);
+impl GraphCache {
+    pub fn add_items(&mut self, items: impl IntoIterator<Item = Item>) {
+        for item in items {
+            self.items.insert(item.id, item);
         }
+    }
 
-        for field in lookup_fields {
-            let link_key = field
-                .config
-                .get("link_field_key")
-                .and_then(|v| v.as_str())
-                .unwrap_or_default();
-            let target_key = field
-                .config
-                .get("target_field_key")
-                .and_then(|v| v.as_str())
-                .unwrap_or_default();
+    /// Use these fields for a table instead of loading them (the caller has them).
+    pub fn set_table(&mut self, item_type: ItemType, fields: Vec<FieldDefinition>) {
+        self.fields.insert(item_type.id, fields);
+        self.types.insert(item_type.id, item_type);
+    }
 
-            let targets = sqlx::query_as::<_, Item>(&format!(
-                "SELECT {} FROM items i JOIN item_links l ON l.target_item_id = i.id \
-                 WHERE l.source_item_id = $1 AND l.source_field_key = $2 ORDER BY l.position",
+    pub fn item(&self, id: Uuid) -> Option<&Item> {
+        self.items.get(&id)
+    }
+
+    pub fn item_type(&self, id: Uuid) -> Option<&ItemType> {
+        self.types.get(&id)
+    }
+
+    pub fn fields(&self, item_type_id: Uuid) -> &[FieldDefinition] {
+        self.fields
+            .get(&item_type_id)
+            .map(Vec::as_slice)
+            .unwrap_or_default()
+    }
+
+    pub fn links_of(&self, source_id: Uuid) -> &[ItemLink] {
+        self.links
+            .get(&source_id)
+            .map(Vec::as_slice)
+            .unwrap_or_default()
+    }
+
+    /// Loads the outbound links of the records not loaded yet.
+    pub async fn load_links(&mut self, pool: &PgPool, sources: &[Uuid]) -> AppResult<()> {
+        let missing: Vec<Uuid> = unique(sources.iter().filter(|id| !self.links.contains_key(id)));
+        if missing.is_empty() {
+            return Ok(());
+        }
+        let rows = sqlx::query_as::<_, ItemLink>(&format!(
+            "SELECT {} FROM item_links WHERE source_item_id = ANY($1) \
+             ORDER BY source_item_id, source_field_key, position",
+            LINK_COLUMNS
+        ))
+        .bind(&missing)
+        .fetch_all(pool)
+        .await?;
+        for id in &missing {
+            self.links.entry(*id).or_default();
+        }
+        for link in rows {
+            self.links
+                .entry(link.source_item_id)
+                .or_default()
+                .push(link);
+        }
+        Ok(())
+    }
+
+    /// Loads the records not loaded yet, and their tables.
+    pub async fn load_items(&mut self, pool: &PgPool, ids: &[Uuid]) -> AppResult<()> {
+        let missing: Vec<Uuid> = unique(ids.iter().filter(|id| !self.items.contains_key(id)));
+        if !missing.is_empty() {
+            let rows = sqlx::query_as::<_, Item>(&format!(
+                "SELECT {} FROM items WHERE id = ANY($1)",
                 ITEM_COLUMNS
-                    .split(", ")
-                    .map(|c| format!("i.{}", c.trim()))
-                    .collect::<Vec<_>>()
-                    .join(", ")
             ))
-            .bind(item.id)
-            .bind(link_key)
+            .bind(&missing)
             .fetch_all(pool)
             .await?;
-
-            let multi = fields
-                .iter()
-                .find(|f| f.key == link_key)
-                .map(allows_multiple)
-                .unwrap_or(false);
-
-            let mut values = Vec::with_capacity(targets.len());
-            for target in &targets {
-                values.push(lookup_value(pool, target, target_key, depth).await?);
-            }
-
-            let aggregate = field
-                .config
-                .get("aggregate")
-                .and_then(|v| v.as_str())
-                .unwrap_or_default();
-            let value = if !aggregate.is_empty() {
-                rollup(aggregate, &values)
-            } else if multi {
-                let parts: Vec<String> = values.iter().filter_map(display_text).collect();
-                if parts.is_empty() {
-                    serde_json::Value::Null
-                } else {
-                    serde_json::Value::String(parts.join(", "))
-                }
-            } else {
-                values.into_iter().next().unwrap_or(serde_json::Value::Null)
-            };
-            lookups.insert(field.key.clone(), value);
+            self.add_items(rows);
         }
-        Ok(lookups)
-    })
+        let type_ids: Vec<Uuid> = ids
+            .iter()
+            .filter_map(|id| self.items.get(id).map(|i| i.item_type_id))
+            .collect();
+        self.load_tables(pool, &type_ids).await
+    }
+
+    /// Loads the tables (and their fields) not loaded yet.
+    pub async fn load_tables(&mut self, pool: &PgPool, type_ids: &[Uuid]) -> AppResult<()> {
+        let missing: Vec<Uuid> = unique(type_ids.iter().filter(|id| !self.fields.contains_key(id)));
+        if missing.is_empty() {
+            return Ok(());
+        }
+        let types = sqlx::query_as::<_, ItemType>(&format!(
+            "SELECT {} FROM item_types WHERE id = ANY($1)",
+            ITEM_TYPE_COLUMNS
+        ))
+        .bind(&missing)
+        .fetch_all(pool)
+        .await?;
+        let fields = sqlx::query_as::<_, FieldDefinition>(&format!(
+            "SELECT {} FROM field_definitions WHERE item_type_id = ANY($1) \
+             ORDER BY display_order, name",
+            FIELD_COLUMNS
+        ))
+        .bind(&missing)
+        .fetch_all(pool)
+        .await?;
+        for id in &missing {
+            self.fields.entry(*id).or_default();
+        }
+        for t in types {
+            self.types.insert(t.id, t);
+        }
+        for f in fields {
+            self.fields.entry(f.item_type_id).or_default().push(f);
+        }
+        Ok(())
+    }
+
+    /// Loads everything the lookup columns of `roots` (records already in the
+    /// cache) need, one level of links at a time for all of them together.
+    pub async fn prefetch_lookups(&mut self, pool: &PgPool, roots: &[Uuid]) -> AppResult<()> {
+        let mut frontier: Vec<Uuid> = roots.to_vec();
+        for _depth in 0..=MAX_LOOKUP_DEPTH {
+            let type_ids: Vec<Uuid> = frontier
+                .iter()
+                .filter_map(|id| self.items.get(id).map(|i| i.item_type_id))
+                .collect();
+            self.load_tables(pool, &type_ids).await?;
+
+            // (record, link key, target key) for every lookup column at this level
+            let mut wanted: Vec<(Uuid, String, String)> = Vec::new();
+            for id in &frontier {
+                let Some(item) = self.items.get(id) else {
+                    continue;
+                };
+                for field in self.fields(item.item_type_id) {
+                    if field.data_type == "lookup" {
+                        let (link_key, target_key) = lookup_keys(field);
+                        wanted.push((*id, link_key.to_string(), target_key.to_string()));
+                    }
+                }
+            }
+            if wanted.is_empty() {
+                break;
+            }
+            let sources: Vec<Uuid> = wanted.iter().map(|(id, _, _)| *id).collect();
+            self.load_links(pool, &sources).await?;
+            let targets: Vec<(Uuid, String)> = wanted
+                .iter()
+                .flat_map(|(id, link_key, target_key)| {
+                    self.links_of(*id)
+                        .iter()
+                        .filter(move |l| &l.source_field_key == link_key)
+                        .map(move |l| (l.target_item_id, target_key.clone()))
+                })
+                .collect();
+            let target_ids: Vec<Uuid> = targets.iter().map(|(id, _)| *id).collect();
+            self.load_items(pool, &target_ids).await?;
+
+            // Only targets whose looked-up column is itself a lookup go deeper
+            frontier = unique(
+                targets
+                    .iter()
+                    .filter(|(id, target_key)| {
+                        self.items.get(id).is_some_and(|t| {
+                            self.fields(t.item_type_id)
+                                .iter()
+                                .any(|f| &f.key == target_key && f.data_type == "lookup")
+                        })
+                    })
+                    .map(|(id, _)| id),
+            );
+            if frontier.is_empty() {
+                break;
+            }
+        }
+        Ok(())
+    }
+
+    /// Resolve lookup fields by following each lookup's record_link to the
+    /// linked revision. Chained lookups recurse; table-level lookup cycles are
+    /// rejected when fields are created, and depth is capped as a backstop.
+    /// Reads only the cache: call [`GraphCache::prefetch_lookups`] first.
+    pub fn lookups(
+        &self,
+        item: &Item,
+        fields: &[FieldDefinition],
+        depth: usize,
+    ) -> serde_json::Map<String, serde_json::Value> {
+        let mut lookups = serde_json::Map::new();
+        if depth > MAX_LOOKUP_DEPTH {
+            return lookups;
+        }
+        for field in fields.iter().filter(|f| f.data_type == "lookup") {
+            lookups.insert(field.key.clone(), self.lookup(item, fields, field, depth));
+        }
+        lookups
+    }
+
+    fn lookup(
+        &self,
+        item: &Item,
+        fields: &[FieldDefinition],
+        field: &FieldDefinition,
+        depth: usize,
+    ) -> serde_json::Value {
+        let (link_key, target_key) = lookup_keys(field);
+        let multi = fields
+            .iter()
+            .find(|f| f.key == link_key)
+            .map(allows_multiple)
+            .unwrap_or(false);
+        let values: Vec<serde_json::Value> = self
+            .links_of(item.id)
+            .iter()
+            .filter(|l| l.source_field_key == link_key)
+            .filter_map(|l| self.items.get(&l.target_item_id))
+            .map(|target| self.lookup_value(target, target_key, depth))
+            .collect();
+
+        let aggregate = field
+            .config
+            .get("aggregate")
+            .and_then(|v| v.as_str())
+            .unwrap_or_default();
+        if !aggregate.is_empty() {
+            rollup(aggregate, &values)
+        } else if multi {
+            let parts: Vec<String> = values.iter().filter_map(display_text).collect();
+            if parts.is_empty() {
+                serde_json::Value::Null
+            } else {
+                serde_json::Value::String(parts.join(", "))
+            }
+        } else {
+            values.into_iter().next().unwrap_or(serde_json::Value::Null)
+        }
+    }
+
+    /// The value of `target_key` on one linked record, following chained lookups.
+    fn lookup_value(&self, target: &Item, target_key: &str, depth: usize) -> serde_json::Value {
+        let target_fields = self.fields(target.item_type_id);
+        let Some(field) = target_fields.iter().find(|f| f.key == target_key) else {
+            return target
+                .properties
+                .get(target_key)
+                .cloned()
+                .unwrap_or(serde_json::Value::Null);
+        };
+        match field.data_type.as_str() {
+            // A calculated column on the linked record
+            "formula" => crate::formula::compute_all(target_fields, &target.properties)
+                .remove(target_key)
+                .unwrap_or(serde_json::Value::Null),
+            "lookup" if depth < MAX_LOOKUP_DEPTH => {
+                self.lookup(target, target_fields, field, depth + 1)
+            }
+            "lookup" => serde_json::Value::Null,
+            _ => target
+                .properties
+                .get(target_key)
+                .cloned()
+                .unwrap_or(serde_json::Value::Null),
+        }
+    }
+}
+
+/// Deepest chain of lookups followed (cycles are refused when columns are
+/// added; this is the backstop).
+const MAX_LOOKUP_DEPTH: usize = 8;
+
+/// A lookup column's `(link_field_key, target_field_key)`.
+fn lookup_keys(field: &FieldDefinition) -> (&str, &str) {
+    let get = |k: &str| {
+        field
+            .config
+            .get(k)
+            .and_then(|v| v.as_str())
+            .unwrap_or_default()
+    };
+    (get("link_field_key"), get("target_field_key"))
+}
+
+fn unique<'a>(ids: impl IntoIterator<Item = &'a Uuid>) -> Vec<Uuid> {
+    let mut seen = std::collections::HashSet::new();
+    ids.into_iter()
+        .copied()
+        .filter(|id| seen.insert(*id))
+        .collect()
 }
 
 /// Summaries a rollup (a lookup with `aggregate`) can take over the linked records.
@@ -680,42 +895,6 @@ pub fn rollup(aggregate: &str, values: &[serde_json::Value]) -> serde_json::Valu
             serde_json::json!({ "value": result, "unit": u })
         }
         _ => serde_json::json!(result),
-    }
-}
-
-/// The value of `target_key` on one linked record, following chained lookups.
-async fn lookup_value(
-    pool: &PgPool,
-    target: &Item,
-    target_key: &str,
-    depth: usize,
-) -> AppResult<serde_json::Value> {
-    let target_fields = fields_for_type(pool, target.item_type_id).await?;
-    let is_lookup = target_fields
-        .iter()
-        .any(|f| f.key == target_key && f.data_type == "lookup");
-    if target_fields
-        .iter()
-        .any(|f| f.key == target_key && f.data_type == "formula")
-    {
-        // A calculated column on the linked record
-        return Ok(
-            crate::formula::compute_all(&target_fields, &target.properties)
-                .remove(target_key)
-                .unwrap_or(serde_json::Value::Null),
-        );
-    }
-    if is_lookup {
-        Ok(compute_lookups(pool, target, &target_fields, depth + 1)
-            .await?
-            .remove(target_key)
-            .unwrap_or(serde_json::Value::Null))
-    } else {
-        Ok(target
-            .properties
-            .get(target_key)
-            .cloned()
-            .unwrap_or(serde_json::Value::Null))
     }
 }
 

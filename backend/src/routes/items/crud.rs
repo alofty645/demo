@@ -14,8 +14,8 @@ use crate::models::*;
 use crate::schema_validator;
 
 use super::hydrate::{
-    build_search_text, fetch_hydrated, get_fields_for_type, get_item_type_by_slug, hydrate_item,
-    load_item_for_update, load_item_type,
+    build_search_text, fetch_hydrated, fetch_hydrated_many, get_fields_for_type,
+    get_item_type_by_slug, hydrate_item, hydrate_items, load_item_for_update, load_item_type,
 };
 
 pub async fn list_items(
@@ -33,13 +33,9 @@ pub async fn list_items(
     .fetch_all(&pool)
     .await?;
 
-    let mut result = Vec::new();
-    for item in items {
-        let hydrated = hydrate_item(&pool, item, &fields, &item_type).await?;
-        result.push(hydrated);
-    }
-
-    Ok(Json(result))
+    Ok(Json(
+        hydrate_items(&pool, items, &fields, &item_type).await?,
+    ))
 }
 
 pub async fn get_item(
@@ -429,11 +425,8 @@ pub async fn bulk_update_items(
     }
     tx.commit().await?;
 
-    let mut items = Vec::with_capacity(input.updates.len());
-    for row in &input.updates {
-        items.push(fetch_hydrated(&pool, row.id).await?);
-    }
-    Ok(Json(items))
+    let ids: Vec<Uuid> = input.updates.iter().map(|row| row.id).collect();
+    Ok(Json(fetch_hydrated_many(&pool, &ids).await?))
 }
 
 /// The outcome of merging an edit into a record's properties.

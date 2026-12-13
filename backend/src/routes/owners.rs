@@ -23,7 +23,7 @@ use crate::error::{AppError, AppResult};
 use crate::models::*;
 use crate::owners::{self, OwnerRef, OwnerView};
 
-use super::items::hydrate::{fetch_hydrated, get_item_type_by_slug};
+use super::items::hydrate::{fetch_hydrated_many, get_item_type_by_slug};
 
 const MAX_RECORDS: usize = 2000;
 
@@ -195,11 +195,8 @@ pub async fn set_record_owner(
     }
     tx.commit().await?;
 
-    let mut out = Vec::with_capacity(items.len());
-    for item in &items {
-        out.push(fetch_hydrated(&pool, item.id).await?);
-    }
-    Ok(Json(out))
+    let ids: Vec<Uuid> = items.iter().map(|item| item.id).collect();
+    Ok(Json(fetch_hydrated_many(&pool, &ids).await?))
 }
 
 /// What the audit trail shows: the owner's name ("Pump team (group)"); null

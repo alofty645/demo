@@ -65,6 +65,43 @@ pub(crate) async fn fetch_hydrated(pool: &PgPool, id: Uuid) -> AppResult<Hydrate
     hydrate_item(pool, item, &fields, &item_type).await
 }
 
+/// Several records by id, hydrated together and returned in the order asked.
+/// 404 if any is missing.
+pub(crate) async fn fetch_hydrated_many(
+    pool: &PgPool,
+    ids: &[Uuid],
+) -> AppResult<Vec<HydratedItem>> {
+    let rows = sqlx::query_as::<_, Item>(&format!(
+        "SELECT {} FROM items WHERE id = ANY($1)",
+        ITEM_COLUMNS
+    ))
+    .bind(ids)
+    .fetch_all(pool)
+    .await?;
+    // Hydrate table by table, then put the records back in the order asked
+    let mut by_type: std::collections::HashMap<Uuid, Vec<Item>> = std::collections::HashMap::new();
+    for item in rows {
+        by_type.entry(item.item_type_id).or_default().push(item);
+    }
+    let mut hydrated: std::collections::HashMap<Uuid, HydratedItem> =
+        std::collections::HashMap::new();
+    for (type_id, items) in by_type {
+        let item_type = load_item_type(pool, type_id).await?;
+        let fields = get_fields_for_type(pool, type_id).await?;
+        for h in hydrate_items(pool, items, &fields, &item_type).await? {
+            hydrated.insert(h.id, h);
+        }
+    }
+    ids.iter()
+        .map(|id| {
+            hydrated
+                .get(id)
+                .cloned()
+                .ok_or_else(|| AppError::NotFound("Record not found".to_string()))
+        })
+        .collect()
+}
+
 pub(crate) async fn get_item_type_by_slug(pool: &PgPool, slug: &str) -> AppResult<ItemType> {
     sqlx::query_as::<_, ItemType>(&format!(
         "SELECT {} FROM item_types WHERE slug = $1",
@@ -89,57 +126,132 @@ pub(crate) async fn get_fields_for_type(
     .await?)
 }
 
+/// One record with its links, lookups, calculated columns and owner.
 pub(crate) async fn hydrate_item(
     pool: &PgPool,
     item: Item,
     fields: &[FieldDefinition],
     item_type: &ItemType,
 ) -> AppResult<HydratedItem> {
-    let label = get_item_label(&item, fields, item_type);
+    Ok(hydrate_items(pool, vec![item], fields, item_type)
+        .await?
+        .pop()
+        .expect("one record in, one out"))
+}
 
-    // Build field lookup for display_field_key
+/// Records of one table, hydrated together: links, link targets, lookup
+/// chains and owner names are each loaded once for all of them, so the query
+/// count doesn't grow with the number of records.
+pub(crate) async fn hydrate_items(
+    pool: &PgPool,
+    items: Vec<Item>,
+    fields: &[FieldDefinition],
+    item_type: &ItemType,
+) -> AppResult<Vec<HydratedItem>> {
+    let ids: Vec<Uuid> = items.iter().map(|i| i.id).collect();
+    let mut graph = graph_engine::GraphCache::default();
+    graph.set_table(item_type.clone(), fields.to_vec());
+    graph.add_items(items.iter().cloned());
+    graph.load_links(pool, &ids).await?;
+    let targets: Vec<Uuid> = ids
+        .iter()
+        .flat_map(|id| graph.links_of(*id).iter().map(|l| l.target_item_id))
+        .collect();
+    graph.load_items(pool, &targets).await?;
+    graph.prefetch_lookups(pool, &ids).await?;
+
+    // Owner names, once per distinct person or group
+    let mut owner_names: std::collections::HashMap<(&'static str, Uuid), Option<String>> =
+        std::collections::HashMap::new();
+    {
+        let mut conn = pool.acquire().await?;
+        for item in &items {
+            if let Some((owner, _)) = crate::owners::effective_ref(item, item_type) {
+                let key = (crate::owners::kind_str(owner.kind), owner.id);
+                if let std::collections::hash_map::Entry::Vacant(slot) = owner_names.entry(key) {
+                    slot.insert(crate::owners::owner_name(&mut conn, owner).await?);
+                }
+            }
+        }
+    }
+
     let field_map: std::collections::HashMap<&str, &FieldDefinition> =
         fields.iter().map(|f| (f.key.as_str(), f)).collect();
+    let mut out = Vec::with_capacity(items.len());
+    for item in items {
+        let label = get_item_label(&item, fields, item_type);
+        let links = hydrate_links(&graph, &item, &field_map)?;
+        let mut lookups = graph.lookups(&item, fields, 0);
+        lookups.extend(crate::formula::compute_all(fields, &item.properties));
+        let owner = crate::owners::effective_ref(&item, item_type).and_then(|(owner, source)| {
+            let kind = crate::owners::kind_str(owner.kind);
+            owner_names
+                .get(&(kind, owner.id))
+                .cloned()
+                .flatten()
+                .map(|name| crate::owners::OwnerView {
+                    kind: kind.to_string(),
+                    id: owner.id,
+                    name,
+                    source: source.to_string(),
+                })
+        });
 
-    // Get links
-    let links_data = sqlx::query_as::<_, ItemLink>(&format!(
-        "SELECT {} FROM item_links WHERE source_item_id = $1 ORDER BY source_field_key, position",
-        LINK_COLUMNS
-    ))
-    .bind(item.id)
-    .fetch_all(pool)
-    .await?;
+        out.push(HydratedItem {
+            id: item.id,
+            item_code: item.item_code,
+            revision: item.revision,
+            is_latest: item.is_latest,
+            lifecycle_state: item.lifecycle_state,
+            classification: item.classification,
+            label,
+            properties: item.properties,
+            links: serde_json::Value::Object(links),
+            lookups: serde_json::Value::Object(lookups),
+            created_at: item.created_at,
+            updated_at: item.updated_at,
+            external_id: item.external_id,
+            external_url: item.external_url,
+            owner,
+        });
+    }
+    Ok(out)
+}
 
+/// A record's links keyed by field: an object for single-record fields, an
+/// array in link order for multi-record ones.
+fn hydrate_links(
+    graph: &graph_engine::GraphCache,
+    item: &Item,
+    field_map: &std::collections::HashMap<&str, &FieldDefinition>,
+) -> AppResult<serde_json::Map<String, serde_json::Value>> {
     let mut links = serde_json::Map::new();
-    let mut tables = TableCache::default();
-    for link in &links_data {
-        let target =
-            sqlx::query_as::<_, Item>(&format!("SELECT {} FROM items WHERE id = $1", ITEM_COLUMNS))
-                .bind(link.target_item_id)
-                .fetch_one(pool)
-                .await?;
-
-        let (target_type, target_fields) = tables.get(pool, target.item_type_id).await?;
-        let target_label = get_item_label(&target, target_fields, target_type);
+    for link in graph.links_of(item.id) {
+        let target = graph.item(link.target_item_id).ok_or_else(|| {
+            AppError::Internal(anyhow::anyhow!(
+                "link {} points at missing record {}",
+                link.id,
+                link.target_item_id
+            ))
+        })?;
+        let target_type = graph.item_type(target.item_type_id).ok_or_else(|| {
+            AppError::Internal(anyhow::anyhow!("record {} has no table", target.id))
+        })?;
+        let target_label = get_item_label(target, graph.fields(target.item_type_id), target_type);
+        let field = field_map.get(link.source_field_key.as_str());
 
         // Get display_value based on field's display_field_key config
-        let display_value = if let Some(field) = field_map.get(link.source_field_key.as_str()) {
-            if let Some(display_key) = field
-                .config
-                .get("display_field_key")
-                .and_then(|v| v.as_str())
-            {
+        let display_value = field
+            .and_then(|f| f.config.get("display_field_key"))
+            .and_then(|v| v.as_str())
+            .map(|display_key| {
                 target
                     .properties
                     .get(display_key)
                     .cloned()
                     .unwrap_or(serde_json::Value::Null)
-            } else {
-                serde_json::Value::Null
-            }
-        } else {
-            serde_json::Value::Null
-        };
+            })
+            .unwrap_or(serde_json::Value::Null);
 
         let hydrated = serde_json::json!({
             "link_id": link.id,
@@ -158,46 +270,18 @@ pub(crate) async fn hydrate_item(
         });
 
         // Multi-record fields hydrate to an array in link order
-        let multi = field_map
-            .get(link.source_field_key.as_str())
-            .map(|f| graph_engine::allows_multiple(f))
-            .unwrap_or(false);
-        if multi {
-            links
+        if field.is_some_and(|f| graph_engine::allows_multiple(f)) {
+            if let serde_json::Value::Array(list) = links
                 .entry(link.source_field_key.clone())
                 .or_insert_with(|| serde_json::Value::Array(Vec::new()))
-                .as_array_mut()
-                .expect("multi link entries are arrays")
-                .push(hydrated);
+            {
+                list.push(hydrated);
+            }
         } else {
             links.insert(link.source_field_key.clone(), hydrated);
         }
     }
-
-    let mut lookups = graph_engine::compute_lookups(pool, &item, fields, 0).await?;
-    lookups.extend(crate::formula::compute_all(fields, &item.properties));
-    let owner = {
-        let mut conn = pool.acquire().await?;
-        crate::owners::effective_owner(&mut conn, &item, item_type).await?
-    };
-
-    Ok(HydratedItem {
-        id: item.id,
-        item_code: item.item_code,
-        revision: item.revision,
-        is_latest: item.is_latest,
-        lifecycle_state: item.lifecycle_state,
-        classification: item.classification,
-        label,
-        properties: item.properties,
-        links: serde_json::Value::Object(links),
-        lookups: serde_json::Value::Object(lookups),
-        created_at: item.created_at,
-        updated_at: item.updated_at,
-        external_id: item.external_id,
-        external_url: item.external_url,
-        owner,
-    })
+    Ok(links)
 }
 
 pub(crate) fn get_item_label(
