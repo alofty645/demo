@@ -14,6 +14,8 @@ import { GraphView } from '@/routes/GraphView'
 import { ImpactView } from '@/routes/ImpactView'
 import { SharedDashboardsView } from '@/routes/SharedDashboardsView'
 import { SharedDashboardView } from '@/routes/SharedDashboardView'
+import { MyWorkView } from '@/routes/MyWorkView'
+import { GroupsView } from '@/routes/GroupsView'
 import { SharedReportView } from '@/routes/SharedReportView'
 
 function App() {
@@ -21,7 +23,9 @@ function App() {
     <TooltipProvider>
       <Layout>
         <Routes>
-          <Route path="/" element={<Navigate to="/quality" replace />} />
+          <Route path="/" element={<Navigate to="/my-work" replace />} />
+          <Route path="/my-work" element={<MyWorkView />} />
+          <Route path="/groups" element={<GroupsView />} />
           <Route path="/t/:slug" element={<TableView />} />
           <Route path="/activity" element={<ActivityView />} />
           <Route path="/approvals" element={<ApprovalsView />} />

@@ -18,6 +18,7 @@ export const ACTION_LABELS: Record<string, string> = {
   CLEAR_SUSPECT: 'Cleared suspect',
   IMPORT: 'Imported',
   BASELINE: 'Baselined',
+  SET_OWNER: 'Owner changed',
   ATTACH: 'Attached file',
   DETACH: 'Removed file',
 }
@@ -57,6 +58,7 @@ export function shownFieldKey(fieldKey: string | null): string | null {
   return fieldKey === 'lifecycle_state' ||
     fieldKey === 'revision' ||
     fieldKey === 'approval_step' ||
+    fieldKey === 'owner' ||
     fieldKey === 'attachments'
     ? null
     : fieldKey
@@ -77,6 +79,9 @@ export function changeValues(e: AuditChange): { old: unknown; new: unknown } {
       return { old: null, new: target }
     case 'REMOVE_LINK':
       return { old: target, new: null }
+    case 'SET_OWNER':
+      // null = the record goes by its table's owner
+      return { old: e.old_value ?? 'Table owner', new: e.new_value ?? 'Table owner' }
     case 'MARK_SUSPECT': {
       const v = e.new_value as { reason?: string; windchill_change?: WindchillChange } | null
       if (v?.reason === 'windchill_changed' && v.windchill_change) {

@@ -10,6 +10,7 @@ pub mod formula;
 pub mod graph_engine;
 pub mod import;
 pub mod models;
+pub mod owners;
 pub mod routes;
 pub mod schema_validator;
 pub mod seed;
@@ -229,6 +230,21 @@ pub fn build_router_with(
         )
         // Items by ID (compare before {id} so "compare" never parses as an id)
         .route("/api/items/compare", get(routes::items::compare_revisions))
+        .route("/api/items/owner", put(routes::owners::set_record_owner))
+        .route(
+            "/api/item-types/{slug}/owner",
+            get(routes::owners::get_table_owner).put(routes::owners::set_table_owner),
+        )
+        // Groups and each person's work
+        .route(
+            "/api/groups",
+            get(routes::groups::list_groups).post(routes::groups::create_group),
+        )
+        .route(
+            "/api/groups/{id}",
+            patch(routes::groups::update_group).delete(routes::groups::delete_group),
+        )
+        .route("/api/my-work", get(routes::my_work::my_work))
         .route(
             "/api/items/{id}",
             get(routes::items::get_item).patch(routes::items::update_item),

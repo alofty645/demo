@@ -41,7 +41,8 @@ A graph-native, low-code Product Lifecycle Management platform for engineers to 
 │   │   ├── 0017_format_rules.sql
 │   │   ├── 0018_scheduled_reports.sql
 │   │   ├── 0019_attachments.sql
-│   │   └── 0020_windchill_pulls_and_history_charts.sql
+│   │   ├── 0020_windchill_pulls_and_history_charts.sql
+│   │   └── 0021_owners_groups.sql
 │   ├── src/
 │   │   ├── main.rs           # Thin entrypoint
 │   │   ├── lib.rs            # Router builder, app state
@@ -53,7 +54,8 @@ A graph-native, low-code Product Lifecycle Management platform for engineers to 
 │   │   ├── snapshot.rs       # Record snapshots and field/link diff (revisions, baselines)
 │   │   ├── dates.rs          # `date` column parsing (ISO, day-first, 4 Mar 2027)
 │   │   ├── formula.rs        # calculated (`formula`) columns: parse, check, evaluate
-│   │   ├── approvals.rs      # Approval flow steps, deciders, notifications
+│   │   ├── approvals.rs      # Approval flow steps, deciders (people + groups), notifications
+│   │   ├── owners.rs         # Effective owner (record → table → creator), group members, owned-by SQL
 │   │   ├── attachments.rs    # file type allow-list + content check, names, blob storage, revise copy
 │   │   ├── import/           # parse (xlsx/csv) and run (dry run/commit)
 │   │   ├── audit.rs          # audit_logs / outbox_events row helpers
@@ -77,6 +79,9 @@ A graph-native, low-code Product Lifecycle Management platform for engineers to 
 │   │   │   ├── users.rs
 │   │   │   ├── views.rs      # each person's saved grid views per table
 │   │   │   ├── format_rules.rs # conditional formatting rules per table (shared)
+│   │   │   ├── groups.rs     # groups of people (own tables/records, approve steps)
+│   │   │   ├── owners.rs     # set table owner / records' own owner
+│   │   │   ├── my_work.rs    # the acting person's work: approvals, suspects, rule problems, drafts
 │   │   │   ├── attachments.rs # list, upload, download, remove files on a record
 │   │   │   ├── windchill.rs  # status, search, resolve, sync, Windchill reference columns
 │   │   │   └── search.rs
@@ -230,6 +235,15 @@ docker run --rm -v "$PWD/frontend:/app" -w /app node:22-alpine sh -c "npm ci && 
 
 ### Bulk edit (paste from Excel)
 - `PATCH /api/item-types/{slug}/items/bulk` `{ updates: [{ id, expected_updated_at, properties }] }` → hydrated items; all or nothing: 422 details keyed `"{row}.{field}"`, 409 if any row is stale or locked
+
+### Groups, owners and My work
+- `GET /api/groups` → `[{ id, name, description, members: [{ id, name }], created_at, updated_at }]` by name; `POST` `{ name, description?, member_ids? }`; `PATCH /api/groups/{id}` `{ name?, description? (null clears), member_ids? }`; `DELETE` (204); 422 empty/long name or unknown member, 409 a name in use (case-insensitive) or deleting a group that owns a table/record or is in an approval flow. Changes write a `GROUP_CHANGED` outbox event, no audit row
+- An owner is `{ kind: user|group, id }`. `GET|PUT /api/item-types/{slug}/owner` `{ owner | null }` → `{ slug, owner }`: the table's default owner (outbox `TABLE_OWNER_CHANGED`)
+- `PUT /api/items/owner` `{ item_ids, owner | null }` → hydrated items: the records' own owner (null = back to the table's); one table only (422), max 2000, any lifecycle state, `updated_at` untouched; Windchill records 409 `RECORD_LOCKED`; one `SET_OWNER` audit row per changed record (values are names) + outbox `OWNER_CHANGED`; revise copies it
+- Hydrated records carry `owner: { kind, id, name, source: record|table|creator }` (record's own, else the table's, else the revision's creator)
+- Suspect-link notifications go to the effective owner (every member for a group)
+- Approval steps take `group_ids` beside `approver_ids`; deciders = named people + current group members (nobody named = every Approver); `all` needs 2+ deciders after expanding groups
+- `GET /api/my-work` → `{ counts: { waiting, suspect, problems, in_progress, owned }, waiting: [PendingApproval], suspect|problems|in_progress: [{ id, item_code, revision, label, lifecycle_state, type_slug, type_name, type_icon, owner, updated_at, suspect_links, problems: [{ field_key, field_name, kind }] }] }`; owned = latest non-Obsolete records of the app's own tables whose effective owner is the person or a group they're in; max 100 per list. The app lands on `/my-work`
 
 ### Saved grid views (per person, per table)
 - `GET /api/item-types/{slug}/views` → the acting user's views by name: `[{ id, name, state, created_at, updated_at }]`
@@ -412,6 +426,10 @@ Status codes: 400 (malformed), 401 (`UNAUTHORIZED`, entra mode), 403 (`FORBIDDEN
 | 2026-12-12 | Excel export is a small hand-written XLSX writer (`lib/xlsx.ts`, stored zip) of what the grid shows, with rule colours, group rows, subtotals, units and frozen columns | No new dependency for CI's npm audit; the file matches what's on screen |
 | 2026-12-12 | Conditional formatting rules are one shared list per table (`format_rules`), not per person | The team agrees once what red means; saved views stay personal |
 | 2026-12-12 | Rollups are lookups with an `aggregate`, worked out on read like other lookups | One mechanism for "values from linked records"; can't go stale and reuses the cycle check |
+| 2026-12-13 | Owners are one person or one group on the table (default) and optionally on the record; effective owner = record → table → revision creator | Teams own whole tables; a row can be handed to someone else; nothing is ever ownerless |
+| 2026-12-13 | Groups are managed in the app (`groups`, `group_members`), not Entra groups | Works in demo mode and before IT turns sign-in on; can be linked to Entra groups later |
+| 2026-12-13 | Owner changes are metadata: allowed in any lifecycle state, don't bump `updated_at`, audited as `SET_OWNER` | Handing over a Released record shouldn't need a revision or cause edit conflicts in open grids |
+| 2026-12-13 | Group approval steps read group membership when deciding, while the step list is still copied at submit | Someone who leaves a team stops being asked; flow edits still never touch requests in progress |
 | 2026-12-12 | Saved views are personal settings (`saved_views`), with no audit or outbox rows; the last view used per table is remembered in the browser | They change how one person sees data, not the data; nothing for Windchill sync |
 | 2026-12-12 | Entra users matched by `oid`, created on first sign-in; role from app roles (`PLM.Engineer`/`PLM.Approver`) on every request | IT stays the source of truth for roles; no user admin screen needed |
 | 2026-12-12 | Multi-table baselines list their tables in `baseline_tables` and have no owning `item_type_id`; single-table baselines keep theirs | Existing per-table name uniqueness and API stay as they were; a product baseline reports records added to any of its tables |

@@ -25,7 +25,11 @@ pub struct FlowStepView {
     pub name: String,
     pub rule: String,
     pub approver_ids: Vec<Uuid>,
-    /// The named approvers, or every Approver when none are named
+    pub group_ids: Vec<Uuid>,
+    /// The named groups, by name
+    pub groups: Vec<Person>,
+    /// Who decides: named approvers and group members, or every Approver
+    /// when nobody is named
     pub approvers: Vec<Person>,
 }
 
@@ -56,6 +60,8 @@ pub struct FlowStepInput {
     pub rule: Option<String>,
     #[serde(default)]
     pub approver_ids: Vec<Uuid>,
+    #[serde(default)]
+    pub group_ids: Vec<Uuid>,
 }
 
 async fn flow_view(conn: &mut PgConnection, item_type: &ItemType) -> AppResult<ApprovalFlow> {
@@ -65,10 +71,18 @@ async fn flow_view(conn: &mut PgConnection, item_type: &ItemType) -> AppResult<A
     let mut views = Vec::with_capacity(steps.len());
     for step in steps {
         let approvers = approvals::step_deciders(conn, &step, None).await?;
+        let groups = sqlx::query_as::<_, Person>(
+            "SELECT id, name FROM groups WHERE id = ANY($1) ORDER BY array_position($1, id)",
+        )
+        .bind(&step.group_ids)
+        .fetch_all(&mut *conn)
+        .await?;
         views.push(FlowStepView {
             name: step.name,
             rule: step.rule,
             approver_ids: step.approver_ids,
+            group_ids: step.group_ids,
+            groups,
             approvers,
         });
     }
@@ -157,6 +171,9 @@ pub async fn put_flow(
     let known: Vec<Uuid> = sqlx::query_scalar("SELECT id FROM users")
         .fetch_all(&mut *tx)
         .await?;
+    let known_groups: Vec<Uuid> = sqlx::query_scalar("SELECT id FROM groups")
+        .fetch_all(&mut *tx)
+        .await?;
     let mut errors = std::collections::HashMap::new();
     let mut steps = Vec::with_capacity(input.steps.len());
     for (i, step) in input.steps.iter().enumerate() {
@@ -193,17 +210,37 @@ pub async fn put_flow(
                 approver_ids.push(*id);
             }
         }
-        if rule == RULE_ALL && approver_ids.len() < 2 {
-            errors.insert(
-                format!("steps.{}.rule", i),
-                "\"Everyone must approve\" needs at least two named approvers".to_string(),
-            );
+        let mut group_ids = Vec::new();
+        for id in &step.group_ids {
+            if !known_groups.contains(id) {
+                errors.insert(
+                    format!("steps.{}.group_ids", i),
+                    format!("Unknown group {}", id),
+                );
+            } else if !group_ids.contains(id) {
+                group_ids.push(*id);
+            }
         }
-        steps.push(FlowStep {
+        let flow_step = FlowStep {
             name,
             rule,
             approver_ids,
-        });
+            group_ids,
+        };
+        if flow_step.rule == RULE_ALL
+            && (flow_step.is_open_to_approvers()
+                || approvals::step_deciders(&mut tx, &flow_step, None)
+                    .await?
+                    .len()
+                    < 2)
+        {
+            errors.insert(
+                format!("steps.{}.rule", i),
+                "\"Everyone must approve\" needs at least two named approvers or group members"
+                    .to_string(),
+            );
+        }
+        steps.push(flow_step);
     }
     if !errors.is_empty() {
         return Err(AppError::Validation(errors));
@@ -215,8 +252,8 @@ pub async fn put_flow(
         .await?;
     for (i, step) in steps.iter().enumerate() {
         sqlx::query(
-            r#"INSERT INTO approval_steps (id, item_type_id, position, name, rule, approver_ids)
-               VALUES ($1, $2, $3, $4, $5, $6)"#,
+            r#"INSERT INTO approval_steps (id, item_type_id, position, name, rule, approver_ids, group_ids)
+               VALUES ($1, $2, $3, $4, $5, $6, $7)"#,
         )
         .bind(Uuid::now_v7())
         .bind(item_type.id)
@@ -224,6 +261,7 @@ pub async fn put_flow(
         .bind(&step.name)
         .bind(&step.rule)
         .bind(&step.approver_ids)
+        .bind(&step.group_ids)
         .execute(&mut *tx)
         .await?;
     }

@@ -3,6 +3,7 @@ import { useQuery } from '@tanstack/react-query'
 import { useLocation, useNavigate, useParams } from 'react-router-dom'
 import {
   Camera,
+  ClipboardCheck,
   FileSpreadsheet,
   Gauge,
   History,
@@ -11,6 +12,7 @@ import {
   Network,
   Radar,
   Search,
+  Users,
 } from 'lucide-react'
 import { listApprovals, listItemTypes, search } from '@/api/client'
 import type { ItemTypeWithFields, SearchResult } from '@/api/types'
@@ -124,6 +126,12 @@ export function Layout({ children }: LayoutProps) {
 
         <div className="p-2 border-b space-y-0.5">
           <NavLink
+            icon={<ClipboardCheck className="h-4 w-4" />}
+            label="My work"
+            isActive={pathname === '/my-work'}
+            onClick={() => navigate('/my-work')}
+          />
+          <NavLink
             icon={<Inbox className="h-4 w-4" />}
             label="Approvals"
             isActive={pathname.startsWith('/approvals')}
@@ -165,6 +173,12 @@ export function Layout({ children }: LayoutProps) {
             label="Impact"
             isActive={pathname === '/impact'}
             onClick={() => navigate('/impact')}
+          />
+          <NavLink
+            icon={<Users className="h-4 w-4" />}
+            label="Groups"
+            isActive={pathname === '/groups'}
+            onClick={() => navigate('/groups')}
           />
         </div>
 

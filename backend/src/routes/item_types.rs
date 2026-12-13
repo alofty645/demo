@@ -191,6 +191,8 @@ pub async fn create_item_type(
         external_source: None,
         created_at: chrono::Utc::now(),
         id_mode,
+        owner_user_id: None,
+        owner_group_id: None,
     };
 
     Ok(Json(ItemTypeWithFields {

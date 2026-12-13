@@ -32,6 +32,7 @@ import {
   Redo2,
   SlidersHorizontal,
   Undo2,
+  UserRound,
   X,
 } from 'lucide-react'
 import {
@@ -41,8 +42,13 @@ import {
   createItem,
   getIssueItems,
   getBucketRecords,
+  getTableOwner,
+  setRecordOwner,
+  setTableOwner,
 } from '@/api/client'
+import { OwnerPicker } from '@/components/owners/OwnerPicker'
 import type {
+  OwnerRef,
   HydratedItem,
   FieldDefinition,
   ItemTypeWithFields,
@@ -190,6 +196,41 @@ export function TableView() {
     queryKey: ['items', slug],
     queryFn: () => listItems(slug!),
     enabled: !!slug,
+  })
+
+  // Owners: the table's default, and records' own owners for the selected rows
+  const { data: tableOwner } = useQuery({
+    queryKey: ['tableOwner', slug],
+    queryFn: () => getTableOwner(slug!),
+    enabled: !!slug,
+  })
+  const changeTableOwner = useMutation({
+    mutationFn: (owner: OwnerRef | null) => setTableOwner(slug!, owner),
+    onSuccess: (saved) => {
+      queryClient.invalidateQueries({ queryKey: ['tableOwner', slug] })
+      queryClient.invalidateQueries({ queryKey: ['items', slug] })
+      queryClient.invalidateQueries({ queryKey: ['my-work'] })
+      toast.success(
+        saved.owner
+          ? `${saved.owner.name} now owns this table's records`
+          : 'The table has no owner: each record belongs to whoever created it'
+      )
+    },
+    onError: (e: Error) =>
+      toast.error("Couldn't change the table owner", { description: e.message }),
+  })
+  const changeRecordOwner = useMutation({
+    mutationFn: ({ ids, owner }: { ids: string[]; owner: OwnerRef | null }) =>
+      setRecordOwner(ids, owner),
+    onSuccess: (saved) => {
+      queryClient.invalidateQueries({ queryKey: ['items', slug] })
+      queryClient.invalidateQueries({ queryKey: ['my-work'] })
+      toast.success(
+        `Owner set on ${saved.length} record${saved.length === 1 ? '' : 's'}` +
+          (saved[0]?.owner ? `: ${saved[0].owner.name}` : '')
+      )
+    },
+    onError: (e: Error) => toast.error("Couldn't set the owner", { description: e.message }),
   })
 
   // Dashboard drill-down: only the records behind one data quality count
@@ -748,6 +789,18 @@ export function TableView() {
       cols.push(col)
     }
 
+    // Who owns each record: its own owner, else the table's (shown muted)
+    if (!fromWindchill) {
+      cols.push({
+        field: '_owner',
+        headerName: 'Owner',
+        width: 190,
+        editable: false,
+        valueGetter: (p) => (p.data as HydratedItem | undefined)?.owner?.name ?? '',
+        cellRenderer: OwnerCellRenderer,
+      })
+    }
+
     // Add inspect button on the right
     cols.push({
       field: '_inspect',
@@ -857,6 +910,24 @@ export function TableView() {
 
   const getRowId = useCallback((params: { data: GridRow }) => params.data.id, [])
 
+  /** Records in the selected block of cells, or the focused row. */
+  const selectedRecordIds = (): string[] => {
+    if (!gridApi) return []
+    const b = rangeOf()
+    const focused = gridApi.getFocusedCell()
+    const [top, bottom] = b
+      ? [b.top, b.bottom]
+      : focused
+        ? [focused.rowIndex, focused.rowIndex]
+        : [0, -1]
+    const ids: string[] = []
+    for (let i = top; i <= bottom; i++) {
+      const data = gridApi.getDisplayedRowAtIndex(i)?.data
+      if (data && !isGroupRow(data)) ids.push((data as HydratedItem).id)
+    }
+    return ids
+  }
+
   /** Offer the filtered records too when a column filter or issue filter hides some. */
   const openBaseline = () => {
     let filteredIds: string[] | null = null
@@ -896,6 +967,23 @@ export function TableView() {
             {itemType.description && (
               <p className="text-sm text-muted-foreground truncate">{itemType.description}</p>
             )}
+            <OwnerPicker
+              value={
+                tableOwner?.owner ? { kind: tableOwner.owner.kind, id: tableOwner.owner.id } : null
+              }
+              clearLabel="No table owner (each record's creator owns it)"
+              onPick={(owner) => changeTableOwner.mutate(owner)}
+            >
+              <button
+                type="button"
+                className="text-xs text-muted-foreground hover:text-foreground flex items-center gap-1"
+                title="The default owner of this table's records"
+              >
+                <UserRound className="h-3 w-3" />
+                Owner: {tableOwner?.owner?.name ?? 'nobody set'}
+                <ChevronDown className="h-3 w-3" />
+              </button>
+            </OwnerPicker>
           </div>
           <Tabs value={view} onValueChange={setView}>
             <TabsList>
@@ -1067,6 +1155,25 @@ export function TableView() {
             <Search className="h-4 w-4 mr-1" />
             Find
           </Button>
+          {!fromWindchill && (
+            <OwnerPicker
+              value={null}
+              clearLabel="Table owner (remove the records' own owner)"
+              onPick={(owner) => {
+                const ids = selectedRecordIds()
+                if (ids.length === 0) {
+                  toast.info('Select the rows to give an owner first')
+                  return
+                }
+                changeRecordOwner.mutate({ ids, owner })
+              }}
+            >
+              <Button variant="outline" size="sm" title="Owner of the selected rows">
+                <UserRound className="h-4 w-4 mr-1" />
+                Set owner
+              </Button>
+            </OwnerPicker>
+          )}
           <p className="ml-auto text-xs text-muted-foreground hidden 2xl:block">
             Drag to select · drag the corner square to fill · Ctrl+Z undoes · Ctrl+F finds
           </p>
@@ -1440,6 +1547,28 @@ function CodeCellRenderer(props: { value: string; data?: HydratedItem }) {
     <span className="inline-flex items-center gap-1.5">
       <span className="font-mono text-sm">{props.value}</span>
       {url && <OpenInWindchill url={url} iconOnly />}
+    </span>
+  )
+}
+
+function OwnerCellRenderer(props: { data?: HydratedItem }) {
+  const owner = props.data?.owner
+  if (!owner) return null
+  // Records going by the table's owner (or their creator) show it muted
+  const own = owner.source === 'record'
+  return (
+    <span
+      className={cn(!own && 'text-muted-foreground')}
+      title={
+        own
+          ? 'Owner set on this record'
+          : owner.source === 'table'
+            ? "The table's owner"
+            : 'Created this revision (no owner set)'
+      }
+    >
+      {owner.name}
+      {owner.kind === 'group' && <span className="text-muted-foreground"> (group)</span>}
     </span>
   )
 }
