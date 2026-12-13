@@ -702,6 +702,10 @@ pub struct Columns<'a> {
 }
 
 impl<'a> Columns<'a> {
+    pub fn pool(&self) -> &'a PgPool {
+        self.pool
+    }
+
     pub fn new(pool: &'a PgPool, schema: &'a Schema, records: &'a [Record]) -> Columns<'a> {
         Columns {
             pool,

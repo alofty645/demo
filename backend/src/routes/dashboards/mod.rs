@@ -20,6 +20,7 @@
 //!   `submitted`, `released`; one point per day from the first event to today.
 
 pub mod engine;
+pub mod history;
 pub mod reports;
 pub mod shared;
 
@@ -39,6 +40,7 @@ use crate::actor::Actor;
 use crate::audit::insert_outbox;
 use crate::data_quality::find_violations;
 use crate::error::{AppError, AppResult};
+use crate::models::ItemType;
 use crate::routes::items::hydrate::get_item_type_by_slug;
 use engine::{
     check_filters, describe, parse_filters, Columns, DateStep, Dimension, Filter, Kind, Measure,
@@ -49,7 +51,9 @@ pub use engine::LIFECYCLE_KEY;
 const MAX_CHARTS: i64 = 24;
 /// Progress charts show at most this many days; earlier events form the baseline.
 const MAX_DAYS: u64 = 365;
-const KINDS: [&str; 7] = ["bar", "pie", "table", "trend", "scatter", "kpi", "line"];
+const KINDS: [&str; 8] = [
+    "bar", "pie", "table", "trend", "scatter", "kpi", "line", "history",
+];
 const SERIES: [(&str, &str); 3] = [
     ("created", "Created"),
     ("submitted", "Submitted for review"),
@@ -156,6 +160,20 @@ pub async fn get_dashboard(
     for chart in charts {
         let data = if chart.kind == "line" {
             line_data(&pool, item_type.id, &chart.config, codes.as_deref(), &tz).await?
+        } else if chart.kind == "history" {
+            match history_chart(
+                &item_type,
+                &schema,
+                &mut columns,
+                &shown,
+                &chart.config,
+                &tz,
+            )
+            .await?
+            {
+                Ok(data) => data,
+                Err(message) => problem(&message),
+            }
         } else {
             match chart_data(&mut columns, &shown, &chart.kind, &chart.config).await? {
                 Ok(data) => data,
@@ -276,6 +294,39 @@ async fn chart_data(
             }
         }
     }))
+}
+
+/// A `history` chart over the records the dashboard and the chart's own
+/// filters keep now (see [`history`]).
+async fn history_chart(
+    item_type: &ItemType,
+    schema: &Schema,
+    columns: &mut Columns<'_>,
+    dashboard: &[&Record],
+    config: &Value,
+    tz: &str,
+) -> AppResult<Result<Value, String>> {
+    let filters = parse_filters(&config["filters"]).unwrap_or_default();
+    let own = match columns.filter(&filters).await? {
+        Ok(own) => own,
+        Err(m) => return Ok(Err(m)),
+    };
+    let own_ids: HashSet<Uuid> = own.iter().map(|r| r.id).collect();
+    let codes: Vec<String> = dashboard
+        .iter()
+        .filter(|r| own_ids.contains(&r.id))
+        .map(|r| r.code.clone())
+        .collect();
+    history::data(
+        columns.pool(),
+        item_type.id,
+        item_type.is_external,
+        schema,
+        config,
+        &codes,
+        tz,
+    )
+    .await
 }
 
 async fn line_data(
@@ -486,6 +537,12 @@ pub async fn preview_chart(
         let codes: Option<Vec<String>> =
             (!filters.is_empty()).then(|| shown.iter().map(|r| r.code.clone()).collect());
         line_data(&pool, item_type.id, &config, codes.as_deref(), &tz).await?
+    } else if input.kind == "history" {
+        let tz = resolve_tz(&pool, query.tz.as_deref()).await?;
+        match history_chart(&item_type, &schema, &mut columns, &shown, &config, &tz).await? {
+            Ok(data) => data,
+            Err(message) => problem(&message),
+        }
     } else {
         match chart_data(&mut columns, &shown, &input.kind, &config).await? {
             Ok(data) => data,
@@ -610,7 +667,7 @@ fn validate_chart(input: &ChartInput, fields: &Schema) -> AppResult<(String, Val
     if !KINDS.contains(&kind) {
         return Err(AppError::field(
             "kind",
-            "Chart type must be bar, pie, table, trend, scatter, kpi or line",
+            "Chart type must be bar, pie, table, trend, scatter, kpi, line or history",
         ));
     }
     let config = &input.config;
@@ -644,6 +701,31 @@ fn validate_chart(input: &ChartInput, fields: &Schema) -> AppResult<(String, Val
 
     let mut out = serde_json::Map::new();
     let filters = parse_filters(&config["filters"]).map_err(|m| AppError::field("filters", m))?;
+    if kind == "history" {
+        let filters = check_filters(fields, &filters).map_err(|m| AppError::field("filters", m))?;
+        if !filters.is_empty() {
+            out.insert("filters".into(), json!(filters));
+        }
+        if let Some(key) = config["group_by"].as_str().filter(|k| !k.is_empty()) {
+            history::group_field(fields, key).map_err(|m| AppError::field("group_by", m))?;
+            out.insert("group_by".into(), json!(key));
+        }
+        let measure = Measure::parse(config["measure"].as_str())
+            .map_err(|m| AppError::field("measure", m))?;
+        out.insert("measure".into(), json!(measure.as_str()));
+        if measure != Measure::Count {
+            let key = config["value_field"].as_str().unwrap_or_default();
+            if key.is_empty() {
+                return Err(AppError::field(
+                    "value_field",
+                    "Pick a number column to measure",
+                ));
+            }
+            history::value_field(fields, key).map_err(|m| AppError::field("value_field", m))?;
+            out.insert("value_field".into(), json!(key));
+        }
+        return Ok((title, Value::Object(out)));
+    }
     let filters = check_filters(fields, &filters).map_err(|m| AppError::field("filters", m))?;
     if !filters.is_empty() {
         out.insert("filters".into(), json!(filters));

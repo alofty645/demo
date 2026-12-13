@@ -16,6 +16,7 @@ pub mod client;
 pub mod config;
 pub mod mirror;
 pub mod mock;
+pub mod pulls;
 pub mod sync;
 
 use std::sync::Arc;

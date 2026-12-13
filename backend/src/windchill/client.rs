@@ -83,6 +83,45 @@ impl WcObject {
     }
 }
 
+/// A row's lifecycle state key (`State.Value`, e.g. `RELEASED`), upper case.
+fn state_key(v: &Value) -> String {
+    match v.get("State") {
+        Some(Value::Object(o)) => o.get("Value").and_then(Value::as_str),
+        Some(Value::String(s)) => Some(s.as_str()),
+        _ => None,
+    }
+    .unwrap_or_default()
+    .to_uppercase()
+}
+
+/// Rows asked for per page when listing a set.
+const SET_PAGE: usize = 200;
+
+/// Which Windchill objects a scheduled pull copies in. Each part that is set
+/// must match; none set means every object of the kind.
+#[derive(Debug, Clone, Default)]
+pub struct SetFilter {
+    pub number_prefix: Option<String>,
+    pub name_contains: Option<String>,
+    /// Lifecycle state key, e.g. `RELEASED`
+    pub state: Option<String>,
+}
+
+impl SetFilter {
+    /// The OData `$filter` for number and name, terms joined by `and`. The
+    /// state is checked on each number's latest version after reading.
+    pub fn odata(&self) -> String {
+        let mut terms = Vec::new();
+        if let Some(p) = &self.number_prefix {
+            terms.push(format!("startswith(Number,{})", odata_string(p)));
+        }
+        if let Some(n) = &self.name_contains {
+            terms.push(format!("contains(Name,{})", odata_string(n)));
+        }
+        terms.join(" and ")
+    }
+}
+
 /// Object numbers people type or paste. Restricting the characters keeps
 /// them safe to put in a `$filter`, whatever Windchill's numbering scheme.
 pub fn valid_number(number: &str) -> bool {
@@ -239,6 +278,117 @@ impl WindchillClient {
         });
         latest.truncate(limit);
         Ok(latest)
+    }
+
+    /// Every object in a set (number prefix, name text, lifecycle state key;
+    /// all given ones must match), latest version per number, up to `max`
+    /// numbers. Follows Windchill's server-side paging (`@odata.nextLink`),
+    /// or pages with `$skip` when the server returns full pages without one.
+    /// At most 200 pages.
+    pub async fn list_set(
+        &self,
+        kind: ObjectKind,
+        set: &SetFilter,
+        max: usize,
+    ) -> Result<Vec<WcObject>, WcError> {
+        // The state is checked on each number's latest version here, not in
+        // the query: an older released version must not stand in for a
+        // newer one that is in work
+        let filter = set.odata();
+        let want_state = set.state.as_deref().map(str::to_uppercase);
+        let cap = if want_state.is_some() {
+            usize::MAX
+        } else {
+            max
+        };
+        let mut latest: Vec<WcObject> = Vec::new();
+        let mut keys: Vec<String> = Vec::new();
+        let mut index: std::collections::HashMap<String, usize> = std::collections::HashMap::new();
+        let mut skip = 0usize;
+        let mut next: Option<Url> = None;
+        // Bounded: each page can repeat older versions of the same numbers
+        for _ in 0..200 {
+            let url = match next.take() {
+                Some(url) => url,
+                None => {
+                    let mut url = self.entity_url(kind);
+                    {
+                        let mut q = url.query_pairs_mut();
+                        if !filter.is_empty() {
+                            q.append_pair("$filter", &filter);
+                        }
+                        q.append_pair("$top", &SET_PAGE.to_string());
+                        if skip > 0 {
+                            q.append_pair("$skip", &skip.to_string());
+                        }
+                    }
+                    url
+                }
+            };
+            let body = self.get_json(url).await?;
+            let rows = body
+                .get("value")
+                .and_then(Value::as_array)
+                .cloned()
+                .unwrap_or_default();
+            for row in &rows {
+                let Some(obj) = parse_object(kind, row) else {
+                    continue;
+                };
+                let key = state_key(row);
+                match index.get(&obj.number) {
+                    Some(&i) => {
+                        if compare_versions(&obj.revision, &latest[i].revision) == Ordering::Greater
+                        {
+                            latest[i] = obj;
+                            keys[i] = key;
+                        }
+                    }
+                    None => {
+                        if latest.len() >= cap {
+                            continue;
+                        }
+                        index.insert(obj.number.clone(), latest.len());
+                        latest.push(obj);
+                        keys.push(key);
+                    }
+                }
+            }
+            // Only follow links back to the same Windchill
+            let link = body
+                .get("@odata.nextLink")
+                .and_then(Value::as_str)
+                .and_then(|l| self.config.odata_root().join(l).ok())
+                .filter(|u| u.origin() == self.config.odata_root().origin());
+            match link {
+                Some(link) => next = Some(link),
+                None if rows.len() >= SET_PAGE => skip += rows.len(),
+                None => break,
+            }
+            // Enough numbers: stop after this page (a later page could hold
+            // a newer version of one of them only on unusual server ordering)
+            if latest.len() >= cap {
+                break;
+            }
+        }
+        if let Some(want) = want_state {
+            latest = latest
+                .into_iter()
+                .zip(keys)
+                .filter(|(o, k)| *k == want || o.state.to_uppercase() == want)
+                .map(|(o, _)| o)
+                .collect();
+            latest.truncate(max);
+        }
+        Ok(latest)
+    }
+
+    /// Fills in the object's latest change notice (parts and documents).
+    pub async fn with_change_notice(&self, mut object: WcObject) -> WcObject {
+        if object.kind != ObjectKind::ChangeNotice {
+            object.change_notice = self.latest_change_notice(object.kind, &object.id).await;
+        }
+        object
     }
 
     /// The newest change notice that resulted in this object, if Windchill
