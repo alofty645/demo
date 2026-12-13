@@ -19,11 +19,13 @@ export function fileName(title: string, ext: string) {
   return `${base}.${ext}`
 }
 
-function cell(v: unknown): string {
+/** One CSV cell: quoted when needed, spreadsheet formulas neutralised. */
+export function cell(v: unknown): string {
   if (v == null) return ''
   const s = String(v)
   // Quote anything with separators; neutralise spreadsheet formulas
-  const safe = /^[=+\-@\t\r]/.test(s) && !/^-?\d/.test(s) ? `'${s}` : s
+  // (a plain negative number stays a number; "-1+2" is a formula and is not)
+  const safe = /^[=+\-@\t\r]/.test(s) && !/^-?\d+(\.\d+)?(e[+-]?\d+)?$/i.test(s) ? `'${s}` : s
   return /[",\n\r]/.test(safe) ? `"${safe.replace(/"/g, '""')}"` : safe
 }
 
