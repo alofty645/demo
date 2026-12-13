@@ -14,16 +14,19 @@
 use std::collections::HashMap;
 
 use axum::{
-    extract::{Path, State},
-    Json,
+    extract::{Path, Query, State},
+    Extension, Json,
 };
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
-use sqlx::PgPool;
+use sqlx::{PgConnection, PgPool};
+use uuid::Uuid;
 
 use crate::actor::Actor;
 use crate::audit::insert_outbox;
+use crate::design::table::{self, TableOp};
+use crate::design::{DesignPolicy, DraftParam};
 use crate::error::{AppError, AppResult};
 use crate::models::FieldDefinition;
 use crate::routes::items::hydrate::{get_fields_for_type, get_item_type_by_slug};
@@ -45,18 +48,18 @@ const COLORS: [&str; 6] = ["red", "amber", "green", "blue", "purple", "grey"];
 /// Column types whose values compare as numbers
 const NUMERIC: [&str; 4] = ["number", "unit_number", "formula", "lookup"];
 
-#[derive(Debug, Serialize)]
+#[derive(Debug, Clone, Serialize)]
 pub struct FormatRules {
     pub rules: Vec<Value>,
     pub updated_at: Option<DateTime<Utc>>,
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct FormatRulesInput {
     pub rules: Vec<RuleInput>,
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct RuleInput {
     pub field_key: String,
     pub operator: String,
@@ -69,18 +72,31 @@ pub struct RuleInput {
     pub apply_to: Option<String>,
 }
 
-/// `GET /api/item-types/{slug}/format-rules`
+/// `GET /api/item-types/{slug}/format-rules` (`?draft=` shows a table design
+/// draft's rules)
 pub async fn get_format_rules(
     State(pool): State<PgPool>,
     Path(slug): Path<String>,
+    Query(dq): DraftParam,
 ) -> AppResult<Json<FormatRules>> {
     let item_type = get_item_type_by_slug(&pool, &slug).await?;
+    let mut tx = pool.begin().await?;
+    table::apply_read_draft(&mut tx, &dq, item_type.id).await?;
+    let rules = read_format_rules(&mut tx, item_type.id).await?;
+    tx.rollback().await?;
+    Ok(Json(rules))
+}
+
+pub(crate) async fn read_format_rules(
+    conn: &mut PgConnection,
+    item_type_id: Uuid,
+) -> AppResult<FormatRules> {
     let row: Option<(Value, DateTime<Utc>)> =
         sqlx::query_as("SELECT rules, updated_at FROM format_rules WHERE item_type_id = $1")
-            .bind(item_type.id)
-            .fetch_optional(&pool)
+            .bind(item_type_id)
+            .fetch_optional(&mut *conn)
             .await?;
-    Ok(Json(match row {
+    Ok(match row {
         Some((rules, at)) => FormatRules {
             rules: rules.as_array().cloned().unwrap_or_default(),
             updated_at: Some(at),
@@ -89,19 +105,33 @@ pub async fn get_format_rules(
             rules: vec![],
             updated_at: None,
         },
-    }))
+    })
 }
 
 /// `PUT /api/item-types/{slug}/format-rules` `{ rules }`: replace the table's
 /// rules (in order; earlier rules win when two colour the same cell).
 pub async fn put_format_rules(
     State(pool): State<PgPool>,
+    Extension(policy): Extension<DesignPolicy>,
     actor: Actor,
     Path(slug): Path<String>,
+    Query(dq): DraftParam,
     Json(input): Json<FormatRulesInput>,
 ) -> AppResult<Json<FormatRules>> {
     let item_type = get_item_type_by_slug(&pool, &slug).await?;
-    let fields = get_fields_for_type(&pool, item_type.id).await?;
+    let op = TableOp::FormatRules { input };
+    let written = table::write(&pool, policy, &dq, item_type.id, &actor, op).await?;
+    Ok(Json(written.state.format_rules))
+}
+
+/// [`put_format_rules`] in the caller's transaction.
+pub(crate) async fn apply_format_rules(
+    conn: &mut PgConnection,
+    item_type_id: Uuid,
+    input: &FormatRulesInput,
+    actor: &Actor,
+) -> AppResult<()> {
+    let fields = get_fields_for_type(&mut *conn, item_type_id).await?;
     if input.rules.len() > MAX_RULES {
         return Err(AppError::field(
             "rules",
@@ -122,32 +152,26 @@ pub async fn put_format_rules(
         return Err(AppError::Validation(errors));
     }
 
-    let mut tx = pool.begin().await?;
-    let (_, updated_at): (Value, DateTime<Utc>) = sqlx::query_as(
+    sqlx::query(
         r#"INSERT INTO format_rules (item_type_id, rules, updated_by_id, updated_at)
            VALUES ($1, $2, $3, now())
            ON CONFLICT (item_type_id) DO UPDATE
-             SET rules = EXCLUDED.rules, updated_by_id = EXCLUDED.updated_by_id, updated_at = now()
-           RETURNING rules, updated_at"#,
+             SET rules = EXCLUDED.rules, updated_by_id = EXCLUDED.updated_by_id, updated_at = now()"#,
     )
-    .bind(item_type.id)
+    .bind(item_type_id)
     .bind(Value::Array(rules.clone()))
-    .bind(actor.id)
-    .fetch_one(&mut *tx)
+    .bind(actor.user_ref())
+    .execute(&mut *conn)
     .await?;
     insert_outbox(
-        &mut tx,
+        conn,
         "item_type",
-        item_type.id,
+        item_type_id,
         "FORMAT_RULES_CHANGED",
-        json!({ "rules": rules.len(), "by": actor.id }),
+        json!({ "rules": rules.len(), "by": actor.user_ref() }),
     )
     .await?;
-    tx.commit().await?;
-    Ok(Json(FormatRules {
-        rules,
-        updated_at: Some(updated_at),
-    }))
+    Ok(())
 }
 
 /// One rule as stored, or the reason it was refused.

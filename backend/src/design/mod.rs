@@ -14,6 +14,7 @@
 //! when [`DesignPolicy::approvals`] is on (the default in `main`).
 
 pub mod review;
+pub mod table;
 
 use axum::extract::Query;
 use chrono::{DateTime, Utc};
@@ -240,7 +241,7 @@ async fn initial_content(conn: &mut PgConnection, target: Target) -> AppResult<V
     match target {
         Target::Dashboard(id) => review::dashboard_settings(conn, id).await,
         Target::TableDashboard(_) => Ok(json!({})),
-        Target::Table(_) => Ok(json!({})),
+        Target::Table(_) => Ok(json!({ "ops": [] })),
     }
 }
 
@@ -269,17 +270,6 @@ pub async fn open_draft(
             ));
         }
         return Ok(draft);
-    }
-    if let Target::Table(id) | Target::TableDashboard(id) = target {
-        let external: bool = sqlx::query_scalar("SELECT is_external FROM item_types WHERE id = $1")
-            .bind(id)
-            .fetch_one(&mut *conn)
-            .await?;
-        if external && matches!(target, Target::Table(_)) {
-            return Err(AppError::Locked(
-                "Windchill tables follow Windchill; their columns can't be changed here".into(),
-            ));
-        }
     }
     let base_version = current_version(conn, target).await?;
     let content = initial_content(conn, target).await?;

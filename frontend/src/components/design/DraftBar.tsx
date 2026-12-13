@@ -34,6 +34,7 @@ export function DraftBar({
   editing,
   onLeave,
   invalidate,
+  draftNote,
 }: {
   /** "dashboard" */
   what: string
@@ -47,6 +48,8 @@ export function DraftBar({
   /** Back to the live view */
   onLeave: () => void
   invalidate: () => void
+  /** Extra line under the draft strip (e.g. what the page still shows live) */
+  draftNote?: string
 }) {
   const me = useCurrentUser()
   const queryClient = useQueryClient()
@@ -148,6 +151,14 @@ export function DraftBar({
                 </Link>
               </Button>
             )}
+            {draft.state === 'draft' && draft.changes > 0 && (
+              <Button size="sm" variant="ghost" asChild>
+                <Link to={`/design-reviews/${draft.id}`}>
+                  <Eye className="h-4 w-4 mr-1" />
+                  See changes
+                </Link>
+              </Button>
+            )}
             {mine && draft.state === 'draft' && (
               <>
                 <Button
@@ -178,6 +189,7 @@ export function DraftBar({
             </Button>
           </div>
         </div>
+        {draftNote && <div className="pl-7 text-xs text-muted-foreground">{draftNote}</div>}
         {draft.state === 'draft' && draft.reject_comment && (
           <div className="pl-7 text-destructive">
             Rejected by {draft.rejected_by}: “{draft.reject_comment}”

@@ -41,6 +41,9 @@ const ELEMENT_LABEL: Record<string, string> = {
   description: 'Description',
   owner: 'Owner',
   flow: 'Approvers',
+  field: 'Column',
+  format_rules: 'Formatting',
+  problem: '',
 }
 
 const KIND_LABEL: Record<string, string> = {
@@ -58,6 +61,11 @@ const KIND_LABEL: Record<string, string> = {
 /** Where the target's live view and the draft view are in the app. */
 function targetLinks(d: DesignDraftDetail): { live: string; draft: string } | null {
   const t = d.target
+  if (t.kind === 'table') {
+    if (!t.slug) return null
+    const live = `/t/${t.slug}?view=table`
+    return { live, draft: `${live}&design=${d.draft.id}` }
+  }
   const live =
     t.kind === 'dashboard' ? `/dashboards/${t.dashboard_id}` : t.slug ? `/t/${t.slug}` : null
   if (!live) return null
@@ -86,6 +94,10 @@ export function DesignReviewView() {
     queryClient.invalidateQueries({ queryKey: ['notifications'] })
     queryClient.invalidateQueries({ queryKey: ['dashboard'] })
     queryClient.invalidateQueries({ queryKey: ['sharedDashboard'] })
+    // Table design: columns, formatting, owner, flow
+    for (const key of ['itemType', 'formatRules', 'tableOwner', 'approvalFlows', 'designAudit']) {
+      queryClient.invalidateQueries({ queryKey: [key] })
+    }
     setComment('')
     toast.success(verb)
   }
@@ -123,7 +135,9 @@ export function DesignReviewView() {
         <div className="flex items-center gap-3 flex-wrap">
           <LayoutDashboard className="h-5 w-5" />
           <h2 className="text-xl font-semibold">
-            Change to the {target.name} {target.kind === 'table' ? 'table' : 'dashboard'}
+            {target.kind === 'table'
+              ? `Change to the ${target.name} table design`
+              : `Change to the ${target.name} dashboard`}
           </h2>
           <Badge variant="outline">{STATE_LABEL[draft.state] ?? draft.state}</Badge>
           {links && (
@@ -278,6 +292,13 @@ type ChartSide = {
 }
 
 function ChangeCard({ change }: { change: DesignChange }) {
+  if (change.element === 'problem') {
+    return (
+      <div className="border border-destructive/40 rounded-xl p-3 bg-destructive/5 text-sm text-destructive">
+        {change.name}
+      </div>
+    )
+  }
   return (
     <div className="border rounded-xl p-3 bg-card space-y-2">
       <div className="flex items-center gap-2 text-sm">
@@ -289,9 +310,11 @@ function ChangeCard({ change }: { change: DesignChange }) {
         >
           {ACTION_LABEL[change.action]}
         </span>
-        <span className="text-muted-foreground">
-          {ELEMENT_LABEL[change.element] ?? change.element}
-        </span>
+        {(ELEMENT_LABEL[change.element] ?? change.element) !== change.name && (
+          <span className="text-muted-foreground">
+            {ELEMENT_LABEL[change.element] ?? change.element}
+          </span>
+        )}
         <span className="font-medium truncate">{change.name}</span>
       </div>
       <ChangeBody change={change} />
@@ -327,12 +350,60 @@ function ChangeBody({ change }: { change: DesignChange }) {
         .join(' → ')
     return <BeforeAfter before={show(before)} after={show(after)} />
   }
+  if (element === 'field') {
+    const show = (v: unknown) => {
+      const f = v as { name: string; summary: string } | null
+      return f ? `${f.name}: ${f.summary}` : ''
+    }
+    if (!before) return <div className="text-sm">{show(after)}</div>
+    if (!after)
+      return <div className="text-sm line-through text-muted-foreground">{show(before)}</div>
+    return <BeforeAfter before={show(before)} after={show(after)} />
+  }
+  if (element === 'format_rules') {
+    return (
+      <div className="grid gap-2 sm:grid-cols-2 text-sm">
+        <OrderList label="Before" items={((before as FormatRuleSide[]) ?? []).map(describeRule)} />
+        <OrderList label="After" items={((after as FormatRuleSide[]) ?? []).map(describeRule)} />
+      </div>
+    )
+  }
   if (element === 'owner') {
     const show = (v: unknown) => (v as { name?: string } | null)?.name ?? 'Nobody'
     return <BeforeAfter before={show(before)} after={show(after)} />
   }
   const show = (v: unknown) => (v == null || v === '' ? '(blank)' : String(v))
   return <BeforeAfter before={show(before)} after={show(after)} />
+}
+
+type FormatRuleSide = {
+  field_key: string
+  operator: string
+  value?: unknown
+  compare_to?: string
+  color: string
+  apply_to: string
+}
+
+const OPERATOR_WORDS: Record<string, string> = {
+  lt: '<',
+  lte: '≤',
+  gt: '>',
+  gte: '≥',
+  eq: '=',
+  ne: '≠',
+  contains: 'contains',
+  blank: 'is blank',
+  not_blank: 'is not blank',
+}
+
+/** "result = Fail → red row" */
+function describeRule(r: FormatRuleSide): string {
+  const what = r.compare_to ?? (r.value === undefined ? '' : String(r.value))
+  const cond = [r.field_key, OPERATOR_WORDS[r.operator] ?? r.operator, what]
+    .filter(Boolean)
+    .join(' ')
+  return `${cond} → ${r.color} ${r.apply_to === 'row' ? 'row' : 'cell'}`
 }
 
 function BeforeAfter({ before, after }: { before: string; after: string }) {

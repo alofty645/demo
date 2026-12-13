@@ -72,7 +72,7 @@ impl FieldDefinition {
     }
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct CreateFieldDefinition {
     pub name: String,
     pub data_type: String,
@@ -84,7 +84,7 @@ pub struct CreateFieldDefinition {
 }
 
 /// PATCH body for a field: change its rules or required flag.
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct UpdateFieldDefinition {
     pub config: Option<serde_json::Value>,
     pub is_required: Option<bool>,

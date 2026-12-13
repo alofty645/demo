@@ -17,6 +17,7 @@ import {
   listApprovalFlows,
   listGroups,
   listUsers,
+  openTableDraft,
   saveApprovalFlow,
 } from '@/api/client'
 import type { ApprovalFlow, ApprovalFlowStepInput, Group, User } from '@/api/types'
@@ -187,6 +188,7 @@ function FlowEditor({
   onDone: () => void
 }) {
   const queryClient = useQueryClient()
+  const navigate = useNavigate()
   const [steps, setSteps] = useState<ApprovalFlowStepInput[]>(() =>
     flow.steps.map((s) => ({
       name: s.name,
@@ -199,14 +201,23 @@ function FlowEditor({
   const approverRole = users.filter((u) => u.role === 'Approver')
 
   const save = useMutation({
-    mutationFn: (next: ApprovalFlowStepInput[]) => saveApprovalFlow(flow.type_slug, next),
-    onSuccess: (saved) => {
+    // A flow is part of the table's design: the change goes into the
+    // person's table design draft and is decided by the flow in force now
+    mutationFn: async (next: ApprovalFlowStepInput[]) => {
+      const draft = await openTableDraft(flow.type_slug)
+      await saveApprovalFlow(flow.type_slug, next, draft.id)
+      return draft
+    },
+    onSuccess: (draft) => {
       queryClient.invalidateQueries({ queryKey: ['approvalFlows'] })
-      toast.success(
-        saved.is_default
-          ? `${saved.type_name} uses the default flow`
-          : `${saved.type_name} approval flow saved`
-      )
+      queryClient.invalidateQueries({ queryKey: ['itemType', flow.type_slug] })
+      toast.success(`New ${flow.type_name} flow added to your table design draft`, {
+        description: "It takes over once the table's current approvers approve it.",
+        action: {
+          label: 'Open draft',
+          onClick: () => navigate(`/t/${flow.type_slug}?view=table&design=${draft.id}`),
+        },
+      })
       onDone()
     },
     onError: (error: Error) => {

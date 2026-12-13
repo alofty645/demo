@@ -9,7 +9,7 @@ pub async fn validate_field_config(
     data_type: &str,
     config: &Value,
     item_type_id: Uuid,
-    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    tx: &mut sqlx::PgConnection,
 ) -> AppResult<Value> {
     let rules = validate_rules(data_type, config)?;
     let mut result = validate_type_config(data_type, config, item_type_id, tx).await?;
@@ -167,7 +167,7 @@ async fn validate_type_config(
     data_type: &str,
     config: &Value,
     item_type_id: Uuid,
-    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    tx: &mut sqlx::PgConnection,
 ) -> AppResult<Value> {
     match data_type {
         "text" | "number" | "boolean" | "date" => {
@@ -223,7 +223,7 @@ async fn validate_type_config(
             let exists: bool =
                 sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM item_types WHERE id = $1)")
                     .bind(target_uuid)
-                    .fetch_one(&mut **tx)
+                    .fetch_one(&mut *tx)
                     .await?;
 
             if !exists {
@@ -240,7 +240,7 @@ async fn validate_type_config(
                 )
                 .bind(target_uuid)
                 .bind(display_field_key)
-                .fetch_one(&mut **tx)
+                .fetch_one(&mut *tx)
                 .await?;
 
                 if !field_exists {
@@ -264,7 +264,7 @@ async fn validate_type_config(
                 crate::models::FIELD_COLUMNS
             ))
             .bind(item_type_id)
-            .fetch_all(&mut **tx)
+            .fetch_all(&mut *tx)
             .await?;
             let (_, expression, refs) = crate::formula::parse(expression, &fields)
                 .map_err(|m| AppError::field("expression", m))?;
@@ -298,7 +298,7 @@ async fn validate_type_config(
             )
             .bind(item_type_id)
             .bind(link_field_key)
-            .fetch_optional(&mut **tx)
+            .fetch_optional(&mut *tx)
             .await?;
             let link_config = link_config.ok_or_else(|| {
                 config_error(format!(
@@ -318,7 +318,7 @@ async fn validate_type_config(
             )
             .bind(target_type_id)
             .bind(target_field_key)
-            .fetch_optional(&mut **tx)
+            .fetch_optional(&mut *tx)
             .await?;
             match target_data_type.as_deref() {
                 None => {
@@ -365,7 +365,7 @@ async fn validate_type_config(
             let existing_edges: Vec<(Uuid, String)> = sqlx::query_as(
                 "SELECT item_type_id, config->>'target_item_type_id' FROM field_definitions WHERE data_type = 'lookup'",
             )
-            .fetch_all(&mut **tx)
+            .fetch_all(&mut *tx)
             .await?;
             let mut edges: Vec<(Uuid, Uuid)> = existing_edges
                 .into_iter()

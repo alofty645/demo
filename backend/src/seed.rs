@@ -1169,6 +1169,33 @@ async fn seed(api: &Api, windchill: bool) -> AppResult<()> {
         json!({ "note": "Supplier spread for the sourcing review" }),
     )
     .await?;
+
+    // A table design change that went through approval: Sam proposed a
+    // column on Tests, Alex (Quality) approved it, so the design audit has a
+    // row to show
+    let draft = api
+        .post("/api/item-types/tests/draft", SAM, json!({}))
+        .await?;
+    let draft_id = draft["id"].as_str().unwrap_or_default();
+    api.post(
+        &format!("/api/item-types/tests/fields?draft={draft_id}"),
+        SAM,
+        json!({ "name": "Test rig", "data_type": "enum",
+                "config": { "options": ["Rig A", "Rig B", "Environmental chamber"] } }),
+    )
+    .await?;
+    api.post(
+        &format!("/api/design-drafts/{draft_id}/submit"),
+        SAM,
+        json!({ "note": "So we can see which rig each failure came from" }),
+    )
+    .await?;
+    api.post(
+        &format!("/api/design-drafts/{draft_id}/approve"),
+        ALEX,
+        json!({ "comment": "Good idea" }),
+    )
+    .await?;
     Ok(())
 }
 

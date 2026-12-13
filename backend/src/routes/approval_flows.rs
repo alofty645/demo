@@ -6,8 +6,8 @@
 //!   no steps = back to the default flow
 
 use axum::{
-    extract::{Path, State},
-    Json,
+    extract::{Path, Query, State},
+    Extension, Json,
 };
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
@@ -17,6 +17,8 @@ use uuid::Uuid;
 use crate::actor::{Actor, Role};
 use crate::approvals::{self, FlowStep, Person, MAX_STEPS, RULE_ALL, RULE_ANY};
 use crate::audit::insert_outbox;
+use crate::design::table::{self, TableOp};
+use crate::design::{DesignPolicy, DraftParam};
 use crate::error::{AppError, AppResult};
 use crate::models::*;
 
@@ -48,12 +50,12 @@ pub struct ApprovalFlow {
     pub updated_by: Option<String>,
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct FlowInput {
     pub steps: Vec<FlowStepInput>,
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct FlowStepInput {
     pub name: String,
     #[serde(default)]
@@ -142,18 +144,29 @@ pub async fn list_flows(State(pool): State<PgPool>) -> AppResult<Json<Vec<Approv
     Ok(Json(out))
 }
 
+/// `GET /api/item-types/{slug}/approval-flow` (`?draft=` shows a table design
+/// draft's flow)
 pub async fn get_flow(
     State(pool): State<PgPool>,
     Path(slug): Path<String>,
+    Query(dq): DraftParam,
 ) -> AppResult<Json<ApprovalFlow>> {
-    let mut conn = pool.acquire().await?;
-    let item_type = type_by_slug(&mut conn, &slug).await?;
-    Ok(Json(flow_view(&mut conn, &item_type).await?))
+    let mut tx = pool.begin().await?;
+    let item_type = type_by_slug(&mut tx, &slug).await?;
+    table::apply_read_draft(&mut tx, &dq, item_type.id).await?;
+    let view = flow_view(&mut tx, &item_type).await?;
+    tx.rollback().await?;
+    Ok(Json(view))
 }
 
+/// `PUT /api/item-types/{slug}/approval-flow` (approvers only). With design
+/// approvals on it goes into a table design draft, decided by the flow in
+/// force now.
 pub async fn put_flow(
     State(pool): State<PgPool>,
+    Extension(policy): Extension<DesignPolicy>,
     Path(slug): Path<String>,
+    Query(dq): DraftParam,
     actor: Actor,
     Json(input): Json<FlowInput>,
 ) -> AppResult<Json<ApprovalFlow>> {
@@ -162,26 +175,44 @@ pub async fn put_flow(
             "Only approvers can change approval flows.".to_string(),
         ));
     }
+    let item_type = {
+        let mut conn = pool.acquire().await?;
+        type_by_slug(&mut conn, &slug).await?
+    };
+    let op = TableOp::Flow { input };
+    table::write(&pool, policy, &dq, item_type.id, &actor, op).await?;
+    // Read back the same way GET does
+    let mut tx = pool.begin().await?;
+    table::apply_read_draft(&mut tx, &dq, item_type.id).await?;
+    let view = flow_view(&mut tx, &item_type).await?;
+    tx.rollback().await?;
+    Ok(Json(view))
+}
+
+/// Replace a table's flow (in the caller's transaction); no role check.
+pub(crate) async fn apply_flow(
+    conn: &mut PgConnection,
+    item_type_id: Uuid,
+    input: &FlowInput,
+    actor: &Actor,
+) -> AppResult<()> {
     if input.steps.len() > MAX_STEPS {
         return Err(AppError::field(
             "steps",
             format!("A flow can have at most {} steps", MAX_STEPS),
         ));
     }
-
-    let mut tx = pool.begin().await?;
-    let item_type = type_by_slug(&mut tx, &slug).await?;
     // One flow edit at a time per table
-    sqlx::query("SELECT id FROM item_types WHERE id = $1 FOR UPDATE")
-        .bind(item_type.id)
-        .execute(&mut *tx)
+    let slug: String = sqlx::query_scalar("SELECT slug FROM item_types WHERE id = $1 FOR UPDATE")
+        .bind(item_type_id)
+        .fetch_one(&mut *conn)
         .await?;
 
-    let steps = validate_steps(&mut tx, &input).await?;
+    let steps = validate_steps(conn, input).await?;
 
     sqlx::query("DELETE FROM approval_steps WHERE item_type_id = $1")
-        .bind(item_type.id)
-        .execute(&mut *tx)
+        .bind(item_type_id)
+        .execute(&mut *conn)
         .await?;
     for (i, step) in steps.iter().enumerate() {
         sqlx::query(
@@ -189,33 +220,31 @@ pub async fn put_flow(
                VALUES ($1, $2, $3, $4, $5, $6, $7)"#,
         )
         .bind(Uuid::now_v7())
-        .bind(item_type.id)
+        .bind(item_type_id)
         .bind(i as i32)
         .bind(&step.name)
         .bind(&step.rule)
         .bind(&step.approver_ids)
         .bind(&step.group_ids)
-        .execute(&mut *tx)
+        .execute(&mut *conn)
         .await?;
     }
     sqlx::query(
         "UPDATE item_types SET approval_flow_updated_at = NOW(), approval_flow_updated_by = $1 WHERE id = $2",
     )
     .bind(&actor.name)
-    .bind(item_type.id)
-    .execute(&mut *tx)
+    .bind(item_type_id)
+    .execute(&mut *conn)
     .await?;
     insert_outbox(
-        &mut tx,
+        conn,
         "item_type",
-        item_type.id,
+        item_type_id,
         "APPROVAL_FLOW_UPDATED",
-        serde_json::json!({ "slug": item_type.slug, "steps": steps, "updated_by": actor.name }),
+        serde_json::json!({ "slug": slug, "steps": steps, "updated_by": actor.name }),
     )
     .await?;
-    let view = flow_view(&mut tx, &item_type).await?;
-    tx.commit().await?;
-    Ok(Json(view))
+    Ok(())
 }
 
 /// Check a flow's steps (names, rules, known people and groups) and return

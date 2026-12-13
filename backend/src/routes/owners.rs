@@ -9,16 +9,18 @@
 //!   never causes an edit conflict.
 
 use axum::{
-    extract::{Path, State},
-    Json,
+    extract::{Path, Query, State},
+    Extension, Json,
 };
 use chrono::Utc;
 use serde::{Deserialize, Serialize};
-use sqlx::PgPool;
+use sqlx::{PgConnection, PgPool};
 use uuid::Uuid;
 
 use crate::actor::Actor;
 use crate::audit::{insert_audit, insert_outbox};
+use crate::design::table::{self, TableOp};
+use crate::design::{DesignPolicy, DraftParam};
 use crate::error::{AppError, AppResult};
 use crate::models::*;
 use crate::owners::{self, OwnerRef, OwnerView};
@@ -60,54 +62,86 @@ async fn owner_view(
         }))
 }
 
+/// `GET /api/item-types/{slug}/owner` (`?draft=` shows a table design draft's)
 pub async fn get_table_owner(
     State(pool): State<PgPool>,
     Path(slug): Path<String>,
+    Query(dq): DraftParam,
 ) -> AppResult<Json<TableOwner>> {
     let item_type = get_item_type_by_slug(&pool, &slug).await?;
-    let mut conn = pool.acquire().await?;
-    let owner = OwnerRef::from_columns(item_type.owner_user_id, item_type.owner_group_id);
+    let mut tx = pool.begin().await?;
+    table::apply_read_draft(&mut tx, &dq, item_type.id).await?;
+    let (user, group): (Option<Uuid>, Option<Uuid>) =
+        sqlx::query_as("SELECT owner_user_id, owner_group_id FROM item_types WHERE id = $1")
+            .bind(item_type.id)
+            .fetch_one(&mut *tx)
+            .await?;
+    let owner = owner_view(
+        &mut tx,
+        OwnerRef::from_columns(user, group),
+        owners::SOURCE_TABLE,
+    )
+    .await?;
+    tx.rollback().await?;
     Ok(Json(TableOwner {
-        owner: owner_view(&mut conn, owner, owners::SOURCE_TABLE).await?,
+        owner,
         slug: item_type.slug,
     }))
 }
 
 pub async fn set_table_owner(
     State(pool): State<PgPool>,
+    Extension(policy): Extension<DesignPolicy>,
     Path(slug): Path<String>,
+    Query(dq): DraftParam,
     actor: Actor,
     Json(input): Json<SetTableOwner>,
 ) -> AppResult<Json<TableOwner>> {
     let item_type = get_item_type_by_slug(&pool, &slug).await?;
-    let mut tx = pool.begin().await?;
-    if let Some(owner) = input.owner {
-        owners::check_exists(&mut tx, owner, "owner").await?;
-    }
-    let (user, group) = OwnerRef::columns(input.owner);
-    sqlx::query("UPDATE item_types SET owner_user_id = $1, owner_group_id = $2 WHERE id = $3")
-        .bind(user)
-        .bind(group)
-        .bind(item_type.id)
-        .execute(&mut *tx)
-        .await?;
-    let before = OwnerRef::from_columns(item_type.owner_user_id, item_type.owner_group_id);
-    insert_outbox(
-        &mut tx,
-        "item_type",
-        item_type.id,
-        "TABLE_OWNER_CHANGED",
-        serde_json::json!({
-            "slug": item_type.slug, "before": before, "after": input.owner, "changed_by": actor.name
-        }),
-    )
-    .await?;
-    let owner = owner_view(&mut tx, input.owner, owners::SOURCE_TABLE).await?;
-    tx.commit().await?;
+    let op = TableOp::Owner { owner: input.owner };
+    let written = table::write(&pool, policy, &dq, item_type.id, &actor, op).await?;
+    let mut conn = pool.acquire().await?;
+    let owner = owner_view(&mut conn, written.state.owner, owners::SOURCE_TABLE).await?;
     Ok(Json(TableOwner {
         slug: item_type.slug,
         owner,
     }))
+}
+
+/// [`set_table_owner`] in the caller's transaction.
+pub(crate) async fn apply_table_owner(
+    conn: &mut PgConnection,
+    item_type_id: Uuid,
+    owner: Option<OwnerRef>,
+    actor: &Actor,
+) -> AppResult<()> {
+    if let Some(owner) = owner {
+        owners::check_exists(conn, owner, "owner").await?;
+    }
+    let (slug, before_user, before_group): (String, Option<Uuid>, Option<Uuid>) =
+        sqlx::query_as("SELECT slug, owner_user_id, owner_group_id FROM item_types WHERE id = $1")
+            .bind(item_type_id)
+            .fetch_one(&mut *conn)
+            .await?;
+    let (user, group) = OwnerRef::columns(owner);
+    sqlx::query("UPDATE item_types SET owner_user_id = $1, owner_group_id = $2 WHERE id = $3")
+        .bind(user)
+        .bind(group)
+        .bind(item_type_id)
+        .execute(&mut *conn)
+        .await?;
+    let before = OwnerRef::from_columns(before_user, before_group);
+    insert_outbox(
+        conn,
+        "item_type",
+        item_type_id,
+        "TABLE_OWNER_CHANGED",
+        serde_json::json!({
+            "slug": slug, "before": before, "after": owner, "changed_by": actor.name
+        }),
+    )
+    .await?;
+    Ok(())
 }
 
 pub async fn set_record_owner(

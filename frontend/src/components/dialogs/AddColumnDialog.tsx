@@ -40,6 +40,8 @@ interface AddColumnDialogProps {
   itemType: ItemTypeWithFields
   /** When set, the dialog edits this column's rules instead of adding a column. */
   field?: FieldDefinition | null
+  /** The table design draft the change goes into (it goes live once approved) */
+  design?: string | null
 }
 
 /** Rule controls shown for each data type. */
@@ -100,7 +102,13 @@ const DATA_TYPES = [
   { value: 'windchill', label: 'Windchill reference' },
 ]
 
-export function AddColumnDialog({ open, onOpenChange, itemType, field }: AddColumnDialogProps) {
+export function AddColumnDialog({
+  open,
+  onOpenChange,
+  itemType,
+  field,
+  design,
+}: AddColumnDialogProps) {
   const editing = !!field
   const queryClient = useQueryClient()
   const [name, setName] = useState('')
@@ -160,16 +168,27 @@ export function AddColumnDialog({ open, onOpenChange, itemType, field }: AddColu
   const mutation = useMutation({
     mutationFn: (data: CreateFieldDefinition) =>
       field
-        ? updateField(itemType.slug, field.id, {
-            config: data.config,
-            is_required: data.is_required,
-          })
-        : createField(itemType.slug, data),
+        ? updateField(
+            itemType.slug,
+            field.id,
+            { config: data.config, is_required: data.is_required },
+            design
+          )
+        : createField(itemType.slug, data, design),
     onSuccess: (result) => {
       queryClient.invalidateQueries({ queryKey: ['itemType', itemType.slug] })
       queryClient.invalidateQueries({ queryKey: ['itemTypes'] })
       queryClient.invalidateQueries({ queryKey: ['items', itemType.slug] })
-      toast.success(editing ? `Updated rules for "${name}"` : `Added field "${name}"`)
+      toast.success(
+        design
+          ? editing
+            ? `Rules for "${name}" changed in your draft`
+            : `"${name}" added to your draft`
+          : editing
+            ? `Updated rules for "${name}"`
+            : `Added field "${name}"`,
+        design ? { description: "It goes live once the table's approvers approve it." } : undefined
+      )
       reportViolations(result)
       onOpenChange(false)
     },
@@ -180,14 +199,18 @@ export function AddColumnDialog({ open, onOpenChange, itemType, field }: AddColu
 
   const windchillMutation = useMutation({
     mutationFn: () =>
-      createWindchillColumn(itemType.slug, {
-        name: name.trim(),
-        type: wcKind,
-        show: wcShow.filter((k) =>
-          WINDCHILL_VALUES.find((v) => v.key === k)?.kinds.includes(wcKind)
-        ),
-        allow_multiple: allowMultiple,
-      }),
+      createWindchillColumn(
+        itemType.slug,
+        {
+          name: name.trim(),
+          type: wcKind,
+          show: wcShow.filter((k) =>
+            WINDCHILL_VALUES.find((v) => v.key === k)?.kinds.includes(wcKind)
+          ),
+          allow_multiple: allowMultiple,
+        },
+        design
+      ),
     onSuccess: (fields) => {
       queryClient.invalidateQueries({ queryKey: ['itemType', itemType.slug] })
       queryClient.invalidateQueries({ queryKey: ['itemTypes'] })

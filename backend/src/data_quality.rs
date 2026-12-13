@@ -132,12 +132,22 @@ pub struct Violation {
 
 /// Every rule violation among the table's latest, non-Obsolete records.
 pub async fn find_violations(pool: &PgPool, item_type_id: Uuid) -> AppResult<Vec<Violation>> {
+    let mut conn = pool.acquire().await?;
+    find_violations_conn(&mut conn, item_type_id).await
+}
+
+/// [`find_violations`] on a connection (sees a transaction's uncommitted
+/// changes, e.g. a design draft applied in a savepoint).
+pub async fn find_violations_conn(
+    conn: &mut PgConnection,
+    item_type_id: Uuid,
+) -> AppResult<Vec<Violation>> {
     let fields = sqlx::query_as::<_, FieldDefinition>(&format!(
         "SELECT {} FROM field_definitions WHERE item_type_id = $1 ORDER BY display_order, name",
         FIELD_COLUMNS
     ))
     .bind(item_type_id)
-    .fetch_all(pool)
+    .fetch_all(&mut *conn)
     .await?;
 
     let items = sqlx::query_as::<_, Item>(&format!(
@@ -146,7 +156,7 @@ pub async fn find_violations(pool: &PgPool, item_type_id: Uuid) -> AppResult<Vec
         ITEM_COLUMNS
     ))
     .bind(item_type_id)
-    .fetch_all(pool)
+    .fetch_all(&mut *conn)
     .await?;
 
     // (source item, field) pairs that hold at least one link, and those
@@ -159,7 +169,7 @@ pub async fn find_violations(pool: &PgPool, item_type_id: Uuid) -> AppResult<Vec
            WHERE s.item_type_id = $1 AND s.is_latest = true"#,
     )
     .bind(item_type_id)
-    .fetch_all(pool)
+    .fetch_all(&mut *conn)
     .await?;
     let mut has_link: HashSet<(Uuid, &str)> = HashSet::new();
     let mut obsolete_link: HashSet<(Uuid, &str)> = HashSet::new();
@@ -242,7 +252,17 @@ pub async fn count_field_violations(
     item_type_id: Uuid,
     field_key: &str,
 ) -> AppResult<i64> {
-    let items: HashSet<Uuid> = find_violations(pool, item_type_id)
+    let mut conn = pool.acquire().await?;
+    count_field_violations_conn(&mut conn, item_type_id, field_key).await
+}
+
+/// [`count_field_violations`] on a connection.
+pub async fn count_field_violations_conn(
+    conn: &mut PgConnection,
+    item_type_id: Uuid,
+    field_key: &str,
+) -> AppResult<i64> {
+    let items: HashSet<Uuid> = find_violations_conn(conn, item_type_id)
         .await?
         .into_iter()
         .filter(|v| v.field_key == field_key)

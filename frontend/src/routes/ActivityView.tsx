@@ -18,6 +18,7 @@ import {
   SelectValue,
 } from '@/components/ui/select'
 import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip'
+import { DesignAuditLog } from '@/components/design/DesignAuditLog'
 import {
   ACTION_LABELS,
   actionLabel,
@@ -39,6 +40,18 @@ export function ActivityView() {
   const navigate = useNavigate()
   const [params, setParams] = useSearchParams()
   const [searchText, setSearchText] = useState(params.get('q') ?? '')
+  // Record changes (audit log) or design changes (tables and dashboards)
+  const designLog = params.get('log') === 'design'
+  const setLog = (design: boolean) =>
+    setParams(
+      (prev) => {
+        const next = new URLSearchParams(prev)
+        if (design) next.set('log', 'design')
+        else next.delete('log')
+        return next
+      },
+      { replace: true }
+    )
 
   const setParam = (key: (typeof FILTER_KEYS)[number], value: string | null) => {
     setParams(
@@ -147,10 +160,29 @@ export function ActivityView() {
           <History className="h-5 w-5" />
           <h2 className="text-xl font-semibold">Activity</h2>
           <span className="text-sm text-muted-foreground">Every change, across every table</span>
+          <div className="flex rounded-md border p-0.5 text-xs" role="group" aria-label="Log">
+            {[
+              { design: false, label: 'Record changes' },
+              { design: true, label: 'Design changes' },
+            ].map((o) => (
+              <button
+                key={o.label}
+                type="button"
+                aria-pressed={designLog === o.design}
+                onClick={() => setLog(o.design)}
+                className={cn(
+                  'rounded px-2.5 py-1 transition-colors',
+                  designLog === o.design ? 'bg-primary text-primary-foreground' : 'hover:bg-accent'
+                )}
+              >
+                {o.label}
+              </button>
+            ))}
+          </div>
           <Button
             variant="outline"
             size="sm"
-            className="ml-auto"
+            className={cn('ml-auto', designLog && 'hidden')}
             onClick={exportCsv}
             disabled={exporting}
           >
@@ -160,7 +192,7 @@ export function ActivityView() {
         </div>
 
         <div className="flex flex-wrap items-end gap-3">
-          <div className="space-y-1">
+          <div className={cn('space-y-1', designLog && 'hidden')}>
             <Label className="text-xs text-muted-foreground">Search</Label>
             <div className="relative">
               <Search className="absolute left-2 top-2.5 h-4 w-4 text-muted-foreground" />
@@ -191,7 +223,7 @@ export function ActivityView() {
               </SelectContent>
             </Select>
           </div>
-          <div className="space-y-1">
+          <div className={cn('space-y-1', designLog && 'hidden')}>
             <Label className="text-xs text-muted-foreground">User</Label>
             <Select
               value={params.get('user_id') ?? ALL}
@@ -210,7 +242,7 @@ export function ActivityView() {
               </SelectContent>
             </Select>
           </div>
-          <div className="space-y-1">
+          <div className={cn('space-y-1', designLog && 'hidden')}>
             <Label className="text-xs text-muted-foreground">From</Label>
             <Input
               type="date"
@@ -220,7 +252,7 @@ export function ActivityView() {
               onChange={(e) => setParam('from', e.target.value || null)}
             />
           </div>
-          <div className="space-y-1">
+          <div className={cn('space-y-1', designLog && 'hidden')}>
             <Label className="text-xs text-muted-foreground">To</Label>
             <Input
               type="date"
@@ -253,7 +285,11 @@ export function ActivityView() {
           )}
         </div>
 
-        <div className="flex flex-wrap gap-1.5" role="group" aria-label="Actions">
+        <div
+          className={cn('flex flex-wrap gap-1.5', designLog && 'hidden')}
+          role="group"
+          aria-label="Actions"
+        >
           {Object.keys(ACTION_LABELS).map((action) => {
             const on = selectedActions.includes(action)
             return (
@@ -273,7 +309,8 @@ export function ActivityView() {
         </div>
       </div>
 
-      <ScrollArea className="flex-1">
+      {designLog && <DesignAuditLog typeSlug={params.get('type')} />}
+      <ScrollArea className={cn('flex-1', designLog && 'hidden')}>
         <table className="w-full text-sm">
           <thead className="sticky top-0 bg-card border-b text-left text-xs text-muted-foreground">
             <tr>

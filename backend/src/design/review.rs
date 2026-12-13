@@ -217,7 +217,7 @@ fn display_title(row: &ChartRow) -> String {
 pub async fn changes(conn: &mut PgConnection, draft: &Draft) -> AppResult<Vec<Change>> {
     let target = draft.target();
     match target {
-        Target::Table(_) => Ok(Vec::new()),
+        Target::Table(_) => super::table::changes(conn, draft).await,
         Target::TableDashboard(_) | Target::Dashboard(_) => {
             dashboard_changes(conn, draft, target).await
         }
@@ -339,7 +339,7 @@ pub async fn dashboard_settings(conn: &mut PgConnection, dashboard_id: Uuid) -> 
 }
 
 /// People and groups named in an owner or flow, by name, for review screens.
-async fn describe_owner(conn: &mut PgConnection, owner: &Value) -> AppResult<Value> {
+pub(super) async fn describe_owner(conn: &mut PgConnection, owner: &Value) -> AppResult<Value> {
     let Ok(Some(owner)) = serde_json::from_value::<Option<OwnerRef>>(owner.clone()) else {
         return Ok(Value::Null);
     };
@@ -347,7 +347,7 @@ async fn describe_owner(conn: &mut PgConnection, owner: &Value) -> AppResult<Val
     Ok(json!({ "kind": owner.kind, "id": owner.id, "name": name }))
 }
 
-async fn describe_flow(conn: &mut PgConnection, flow: &Value) -> AppResult<Value> {
+pub(super) async fn describe_flow(conn: &mut PgConnection, flow: &Value) -> AppResult<Value> {
     let steps: Vec<FlowStep> = serde_json::from_value(flow.clone()).unwrap_or_default();
     if steps.is_empty() {
         return Ok(json!([{ "name": "Approval", "rule": "any", "people": ["Any approver"] }]));
@@ -609,6 +609,13 @@ pub async fn submit(
             "NO_CHANGES",
             "This draft doesn't change anything yet",
             None,
+        ));
+    }
+    if let Some(problem) = list.iter().find(|c| c.element == "problem") {
+        return Err(conflict(
+            "DRAFT_PROBLEM",
+            problem.name.clone(),
+            Some(json!({ "draft_id": draft.id })),
         ));
     }
     let target = draft.target();
@@ -881,7 +888,10 @@ pub async fn publish(conn: &mut PgConnection, draft: &Draft, approver: &Actor) -
             Some(json!({ "draft_id": draft.id, "base_version": draft.base_version, "current_version": version })),
         ));
     }
-    let list = changes(conn, draft).await?;
+    let list = match target {
+        Target::Table(_) => super::table::changes_strict(conn, draft).await?,
+        _ => changes(conn, draft).await?,
+    };
     let info = target_info(conn, target).await?;
     let now = Utc::now();
 
@@ -889,7 +899,7 @@ pub async fn publish(conn: &mut PgConnection, draft: &Draft, approver: &Actor) -
         Target::TableDashboard(_) | Target::Dashboard(_) => {
             apply_dashboard(conn, draft, target, &list).await?;
         }
-        Target::Table(_) => {}
+        Target::Table(_) => super::table::replay(conn, draft).await?,
     }
 
     // Notes keep who wrote which words: the author, saved at publish

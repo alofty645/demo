@@ -102,7 +102,10 @@ pub(crate) async fn fetch_hydrated_many(
         .collect()
 }
 
-pub(crate) async fn get_item_type_by_slug(pool: &PgPool, slug: &str) -> AppResult<ItemType> {
+pub(crate) async fn get_item_type_by_slug<'e>(
+    pool: impl sqlx::PgExecutor<'e>,
+    slug: &str,
+) -> AppResult<ItemType> {
     sqlx::query_as::<_, ItemType>(&format!(
         "SELECT {} FROM item_types WHERE slug = $1",
         ITEM_TYPE_COLUMNS
@@ -113,8 +116,8 @@ pub(crate) async fn get_item_type_by_slug(pool: &PgPool, slug: &str) -> AppResul
     .ok_or_else(|| AppError::NotFound(format!("Table '{}' not found", slug)))
 }
 
-pub(crate) async fn get_fields_for_type(
-    pool: &PgPool,
+pub(crate) async fn get_fields_for_type<'e>(
+    pool: impl sqlx::PgExecutor<'e>,
     item_type_id: Uuid,
 ) -> AppResult<Vec<FieldDefinition>> {
     Ok(sqlx::query_as::<_, FieldDefinition>(&format!(
