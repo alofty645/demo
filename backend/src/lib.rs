@@ -330,6 +330,18 @@ pub fn build_router_with(
         .route("/api/windchill/sync", post(routes::windchill::start_sync))
         .route("/api/windchill/runs/{id}", get(routes::windchill::get_run))
         .route(
+            "/api/windchill/pulls",
+            get(windchill::pulls::list).post(windchill::pulls::create),
+        )
+        .route(
+            "/api/windchill/pulls/preview",
+            post(windchill::pulls::preview),
+        )
+        .route(
+            "/api/windchill/pulls/{id}",
+            patch(windchill::pulls::update).delete(windchill::pulls::delete),
+        )
+        .route(
             "/api/item-types/{slug}/windchill-columns",
             post(routes::windchill::create_windchill_column),
         )

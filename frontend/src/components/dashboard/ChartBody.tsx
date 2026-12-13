@@ -72,6 +72,10 @@ export function ChartBody({
   if (d.buckets.length === 0) {
     return <p className="text-sm text-muted-foreground py-6">No records match.</p>
   }
+  // Past days can't open today's records, so history has no click-through
+  if (kind === 'history') {
+    return asTable ? <PivotTable data={d} /> : <TrendChart data={d} cumulative={false} />
+  }
   if (asTable || kind === 'table') {
     return <PivotTable data={d} heat={kind === 'table'} onSelect={onSelect} />
   }

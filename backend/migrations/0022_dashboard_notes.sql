@@ -17,4 +17,4 @@ CREATE INDEX dashboard_note_versions_chart_idx ON dashboard_note_versions (chart
 
 ALTER TABLE dashboard_charts DROP CONSTRAINT dashboard_charts_kind_check;
 ALTER TABLE dashboard_charts ADD CONSTRAINT dashboard_charts_kind_check
-    CHECK (kind IN ('bar', 'pie', 'line', 'table', 'trend', 'scatter', 'kpi', 'note'));
+    CHECK (kind IN ('bar', 'pie', 'line', 'table', 'trend', 'scatter', 'kpi', 'history', 'note'));

@@ -64,6 +64,7 @@ All requests are `GET`, with `Accept: application/json` and basic auth, to
 | Someone searches | `ProdMgmt/Parts?$filter=startswith(Number,'BRK') or contains(Name,'BRK')&$top=…` |
 | Latest change notice | `ProdMgmt/Parts('<object id>')/ResultedByChangeObjects` |
 | Sync (scheduled or *Sync now*) | The number lookup above, once for each object the app holds |
+| Scheduled pulls (each sync, and *How many match?*) | `ChangeMgmt/ChangeNotices?$filter=startswith(Number,'CN-') and contains(Name,'pump')&$top=200`, following `@odata.nextLink` (same server only) or `$skip` page by page, up to the pull's limit (max 5,000); then the change-notice lookup above only for objects that are new or whose revision, state or last-modified date moved |
 | Start-up health check | `ProdMgmt/Parts?$top=1` |
 
 Numbers are checked against `^[A-Za-z0-9-_./ ]{1,64}$` and every value is quoted as an
@@ -71,6 +72,13 @@ OData string, so typed text can't change a query. Redirects are not followed. A 
 one request at a time, so 1,000 referenced objects is about 2,000 small requests per
 sync **(assumption: acceptable load once an hour; lower `WINDCHILL_SYNC_MINUTES` only if
 you're happy with more)**.
+
+Scheduled pulls are set up in the app (sidebar, under the Windchill tables: *Scheduled
+pulls*), not in `.env`. Each names a kind (parts, documents, change notices) and optional
+conditions: number starts with, name contains, and lifecycle state. The state is checked
+by the app on each number's latest version rather than sent to Windchill, because a
+`State` filter would match older released iterations of a part that is now in work. A
+pull of 1,000 objects that mostly didn't change costs about 5 list requests per sync.
 
 Fields read: `ID`, `Number`, `Name`, `Revision`, `Version`, `State`, `CreatedBy`,
 `ModifiedBy`, `LastModified`. Where Windchill returns several iterations of one number,
@@ -112,7 +120,9 @@ nothing is lost, the next sync catches up.
 6. Whether `Number eq` is case sensitive in your setup (the app matches numbers it already
    holds case-insensitively either way).
 7. Which object types to switch on first: parts, then documents, then change notices.
-8. Which deep link format your users open: the app uses
+8. Scheduled pulls filter by number prefix and name. If your parts are better split by
+   product or context, tell us the WRS property (for example `Context/Name`) and we'll add it.
+9. Which deep link format your users open: the app uses
    `/Windchill/app/#ptc1/tcomp/infoPage?oid=<object id>`.
 
 ## The stand-in Windchill (demos only)

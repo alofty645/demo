@@ -548,7 +548,16 @@ export interface BulkUpdateRow {
 
 // Per-table dashboards
 
-export type ChartKind = 'bar' | 'pie' | 'table' | 'trend' | 'scatter' | 'kpi' | 'line'
+export type ChartKind =
+  | 'bar'
+  | 'pie'
+  | 'table'
+  | 'trend'
+  | 'scatter'
+  | 'kpi'
+  | 'line'
+  /** Values at the end of each day, rebuilt from the activity log */
+  | 'history'
 export type ChartMeasure = 'count' | 'sum' | 'avg' | 'min' | 'max'
 export type DateStep = 'day' | 'week' | 'month' | 'quarter' | 'year'
 export type ProgressSeries = 'created' | 'submitted' | 'released'
@@ -942,6 +951,8 @@ export interface WindchillSyncRun {
   status: 'running' | 'ok' | 'partial' | 'failed'
   checked: number
   changed: number
+  /** Objects copied in for the first time by scheduled pulls */
+  added: number
   flagged_links: number
   missing: number
   errors: number
@@ -966,6 +977,42 @@ export interface WindchillStatus {
   last_run: WindchillSyncRun | null
   recent_runs: WindchillSyncRun[]
   tables: { kind: WindchillKind; slug: string; name: string; record_count: number }[]
+}
+
+/** A whole Windchill set copied in on every sync (read-only). */
+export interface WindchillPull {
+  id: string
+  name: string
+  type: WindchillKind
+  number_prefix: string | null
+  name_contains: string | null
+  /** Windchill lifecycle state key, e.g. RELEASED */
+  state: string | null
+  max_objects: number
+  enabled: boolean
+  last_run_at: string | null
+  last_found: number | null
+  last_added: number | null
+  last_error: string | null
+  created_by: string | null
+  created_at: string
+  updated_at: string
+}
+
+export interface WindchillPullInput {
+  name?: string
+  type?: WindchillKind
+  number_prefix?: string | null
+  name_contains?: string | null
+  state?: string | null
+  max_objects?: number
+  enabled?: boolean
+}
+
+export interface WindchillPullPreview {
+  count: number
+  more: boolean
+  examples: { number: string; name: string; revision: string; state: string }[]
 }
 
 export interface WindchillColumnInput {

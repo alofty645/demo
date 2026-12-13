@@ -41,7 +41,8 @@ A graph-native, low-code Product Lifecycle Management platform for engineers to 
 │   │   ├── 0017_format_rules.sql
 │   │   ├── 0018_scheduled_reports.sql
 │   │   ├── 0019_attachments.sql
-│   │   └── 0020_owners_groups.sql
+│   │   ├── 0020_windchill_pulls_and_history_charts.sql
+│   │   └── 0021_owners_groups.sql
 │   ├── src/
 │   │   ├── main.rs           # Thin entrypoint
 │   │   ├── lib.rs            # Router builder, app state
@@ -60,7 +61,7 @@ A graph-native, low-code Product Lifecycle Management platform for engineers to 
 │   │   ├── audit.rs          # audit_logs / outbox_events row helpers
 │   │   ├── actor.rs          # Actor extractor: signed-in user, or X-Acting-As in demo mode
 │   │   ├── auth.rs           # AUTH_MODE demo|entra, Entra token checks, sign-in middleware
-│   │   ├── windchill/        # config (env), client (WRS OData, GET only), mirror, sync, mock
+│   │   ├── windchill/        # config (env), client (WRS OData, GET only), mirror, sync, scheduled pulls (pulls.rs), mock
 │   │   ├── bin/mock-windchill.rs # Stand-in Windchill for demos and tests (compose profile)
 │   │   ├── routes/
 │   │   │   ├── mod.rs
@@ -70,7 +71,7 @@ A graph-native, low-code Product Lifecycle Management platform for engineers to 
 │   │   │   ├── baselines.rs  # save, view, compare with today
 │   │   │   ├── imports.rs    # preview and import
 │   │   │   ├── quality.rs    # data quality dashboard
-│   │   │   ├── dashboards/   # per-table charts (mod.rs), shared dashboards (shared.rs), scheduled reports (reports.rs), chart engine (engine.rs)
+│   │   │   ├── dashboards/   # per-table charts (mod.rs), shared dashboards (shared.rs), scheduled reports (reports.rs), chart engine (engine.rs), past-day values (history.rs)
 │   │   │   ├── graph.rs      # relationship map (records + links across tables)
 │   │   │   ├── impact.rs     # impact view: what a record or change notice reaches back through links
 │   │   │   ├── approval_flows.rs # per-table approval flow builder
@@ -223,7 +224,7 @@ docker run --rm -v "$PWD/frontend:/app" -w /app node:22-alpine sh -c "npm ci && 
 - Links payload: single field → UUID string or null; multi field → array of UUIDs in order. Hydrated `links[key]` is an object for single fields and an array for multi fields; lookups through a multi link join values with ", "
 
 ### Spreadsheet import (multipart `file`, plus `options` JSON for runs)
-- `POST /api/imports/preview` → `{ headers, sample_rows (20), row_count, guessed_types, enum_options }`; .xlsx/.csv only (400 otherwise), 10 MB, 20,000 rows (422)
+- `POST /api/imports/preview` → `{ headers, sample_rows (20), row_count, guessed_types, enum_options }`; .xlsx/.xlsm/.csv only (400 otherwise, .xls/.ods asked to resave as .xlsx), 10 MB, 20,000 rows, 500 columns, 2,000,000 filled cells (422); parsed on the blocking pool, worksheets read cell by cell so a sheet's declared size never sets memory
 - `POST /api/item-types/{slug}/import?dry_run=true|false` with `options` `{ id_column, mapping: { header: field_key|null }, update_existing }` → `{ batch_id, summary: { ok, error, duplicate, updated }, rows: [{ row_number, status, item_code, errors }] }`; `dry_run` defaults to true; `&format=problems_csv` returns the problem rows as CSV with an `error` column
 - Link cells match the target's ID then its label (case-insensitive, trimmed); multi-link cells split on `,`/`;`; unmatched → row error, never created
 - Each committed record writes one `IMPORT` audit row with the shared `import_batch_id`; `GET /api/activity?batch=<id>` filters to one import
@@ -265,6 +266,7 @@ docker run --rm -v "$PWD/frontend:/app" -w /app node:22-alpine sh -c "npm ci && 
 - Every kind except `line` takes `config.filters` (the chart's own conditions, on top of the dashboard's)
 - `bar`/`pie`/`table`/`trend` config `{ group_by: <text|enum|boolean|record_link|date key> | "lifecycle_state", step?: day|week|month|quarter|year (date columns, default month), split_by?, split_step?, measure: count|sum|avg|min|max, value_field: <number key> }` → `data { group, split?, series?, buckets: [{ key, label, count, value, parts? }], measure, unit, records }`; pie: count/sum only, no split; `trend` needs a date `group_by`, optional `cumulative` (count/sum); date buckets run first to last with empty steps filled (max 400), enum and lifecycle follow their order, others largest first, blank last; splits past 8 series fold into `__other__`; a multi-link record counts under each target
 - `scatter` config `{ x_field, y_field (number or date), color_by? }` → `data { x, y, color, series, points: [{ id, code, label, x, y, group }], records, plotted, truncated }` (max 2000 points)
+- `history` ("Over time") config `{ group_by?: <own text|enum|boolean key> | "lifecycle_state", measure: count|sum|avg|min|max, value_field?: <own number key>, filters? }` → the `trend` data shape with one bucket per day (in `tz`, max 365, from the first record's creation): each record's values at the end of that day, rebuilt from the audit log (UPDATE_FIELD/IMPORT old values undone backwards; lifecycle replayed from SUBMIT/REJECT/APPROVE/RELEASE/REVISE; Windchill tables always Released). Records count from the day they were created; `filters` pick records by today's values; dashboard filters work the same
 - `kpi` config `{ measure, value_field? }` → `data { value, records, measure, unit }`
 - `line` config `{ series: [created|submitted|released], cumulative }` → `data { dates, series: [{ key, label, values }] }`, one point per day (in `tz`) from the first event to today, max 365 days; created = CREATE or a new-record IMPORT, released = RELEASE or APPROVE; dashboard filters keep only the matching records' events
 - `GET /api/item-types/{slug}/dashboard/records?group_by=&step=&key=&split_by=&split_step=&split_key=&filters=` → ids of the current records in one bar/slice/part/cell (no `key` = blank bucket); the grid opens them via `?view=table&chart_sel=<JSON selection>&chart_label=`
@@ -340,6 +342,8 @@ docker run --rm -v "$PWD/frontend:/app" -w /app node:22-alpine sh -c "npm ci && 
 - `GET /api/windchill/search?type=part|document|change_notice&q=&limit=` → `[{ kind, number, name, revision, state, url, item_id }]` (live from Windchill; `item_id` set once copied in)
 - `POST /api/windchill/resolve` `{ type, number }` → copies one object in (or refreshes it): `{ item_id, created, changes, flagged_links }`; 422 bad number, 404 not in Windchill
 - `POST /api/windchill/sync` → 202 `{ run_id }` (background), 409 while one runs; `GET /api/windchill/runs/{id}` → `{ status: running|ok|partial|failed, checked, changed, flagged_links, missing, errors, message, details }`
+- Scheduled pulls (whole sets copied in on every sync): `GET|POST /api/windchill/pulls` `{ name, type, number_prefix?, name_contains?, state? (Windchill state key, e.g. RELEASED), max_objects? (1..5000, default 1000), enabled? }`, `PATCH|DELETE /api/windchill/pulls/{id}` (null clears a condition; deleting keeps copied records), `POST /api/windchill/pulls/preview` → `{ count, more, examples }` (live, max 500); 409 a name in use or more than 20 pulls; conditions allow letters, digits, `- _ . / #` (names also spaces and `&`), max 64
+- A sync refreshes held objects, then runs each enabled pull: lists the set (`startswith(Number)` and `contains(Name)`, paged 200 at a time), keeps each number's latest version, filters `state` on that version, and copies in objects that are new or whose revision, state or last-modified moved (others cost nothing more); runs report `added`; each pull keeps `last_found`, `last_added`, `last_error`; outbox `WINDCHILL_PULL_CREATED|CHANGED|DELETED`
 - `POST /api/item-types/{slug}/windchill-columns` `{ name, type, show: [column keys], allow_multiple? }` → a `record_link` to the Windchill table plus one lookup per `show` key ("{name} {column}")
 - A sync that changes `wc_revision` or `state` marks inbound links suspect (`metadata.windchill_change`, MARK_SUSPECT audit with reason `windchill_changed`, suspect notification); hydrated links carry `target_external_url` and `windchill_change`
 - Import resolves unknown numbers in a Windchill link column from Windchill (max 500 per file)
@@ -436,6 +440,8 @@ Status codes: 400 (malformed), 401 (`UNAUTHORIZED`, entra mode), 403 (`FORBIDDEN
 | 2026-12-12 | Shared dashboard filters apply per chart by column key: a chart whose table has the column (or link path) is narrowed, others say "Not narrowed by …" | Like Tableau's related-field filters without cross-table joins; `lifecycle_state` and same-named columns narrow every table at once |
 | 2026-12-12 | Scheduled reports keep a JSON snapshot of the dashboard response in the app; email is a pluggable step left off until IT gives SMTP or Graph details | Reports up the chain without slide packs; a kept report never changes, so this week can be compared with last; no mail credentials to hold yet |
 | 2026-12-12 | Impact follows links backwards from the change (who depends on it), not both ways like the map; a change notice's scope is the Windchill copies whose latest change notice it is | A record's own links are what it uses, not what a change to it breaks; the sync already keeps `change_notice`, so no extra Windchill calls or stored copy |
+| 2026-12-13 | "Over time" (`history`) charts rebuild each day's values from the audit log on request instead of storing daily snapshots | Works back to the first record with no nightly job, can't drift from the audit trail, and Windchill copies chart over time because every sync change is already an audit row |
+| 2026-12-13 | Scheduled Windchill pulls live in the database (`windchill_pulls`), set up in the app; state is matched on each number's latest version in the app, not in the OData filter | Engineers add a set without an IT change; an OData `State` filter would pick older released iterations of parts now in work |
 | 2026-12-12 | Windchill is off unless `WINDCHILL_URL` is set; bad settings fail startup; the stand-in mock is a separate binary in the API image under a compose profile | Same pattern as `AUTH_MODE`; demos and CI exercise the real client code path |
 | 2026-12-12 | Attachment bytes are stored in Postgres (`attachment_blobs`, deduplicated by SHA-256), not on a volume or object store | Backups, restore and the restore drill carry files with no extra step; an upload commits with its audit row; fine at POC sizes (25 MB cap), move to object storage if files grow large |
 | 2026-12-12 | Attachments belong to a revision and follow its lock: only Drafts change; revise copies them | Keeps invariant 4: a released revision's files are as fixed as its values |
