@@ -260,6 +260,21 @@ fn entra_settings_are_checked_at_startup() {
         ("ENTRA_AUTHORITY", "http://login.example.com/x/v2.0")
     ])
     .contains("https"));
+    // Plain http only for this machine: a look-alike host is refused
+    assert!(err(&[
+        ("AUTH_MODE", "entra"),
+        ("ENTRA_TENANT_ID", TENANT),
+        ("ENTRA_CLIENT_ID", CLIENT),
+        ("ENTRA_AUTHORITY", "http://localhost.example.com/x/v2.0")
+    ])
+    .contains("https"));
+    assert!(AuthMode::from_lookup(lookup(&[
+        ("AUTH_MODE", "entra"),
+        ("ENTRA_TENANT_ID", TENANT),
+        ("ENTRA_CLIENT_ID", CLIENT),
+        ("ENTRA_AUTHORITY", "http://127.0.0.1:8099/x/v2.0"),
+    ]))
+    .is_ok());
     assert!(err(&[("AUTH_MODE", "okta")]).contains("AUTH_MODE"));
 
     let mode = AuthMode::from_lookup(lookup(&[

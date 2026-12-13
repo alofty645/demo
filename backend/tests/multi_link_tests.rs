@@ -249,6 +249,7 @@ async fn test_release_pins_each_multi_link(pool: PgPool) {
 
 #[sqlx::test(migrations = "./migrations")]
 async fn test_revise_marks_each_multi_link_suspect(pool: PgPool) {
+    let db = pool.clone();
     let f = fixture(pool).await;
     let part = create_record(
         &f.app,
@@ -300,6 +301,33 @@ async fn test_revise_marks_each_multi_link_suspect(pool: PgPool) {
         None,
     )
     .await;
+    // Clearing writes its audit row and outbox event; clearing again changes
+    // nothing and writes neither
+    let counts = || async {
+        let audit: i64 =
+            sqlx::query_scalar("SELECT COUNT(*) FROM audit_logs WHERE action = 'CLEAR_SUSPECT'")
+                .fetch_one(&db)
+                .await
+                .unwrap();
+        let outbox: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM outbox_events WHERE event_type = 'LINK_SUSPECT_CLEARED'",
+        )
+        .fetch_one(&db)
+        .await
+        .unwrap();
+        (audit, outbox)
+    };
+    assert_eq!(counts().await, (1, 1));
+    let (status, _) = send(
+        &f.app,
+        Method::POST,
+        &format!("/api/links/{}/clear-suspect", first),
+        None,
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+    assert_eq!(counts().await, (1, 1));
     let (status, _) = submit_and_release(&f.app, id(&part)).await;
     assert_eq!(status, StatusCode::CONFLICT);
     let second = links[1]["link_id"].as_str().unwrap();

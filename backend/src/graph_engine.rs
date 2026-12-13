@@ -493,7 +493,7 @@ pub async fn clear_suspect(
     now: DateTime<Utc>,
 ) -> AppResult<()> {
     let link = sqlx::query_as::<_, ItemLink>(&format!(
-        "SELECT {} FROM item_links WHERE id = $1",
+        "SELECT {} FROM item_links WHERE id = $1 FOR UPDATE",
         LINK_COLUMNS
     ))
     .bind(link_id)
@@ -501,15 +501,21 @@ pub async fn clear_suspect(
     .await?
     .ok_or_else(|| AppError::NotFound("Link not found".to_string()))?;
 
+    // Already clear (a double click, or someone else got there first): nothing
+    // changed, so nothing goes in the audit trail.
+    if !link.is_suspect {
+        return Ok(());
+    }
+
     sqlx::query(
         "UPDATE item_links SET is_suspect = false, metadata = metadata - 'windchill_change' WHERE id = $1",
     )
-        .bind(link_id)
-        .execute(&mut *conn)
-        .await?;
+    .bind(link_id)
+    .execute(&mut *conn)
+    .await?;
 
     insert_audit(
-        conn,
+        &mut *conn,
         actor,
         link.source_item_id,
         "CLEAR_SUSPECT",
@@ -517,6 +523,18 @@ pub async fn clear_suspect(
         None,
         None,
         now,
+    )
+    .await?;
+    insert_outbox(
+        conn,
+        "item_link",
+        link_id,
+        "LINK_SUSPECT_CLEARED",
+        serde_json::json!({
+            "source_item_id": link.source_item_id,
+            "field_key": link.source_field_key,
+            "target_item_id": link.target_item_id,
+        }),
     )
     .await
 }

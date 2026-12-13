@@ -28,18 +28,23 @@ pub async fn search(
         .replace('_', "\\_");
     let pattern = format!("%{}%", query);
 
-    // Search for items matching the pattern in search_text
+    // Matching latest revisions with their table, in one query
     #[derive(sqlx::FromRow)]
     struct SearchRow {
         id: uuid::Uuid,
-        item_type_id: uuid::Uuid,
         item_code: String,
         revision: String,
-        properties: serde_json::Value,
+        label: Option<String>,
+        type_name: String,
+        type_slug: String,
+        type_icon: String,
     }
 
-    let items = sqlx::query_as::<_, SearchRow>(
-        r#"SELECT i.id, i.item_type_id, i.item_code, i.revision, i.properties
+    let rows = sqlx::query_as::<_, SearchRow>(
+        r#"SELECT i.id, i.item_code, i.revision,
+                  CASE WHEN jsonb_typeof(i.properties->t.label_field_key) = 'string'
+                       THEN i.properties->>t.label_field_key END AS label,
+                  t.name AS type_name, t.slug AS type_slug, t.icon AS type_icon
            FROM items i
            JOIN item_types t ON t.id = i.item_type_id
            WHERE i.is_latest = true AND i.search_text ILIKE $1
@@ -53,39 +58,20 @@ pub async fn search(
     .fetch_all(&pool)
     .await?;
 
-    let mut results = Vec::new();
-    for item in items {
-        let item_type = sqlx::query_as::<_, ItemType>(&format!(
-            "SELECT {} FROM item_types WHERE id = $1",
-            ITEM_TYPE_COLUMNS
-        ))
-        .bind(item.item_type_id)
-        .fetch_one(&pool)
-        .await?;
-
-        // Get label
-        let label = if let Some(ref label_key) = item_type.label_field_key {
-            item.properties
-                .get(label_key)
-                .and_then(|v| v.as_str())
-                .unwrap_or(&item.item_code)
-                .to_string()
-        } else {
-            item.item_code.clone()
-        };
-
-        results.push(SearchResult {
-            id: item.id,
-            item_code: item.item_code,
-            revision: item.revision,
-            label,
+    let results = rows
+        .into_iter()
+        .map(|r| SearchResult {
+            label: r.label.unwrap_or_else(|| r.item_code.clone()),
+            id: r.id,
+            item_code: r.item_code,
+            revision: r.revision,
             item_type: ItemTypeInfo {
-                name: item_type.name,
-                slug: item_type.slug,
-                icon: item_type.icon,
+                name: r.type_name,
+                slug: r.type_slug,
+                icon: r.type_icon,
             },
-        });
-    }
+        })
+        .collect();
 
     Ok(Json(results))
 }

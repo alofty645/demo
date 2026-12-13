@@ -24,8 +24,14 @@ pub fn is_unique(field: &FieldDefinition) -> bool {
 
 /// Lock the table's row so concurrent writes that check `unique` (or a new
 /// user-chosen ID) run one after another inside their transactions.
+///
+/// `FOR NO KEY UPDATE`, not `FOR UPDATE`: it still serialises these writers,
+/// but doesn't wait on the `FOR KEY SHARE` lock that every insert into `items`
+/// takes on its table through the foreign key. With `FOR UPDATE`, a running
+/// import dry run (which inserts, then rolls back) held up every new record in
+/// its table for as long as it ran.
 pub async fn lock_item_type(conn: &mut PgConnection, item_type_id: Uuid) -> AppResult<()> {
-    sqlx::query("SELECT id FROM item_types WHERE id = $1 FOR UPDATE")
+    sqlx::query("SELECT id FROM item_types WHERE id = $1 FOR NO KEY UPDATE")
         .bind(item_type_id)
         .execute(conn)
         .await?;
