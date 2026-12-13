@@ -13,6 +13,9 @@ export interface ItemType {
   external_source: string | null
   created_at: string
   id_mode: IdMode
+  /** The table's default owner of its records (one person or one group) */
+  owner_user_id?: string | null
+  owner_group_id?: string | null
 }
 
 /** `auto` = generated codes (PRT-001); `user` = the team's own numbers. */
@@ -119,6 +122,70 @@ export interface HydratedItem {
   /** Records read from Windchill: Windchill's object id and page. */
   external_id?: string
   external_url?: string
+  /** The record's own owner, its table's, or whoever created the revision */
+  owner?: OwnerView | null
+}
+
+// Owners and groups
+
+export type OwnerKind = 'user' | 'group'
+
+/** An owner as the client names it */
+export interface OwnerRef {
+  kind: OwnerKind
+  id: string
+}
+
+/** An owner as the API shows it: `record` = set on the record, `table` = the table's owner */
+export interface OwnerView extends OwnerRef {
+  name: string
+  source: 'record' | 'table' | 'creator'
+}
+
+export interface Group {
+  id: string
+  name: string
+  description: string | null
+  members: { id: string; name: string }[]
+  created_at: string
+  updated_at: string
+}
+
+export interface GroupInput {
+  name?: string
+  description?: string | null
+  member_ids?: string[]
+}
+
+export interface TableOwner {
+  slug: string
+  owner: OwnerView | null
+}
+
+export type WorkProblemKind =
+  'missing_required' | 'duplicate' | 'out_of_range' | 'pattern_mismatch' | 'obsolete_link'
+
+export interface WorkItem {
+  id: string
+  item_code: string
+  revision: string
+  label: string
+  lifecycle_state: LifecycleState
+  type_slug: string
+  type_name: string
+  type_icon: string
+  owner: OwnerView | null
+  updated_at: string
+  suspect_links: number
+  problems: { field_key: string; field_name: string; kind: WorkProblemKind }[]
+}
+
+export interface MyWork {
+  counts: { waiting: number; suspect: number; problems: number; in_progress: number; owned: number }
+  waiting: PendingApproval[]
+  suspect: WorkItem[]
+  problems: WorkItem[]
+  in_progress: WorkItem[]
 }
 
 export interface ItemTypeInfo {
@@ -315,9 +382,12 @@ export interface Person {
 export interface ApprovalFlowStep {
   name: string
   rule: StepRule
-  /** Named approvers; empty = anyone with the Approver role */
+  /** Named approvers; with no groups either, anyone with the Approver role */
   approver_ids: string[]
-  /** The named approvers, or every Approver when none are named */
+  /** Groups whose members decide the step */
+  group_ids: string[]
+  groups: Person[]
+  /** Who decides: named approvers and group members, or every Approver when nobody is named */
   approvers: Person[]
 }
 
@@ -338,6 +408,7 @@ export interface ApprovalFlowStepInput {
   name: string
   rule: StepRule
   approver_ids: string[]
+  group_ids: string[]
 }
 
 export type StepStatus = 'approved' | 'current' | 'rejected' | 'waiting' | 'not_reached'

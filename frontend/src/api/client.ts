@@ -55,6 +55,11 @@ import type {
   WindchillStatus,
   FormatRule,
   FormatRules,
+  Group,
+  GroupInput,
+  MyWork,
+  OwnerRef,
+  TableOwner,
 } from './types'
 import { getActorId } from '@/lib/actor'
 import { accessToken, authMode, signIn } from '@/lib/auth'
@@ -126,6 +131,68 @@ async function handleResponse<T>(response: Response): Promise<T> {
     throw await toApiError(response)
   }
   return response.json()
+}
+
+// Groups and owners
+export async function listGroups(): Promise<Group[]> {
+  return handleResponse(await apiFetch(`${API_BASE}/groups`))
+}
+
+export async function createGroup(input: GroupInput): Promise<Group> {
+  return handleResponse(
+    await apiFetch(`${API_BASE}/groups`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(input),
+    })
+  )
+}
+
+export async function updateGroup(id: string, input: GroupInput): Promise<Group> {
+  return handleResponse(
+    await apiFetch(`${API_BASE}/groups/${id}`, {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(input),
+    })
+  )
+}
+
+export async function deleteGroup(id: string): Promise<void> {
+  const response = await apiFetch(`${API_BASE}/groups/${id}`, { method: 'DELETE' })
+  if (!response.ok) throw await toApiError(response)
+}
+
+export async function getTableOwner(slug: string): Promise<TableOwner> {
+  return handleResponse(await apiFetch(`${API_BASE}/item-types/${slug}/owner`))
+}
+
+export async function setTableOwner(slug: string, owner: OwnerRef | null): Promise<TableOwner> {
+  return handleResponse(
+    await apiFetch(`${API_BASE}/item-types/${slug}/owner`, {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ owner }),
+    })
+  )
+}
+
+/** Set (or clear, with null) the records' own owner. */
+export async function setRecordOwner(
+  itemIds: string[],
+  owner: OwnerRef | null
+): Promise<HydratedItem[]> {
+  return handleResponse(
+    await apiFetch(`${API_BASE}/items/owner`, {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ item_ids: itemIds, owner }),
+    })
+  )
+}
+
+export async function getMyWork(): Promise<MyWork> {
+  return handleResponse(await apiFetch(`${API_BASE}/my-work`))
 }
 
 // Users

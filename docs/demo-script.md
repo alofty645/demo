@@ -19,7 +19,8 @@ that run showed.
 ## Before the demo (10 minutes, not on stage)
 
 1. Start from clean demo data: `docker compose down -v && docker compose up -d --build`,
-   then open <http://localhost:3000>. The app lands on **Data quality**.
+   then open <http://localhost:3000>. The app lands on **My work** (Sam's records via the
+   Mechanical design group). Click **Data quality** in the sidebar before you start.
 2. Have `demo/messy-parts-list.xlsx` and a small Excel sheet holding `DWG-1300` and
    `DWG-1301` in one column ready.
 3. Open a second browser tab on the app (for Act 3) and a third on the stand-in
@@ -43,6 +44,8 @@ Draft, In Review and Released, with a week of activity from four people, plus th
 **Say:** "Every team here keeps a parts list in Excel. Nobody can tell you how
 good that data is. This page can."
 
+0. *(Optional, 30 s)* **My work.** "This is what an engineer sees each morning: what waits on
+   them, the suspect links and rule problems on records they own, through their team's group."
 1. **Data quality.** Point at the big number (95.8% clean overall) and the Parts
    card (88.3%, *Needs a tidy-up*).
    **Say:** "This is checked live against the rules each team set on its own

@@ -12,8 +12,14 @@ import {
   Workflow,
 } from 'lucide-react'
 import { toast } from 'sonner'
-import { ApiRequestError, listApprovalFlows, listUsers, saveApprovalFlow } from '@/api/client'
-import type { ApprovalFlow, ApprovalFlowStepInput, User } from '@/api/types'
+import {
+  ApiRequestError,
+  listApprovalFlows,
+  listGroups,
+  listUsers,
+  saveApprovalFlow,
+} from '@/api/client'
+import type { ApprovalFlow, ApprovalFlowStepInput, Group, User } from '@/api/types'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
@@ -39,6 +45,7 @@ export function ApprovalFlowsView() {
     queryFn: listApprovalFlows,
   })
   const { data: users = [] } = useQuery({ queryKey: ['users'], queryFn: listUsers })
+  const { data: groups = [] } = useQuery({ queryKey: ['groups'], queryFn: listGroups })
 
   return (
     <div className="h-full flex flex-col">
@@ -69,6 +76,7 @@ export function ApprovalFlowsView() {
                 key={flow.type_slug}
                 flow={flow}
                 users={users}
+                groups={groups}
                 onDone={() => setEditing(null)}
               />
             ) : (
@@ -129,10 +137,13 @@ function FlowCard({
             <ChevronRight className="h-4 w-4 text-muted-foreground" />
             <Pill
               title={flow.steps.length > 1 ? `${i + 1}. ${step.name}` : step.name}
-              subtitle={approversText({
-                ...step,
-                anyone_with_role: step.approver_ids.length === 0,
-              })}
+              subtitle={
+                (step.groups.length > 0 ? `${step.groups.map((g) => g.name).join(', ')}: ` : '') +
+                approversText({
+                  ...step,
+                  anyone_with_role: step.approver_ids.length === 0 && step.group_ids.length === 0,
+                })
+              }
             />
           </div>
         ))}
@@ -167,15 +178,22 @@ function Pill({ title, subtitle, muted }: { title: string; subtitle: string; mut
 function FlowEditor({
   flow,
   users,
+  groups,
   onDone,
 }: {
   flow: ApprovalFlow
   users: User[]
+  groups: Group[]
   onDone: () => void
 }) {
   const queryClient = useQueryClient()
   const [steps, setSteps] = useState<ApprovalFlowStepInput[]>(() =>
-    flow.steps.map((s) => ({ name: s.name, rule: s.rule, approver_ids: [...s.approver_ids] }))
+    flow.steps.map((s) => ({
+      name: s.name,
+      rule: s.rule,
+      approver_ids: [...s.approver_ids],
+      group_ids: [...s.group_ids],
+    }))
   )
   const [errors, setErrors] = useState<Record<string, string>>({})
   const approverRole = users.filter((u) => u.role === 'Approver')
@@ -217,7 +235,14 @@ function FlowEditor({
     const ids = step.approver_ids.includes(userId)
       ? step.approver_ids.filter((id) => id !== userId)
       : [...step.approver_ids, userId]
-    update(i, { approver_ids: ids, rule: ids.length < 2 ? 'any' : step.rule })
+    update(i, { approver_ids: ids, rule: canNeedAll(ids, step.group_ids) ? step.rule : 'any' })
+  }
+  const toggleGroup = (i: number, groupId: string) => {
+    const step = steps[i]
+    const ids = step.group_ids.includes(groupId)
+      ? step.group_ids.filter((id) => id !== groupId)
+      : [...step.group_ids, groupId]
+    update(i, { group_ids: ids, rule: canNeedAll(step.approver_ids, ids) ? step.rule : 'any' })
   }
 
   return (
@@ -307,13 +332,43 @@ function FlowEditor({
                   )
                 })}
               </div>
-              {step.approver_ids.length === 0 && (
+              {groups.length > 0 && (
+                <>
+                  <p className="text-xs text-muted-foreground">Or groups (everyone in them)</p>
+                  <div className="flex flex-wrap gap-1.5">
+                    {groups.map((g) => {
+                      const on = step.group_ids.includes(g.id)
+                      return (
+                        <button
+                          key={g.id}
+                          type="button"
+                          aria-pressed={on}
+                          onClick={() => toggleGroup(i, g.id)}
+                          className={cn(
+                            'rounded-full border px-3 py-1 text-xs transition-colors',
+                            on
+                              ? 'bg-info/20 border-info text-foreground'
+                              : 'text-muted-foreground hover:bg-accent/50'
+                          )}
+                        >
+                          {g.name}
+                          <span className="text-muted-foreground">
+                            {' '}
+                            · {g.members.map((m) => m.name).join(', ') || 'nobody yet'}
+                          </span>
+                        </button>
+                      )
+                    })}
+                  </div>
+                </>
+              )}
+              {step.approver_ids.length === 0 && step.group_ids.length === 0 && (
                 <p className="text-xs text-muted-foreground">
                   Nobody picked: anyone with the Approver role (
                   {approverRole.map((u) => u.name).join(', ')}) can decide.
                 </p>
               )}
-              {step.approver_ids.length >= 2 && (
+              {canNeedAll(step.approver_ids, step.group_ids) && (
                 <div className="flex items-center gap-2 text-xs">
                   <span className="text-muted-foreground">Needs</span>
                   {(['any', 'all'] as const).map((rule) => (
@@ -334,9 +389,13 @@ function FlowEditor({
                   ))}
                 </div>
               )}
-              {(errors[`steps.${i}.rule`] || errors[`steps.${i}.approver_ids`]) && (
+              {(errors[`steps.${i}.rule`] ||
+                errors[`steps.${i}.approver_ids`] ||
+                errors[`steps.${i}.group_ids`]) && (
                 <p className="text-xs text-destructive">
-                  {errors[`steps.${i}.rule`] ?? errors[`steps.${i}.approver_ids`]}
+                  {errors[`steps.${i}.rule`] ??
+                    errors[`steps.${i}.approver_ids`] ??
+                    errors[`steps.${i}.group_ids`]}
                 </p>
               )}
               <p className="text-xs text-muted-foreground">
@@ -357,7 +416,12 @@ function FlowEditor({
           variant="outline"
           size="sm"
           disabled={steps.length >= MAX_STEPS}
-          onClick={() => setSteps((prev) => [...prev, { name: '', rule: 'any', approver_ids: [] }])}
+          onClick={() =>
+            setSteps((prev) => [
+              ...prev,
+              { name: '', rule: 'any', approver_ids: [], group_ids: [] },
+            ])
+          }
         >
           <Plus className="h-4 w-4" />
           Add step
@@ -385,4 +449,9 @@ function FlowEditor({
       </div>
     </div>
   )
+}
+
+/** "All of them" makes sense with two or more people, or any group. */
+function canNeedAll(approverIds: string[], groupIds: string[]): boolean {
+  return approverIds.length >= 2 || groupIds.length > 0
 }

@@ -697,9 +697,48 @@ async fn seed(api: &Api, windchill: bool) -> AppResult<()> {
     )
     .await?;
 
+    // ---------------------------------------------------------------- Groups and owners
+    // Mechanical design (Sam, Jordan) owns parts and assemblies, Quality (Alex)
+    // owns tests, Priya owns requirements, Jordan owns suppliers.
+    let mechanical = api
+        .call(
+            Method::POST,
+            "/api/groups",
+            PRIYA,
+            json!({ "name": "Mechanical design", "description": "HX-200 mechanical engineers",
+                    "member_ids": [SAM, JORDAN] }),
+        )
+        .await?;
+    let quality = api
+        .call(
+            Method::POST,
+            "/api/groups",
+            PRIYA,
+            json!({ "name": "Quality", "description": "Test and inspection", "member_ids": [ALEX] }),
+        )
+        .await?;
+    for (slug, owner) in [
+        ("parts", json!({ "kind": "group", "id": mechanical["id"] })),
+        (
+            "assemblies",
+            json!({ "kind": "group", "id": mechanical["id"] }),
+        ),
+        ("tests", json!({ "kind": "group", "id": quality["id"] })),
+        ("requirements", json!({ "kind": "user", "id": PRIYA })),
+        ("suppliers", json!({ "kind": "user", "id": JORDAN })),
+    ] {
+        api.call(
+            Method::PUT,
+            &format!("/api/item-types/{}/owner", slug),
+            PRIYA,
+            json!({ "owner": owner }),
+        )
+        .await?;
+    }
+
     // ---------------------------------------------------------------- Approval flows
     // Assemblies need engineering review then quality sign-off; Tests need the
-    // quality lead. Parts keep the default (any approver).
+    // Quality group. Parts keep the default (any approver).
     api.call(
         Method::PUT,
         "/api/item-types/assemblies/approval-flow",
@@ -714,7 +753,7 @@ async fn seed(api: &Api, windchill: bool) -> AppResult<()> {
         Method::PUT,
         "/api/item-types/tests/approval-flow",
         ALEX,
-        json!({ "steps": [{ "name": "Quality sign-off", "rule": "any", "approver_ids": [ALEX] }] }),
+        json!({ "steps": [{ "name": "Quality sign-off", "rule": "any", "group_ids": [quality["id"]] }] }),
     )
     .await?;
 
