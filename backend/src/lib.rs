@@ -12,6 +12,7 @@ pub mod graph_engine;
 pub mod import;
 pub mod models;
 pub mod owners;
+pub mod rate_limit;
 pub mod routes;
 pub mod schema_validator;
 pub mod seed;

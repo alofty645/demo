@@ -66,6 +66,14 @@ pub enum AppError {
         details: Option<serde_json::Value>,
     },
 
+    /// Too many requests of one kind from one person (429 `RATE_LIMITED`,
+    /// sent with `Retry-After`).
+    #[error("Rate limited: {message}")]
+    RateLimited {
+        message: String,
+        retry_after_secs: u64,
+    },
+
     #[error("Internal error: {0}")]
     Internal(#[from] anyhow::Error),
 
@@ -138,6 +146,12 @@ impl IntoResponse for AppError {
             AppError::BadRequest(msg) => {
                 (StatusCode::BAD_REQUEST, "BAD_REQUEST", msg.clone(), None)
             }
+            AppError::RateLimited { message, .. } => (
+                StatusCode::TOO_MANY_REQUESTS,
+                "RATE_LIMITED",
+                message.clone(),
+                None,
+            ),
             AppError::TooLarge(msg) => (
                 StatusCode::PAYLOAD_TOO_LARGE,
                 "PAYLOAD_TOO_LARGE",
@@ -164,6 +178,12 @@ impl IntoResponse for AppError {
             }
         };
 
+        let retry_after = match &self {
+            AppError::RateLimited {
+                retry_after_secs, ..
+            } => Some(*retry_after_secs),
+            _ => None,
+        };
         let body = if let Some(details) = details {
             json!({
                 "error": {
@@ -186,6 +206,11 @@ impl IntoResponse for AppError {
             response
                 .headers_mut()
                 .insert(header::WWW_AUTHENTICATE, HeaderValue::from_static("Bearer"));
+        }
+        if let Some(secs) = retry_after {
+            if let Ok(value) = HeaderValue::from_str(&secs.to_string()) {
+                response.headers_mut().insert(header::RETRY_AFTER, value);
+            }
         }
         response
     }

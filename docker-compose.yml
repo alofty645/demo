@@ -29,6 +29,10 @@ services:
       BIND_ADDR: 0.0.0.0:8080
       ALLOWED_ORIGIN: ${ALLOWED_ORIGIN:-http://localhost:3000}
       RUST_LOG: plm_api=info,tower_http=info
+      # Demo data only when SEED_DEMO=true (.env.example sets it)
+      SEED_DEMO: ${SEED_DEMO:-false}
+      RATE_LIMIT_WINDCHILL_PER_MINUTE: ${RATE_LIMIT_WINDCHILL_PER_MINUTE:-}
+      RATE_LIMIT_IMPORTS_PER_MINUTE: ${RATE_LIMIT_IMPORTS_PER_MINUTE:-}
       # Sign-in (docs/entra-id-setup.md); empty values mean "not set"
       AUTH_MODE: ${AUTH_MODE:-demo}
       ENTRA_TENANT_ID: ${ENTRA_TENANT_ID:-}

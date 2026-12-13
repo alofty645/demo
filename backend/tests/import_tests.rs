@@ -758,3 +758,15 @@ async fn test_csv_column_limit(pool: PgPool) {
     let (status, body) = preview(&app, "trailing.csv", csv.as_bytes()).await;
     assert_eq!(status, StatusCode::OK, "{}", body);
 }
+
+#[sqlx::test(migrations = "./migrations")]
+async fn test_imports_are_rate_limited(pool: PgPool) {
+    use plm_api::rate_limit::RateLimits;
+    let app = build_router(pool).layer(axum::Extension(RateLimits::new(0, 1)));
+    let csv = b"Part Number,Name\nP-1,Bolt\n";
+    let (status, body) = preview(&app, "parts.csv", csv).await;
+    assert_eq!(status, StatusCode::OK, "{}", body);
+    let (status, body) = preview(&app, "parts.csv", csv).await;
+    assert_eq!(status, StatusCode::TOO_MANY_REQUESTS, "{}", body);
+    assert_eq!(body["error"]["code"], "RATE_LIMITED");
+}

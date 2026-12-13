@@ -1,5 +1,7 @@
 //! Workstream A hardening: body limits, CORS, and no leaked internals.
 
+mod common;
+
 use axum::{
     body::Body,
     http::{Method, Request, StatusCode},
@@ -9,6 +11,8 @@ use plm_api::build_router;
 use serde_json::{json, Value};
 use sqlx::PgPool;
 use tower::ServiceExt;
+
+use common::{send, PRIYA, SAM};
 
 async fn send_raw(
     app: &axum::Router,
@@ -126,4 +130,47 @@ async fn test_health_reports_database_down_as_503(pool: PgPool) {
     let (status, _, body) = send_raw(&app, req()).await;
     assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
     assert_eq!(body["db"], "error");
+}
+
+// ------------------------------------------------------------ rate limits
+
+#[sqlx::test(migrations = "./migrations")]
+async fn test_windchill_calls_are_rate_limited_per_person(pool: PgPool) {
+    use plm_api::rate_limit::RateLimits;
+    let app = plm_api::build_router(pool).layer(axum::Extension(RateLimits::new(2, 0)));
+    let uri = "/api/windchill/search?type=part&q=x";
+    // Windchill is off in tests (409), but every call still counts
+    for _ in 0..2 {
+        let (status, _) = send(&app, Method::GET, uri, Some(SAM), None).await;
+        assert_eq!(status, StatusCode::CONFLICT);
+    }
+    let req = Request::builder()
+        .uri(uri)
+        .header("X-Acting-As", SAM)
+        .body(Body::empty())
+        .unwrap();
+    let res = app.clone().oneshot(req).await.unwrap();
+    assert_eq!(res.status(), StatusCode::TOO_MANY_REQUESTS);
+    let retry: u64 = res.headers()["retry-after"]
+        .to_str()
+        .unwrap()
+        .parse()
+        .unwrap();
+    assert!((1..=30).contains(&retry), "retry-after {retry}");
+    let body = res.into_body().collect().await.unwrap().to_bytes();
+    let body: Value = serde_json::from_slice(&body).unwrap();
+    assert_eq!(body["error"]["code"], "RATE_LIMITED");
+
+    // Someone else has their own allowance; resolve shares Sam's
+    let (status, _) = send(&app, Method::GET, uri, Some(PRIYA), None).await;
+    assert_eq!(status, StatusCode::CONFLICT);
+    let (status, _) = send(
+        &app,
+        Method::POST,
+        "/api/windchill/resolve",
+        Some(SAM),
+        Some(json!({ "type": "part", "number": "P-1" })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::TOO_MANY_REQUESTS);
 }

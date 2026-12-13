@@ -85,6 +85,17 @@ in Microsoft Entra ID; then `AUTH_MODE=entra` turns on single sign-on
   `npm audit --audit-level=high`). Accepted advisories are listed with reasons in
   `backend/.cargo/audit.toml`.
 
+**Rate limits**
+- Live Windchill calls (search, resolve, sync, pull preview) and spreadsheet uploads
+  (preview, dry run, import) are limited per person: 60 and 30 a minute by default
+  (`RATE_LIMIT_WINDCHILL_PER_MINUTE`, `RATE_LIMIT_IMPORTS_PER_MINUTE`, 0 = off). Past
+  the limit: 429 `RATE_LIMITED` with `Retry-After`. Limits are kept in the API's memory
+  (one API process), keyed by the signed-in or acting person.
+
+**Demo data**
+- The HX-200 demo is seeded only when `SEED_DEMO=true` (set in `.env.example`); without
+  it a fresh database starts empty, so a first real deploy has no demo records.
+
 **Backups**
 - Daily `pg_dump` backups, 14 kept (configurable); restore refuses to overwrite a
   database that has data unless told to, and runs in one transaction so a bad dump
@@ -97,6 +108,7 @@ in Microsoft Entra ID; then `AUTH_MODE=entra` turns on single sign-on
   app can act as any user.
 - TLS termination at the company reverse proxy, with HSTS.
 - Backups copied off the host (the `backups` volume lives on the same machine as the data).
-- Rate limiting and per-user audit of reads, if required.
+- Per-user audit of reads, if required. In demo mode rate limits are per acting user, so
+  they slow a runaway script but don't stop someone who switches identity.
 - Windchill: a read-only service account from IT, and OAuth instead of basic auth if your
   Windchill requires it.

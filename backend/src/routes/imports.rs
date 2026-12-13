@@ -14,6 +14,7 @@ use crate::actor::Actor;
 use crate::error::{AppError, AppResult};
 use crate::import::run::{self, ImportOptions};
 use crate::import::{parse, read_upload};
+use crate::rate_limit::{self, Kind, RateLimits};
 use crate::routes::items::hydrate::{get_fields_for_type, get_item_type_by_slug};
 
 #[derive(Serialize)]
@@ -28,7 +29,12 @@ pub struct Preview {
 
 /// `POST /api/imports/preview`: headers, the first 20 rows and a type guess
 /// per column, so the client can build the mapping screen.
-pub async fn preview(multipart: Multipart) -> AppResult<Json<Preview>> {
+pub async fn preview(
+    limits: Option<Extension<RateLimits>>,
+    actor: Actor,
+    multipart: Multipart,
+) -> AppResult<Json<Preview>> {
+    rate_limit::check(&limits, Kind::Import, actor.id)?;
     let upload = read_upload(multipart).await?;
     let sheet = parse::parse_upload_blocking(upload.filename, upload.bytes).await?;
     let guessed_types = parse::guess_types(&sheet);
@@ -60,9 +66,11 @@ pub async fn import_items(
     Path(slug): Path<String>,
     Query(query): Query<ImportQuery>,
     Extension(windchill): Extension<crate::windchill::WindchillState>,
+    limits: Option<Extension<RateLimits>>,
     actor: Actor,
     multipart: Multipart,
 ) -> AppResult<Response> {
+    rate_limit::check(&limits, Kind::Import, actor.id)?;
     let upload = read_upload(multipart).await?;
     let options: ImportOptions = serde_json::from_str(upload.options.as_deref().unwrap_or(""))
         .map_err(|e| {
