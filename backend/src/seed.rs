@@ -32,6 +32,22 @@ const JORDAN: &str = "00000000-0000-7000-8000-000000000004";
 
 /// Seed the demo data if the database has no tables yet. A session advisory
 /// lock keeps two starting API containers from seeding twice.
+/// `SEED_DEMO`: `true`/`1`/`yes` seeds the HX-200 demo into an empty database;
+/// unset, empty, `false`/`0`/`no` leaves it empty. Anything else stops startup.
+pub fn seed_demo_from_env() -> anyhow::Result<bool> {
+    parse_seed_demo(std::env::var("SEED_DEMO").ok().as_deref())
+}
+
+fn parse_seed_demo(value: Option<&str>) -> anyhow::Result<bool> {
+    match value.map(|v| v.trim().to_ascii_lowercase()).as_deref() {
+        None | Some("") | Some("false") | Some("0") | Some("no") => Ok(false),
+        Some("true") | Some("1") | Some("yes") => Ok(true),
+        Some(other) => Err(anyhow::anyhow!(
+            "SEED_DEMO must be true or false, got {other:?}"
+        )),
+    }
+}
+
 pub async fn run_seeder(pool: &PgPool) -> AppResult<()> {
     run_seeder_with(pool, None).await
 }
@@ -1231,4 +1247,20 @@ fn demo_pdf(title: &str, lines: &[&str]) -> Vec<u8> {
         .as_bytes(),
     );
     out
+}
+
+#[cfg(test)]
+mod seed_flag_tests {
+    use super::parse_seed_demo;
+
+    #[test]
+    fn seed_demo_values() {
+        for v in [None, Some(""), Some("false"), Some("0"), Some(" No ")] {
+            assert!(!parse_seed_demo(v).unwrap(), "{v:?}");
+        }
+        for v in [Some("true"), Some("TRUE"), Some("1"), Some("yes")] {
+            assert!(parse_seed_demo(v).unwrap(), "{v:?}");
+        }
+        assert!(parse_seed_demo(Some("ture")).is_err());
+    }
 }

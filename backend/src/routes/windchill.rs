@@ -14,6 +14,7 @@ use uuid::Uuid;
 use crate::actor::Actor;
 use crate::error::{AppError, AppResult};
 use crate::models::{CreateFieldDefinition, FieldDefinition};
+use crate::rate_limit::{self, Kind, RateLimits};
 use crate::routes::item_types::create_field_internal;
 use crate::routes::items::hydrate::get_item_type_by_slug;
 use crate::windchill::{
@@ -74,9 +75,11 @@ pub struct SearchQuery {
 pub async fn search(
     State(pool): State<PgPool>,
     Extension(wc): Extension<WindchillState>,
-    _actor: Actor,
+    limits: Option<Extension<RateLimits>>,
+    actor: Actor,
     Query(query): Query<SearchQuery>,
 ) -> AppResult<Json<Vec<Value>>> {
+    rate_limit::check(&limits, Kind::Windchill, actor.id)?;
     let kind = kind_param(query.kind.as_deref())?;
     let client = wc.client()?;
     let hits = client
@@ -129,9 +132,11 @@ pub struct ResolveInput {
 pub async fn resolve(
     State(pool): State<PgPool>,
     Extension(wc): Extension<WindchillState>,
-    _actor: Actor,
+    limits: Option<Extension<RateLimits>>,
+    actor: Actor,
     Json(input): Json<ResolveInput>,
 ) -> AppResult<Json<Value>> {
+    rate_limit::check(&limits, Kind::Windchill, actor.id)?;
     let kind = kind_param(input.kind.as_deref())?;
     let client = wc.client()?;
     let (update, object) = mirror::resolve(&pool, client, kind, &input.number).await?;
@@ -152,8 +157,10 @@ pub async fn resolve(
 pub async fn start_sync(
     State(pool): State<PgPool>,
     Extension(wc): Extension<WindchillState>,
+    limits: Option<Extension<RateLimits>>,
     actor: Actor,
 ) -> AppResult<(StatusCode, Json<Value>)> {
+    rate_limit::check(&limits, Kind::Windchill, actor.id)?;
     let client = wc.client()?.clone();
     let run_id = sync::start_run(&pool, "manual", Some(&actor))
         .await?

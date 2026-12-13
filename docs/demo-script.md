@@ -18,7 +18,8 @@ that run showed.
 
 ## Before the demo (10 minutes, not on stage)
 
-1. Start from clean demo data: `docker compose down -v && docker compose up -d --build`,
+1. Start from clean demo data (your `.env` needs `SEED_DEMO=true`, as in `.env.example`):
+   `docker compose down -v && docker compose up -d --build`,
    then open <http://localhost:3000>. The app lands on **My work** (Sam's records via the
    Mechanical design group). Click **Data quality** in the sidebar before you start.
 2. Have `demo/messy-parts-list.xlsx` and a small Excel sheet holding `DWG-1300` and

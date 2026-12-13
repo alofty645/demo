@@ -62,6 +62,7 @@ A graph-native, low-code Product Lifecycle Management platform for engineers to 
 │   │   ├── audit.rs          # audit_logs / outbox_events row helpers
 │   │   ├── actor.rs          # Actor extractor: signed-in user, or X-Acting-As in demo mode
 │   │   ├── auth.rs           # AUTH_MODE demo|entra, Entra token checks, sign-in middleware
+│   │   ├── rate_limit.rs     # per-person token buckets for Windchill calls and imports
 │   │   ├── windchill/        # config (env), client (WRS OData, GET only), mirror, sync, scheduled pulls (pulls.rs), mock
 │   │   ├── bin/mock-windchill.rs # Stand-in Windchill for demos and tests (compose profile)
 │   │   ├── routes/
@@ -195,6 +196,10 @@ docker run --rm -v "$PWD/frontend:/app" -w /app node:22-alpine sh -c "npm ci && 
 - `GET /api/auth/config` (public) → `{ mode: "demo" }` or `{ mode: "entra", authority, client_id, tenant_id, scopes }`
 - `GET /api/me` → the acting/signed-in user `{ id, name, title, role }`
 - `GET /api/users` → `[{ id, name, title, role }]` (role `Engineer` | `Approver`); in entra mode only people who have signed in
+
+### Startup settings and rate limits
+- `SEED_DEMO=true|1|yes` seeds the HX-200 demo into a database with no tables of its own; unset/empty/false = start empty; other values fail startup. `.env.example` sets it to true; tests and `seed::run_seeder` are unaffected
+- Per person (actor id), in API memory: live Windchill calls (`/api/windchill/search`, `resolve`, `sync`, `pulls/preview`) `RATE_LIMIT_WINDCHILL_PER_MINUTE` (default 60) and uploads (`/api/imports/preview`, `/api/item-types/{slug}/import`, dry runs included) `RATE_LIMIT_IMPORTS_PER_MINUTE` (default 30); 0 = off, bad values fail startup; past it 429 `RATE_LIMITED` with `Retry-After` seconds. `main` adds `rate_limit::RateLimits` as an `Extension`; routers without one (tests, seeder) are unlimited
 
 ### Health & Search
 - `GET /api/health` → 200 `{ status: "ok", db: "ok" }`, or 503 `{ status: "error", db: "error" }` when the database doesn't answer within 3 s
@@ -375,7 +380,7 @@ scripts/restore.sh <dump-name> [--force]                   # restore (see docs/r
 }
 ```
 
-Status codes: 400 (malformed), 401 (`UNAUTHORIZED`, entra mode), 403 (`FORBIDDEN`), 404 (not found), 408 (`TIMEOUT`, over 30 s), 409 (conflict), 413 (`PAYLOAD_TOO_LARGE`, body over 1 MB; import 10 MB via `IMPORT_BODY_LIMIT`; attachments 25 MB via `ATTACHMENT_BODY_LIMIT`), 422 (validation), 500 (`INTERNAL_ERROR`, message always "Internal server error"), 502 (`WINDCHILL_UNAVAILABLE`), 503 (`SERVICE_UNAVAILABLE`, Entra keys unreachable)
+Status codes: 400 (malformed), 401 (`UNAUTHORIZED`, entra mode), 403 (`FORBIDDEN`), 404 (not found), 408 (`TIMEOUT`, over 30 s), 409 (conflict), 413 (`PAYLOAD_TOO_LARGE`, body over 1 MB; import 10 MB via `IMPORT_BODY_LIMIT`; attachments 25 MB via `ATTACHMENT_BODY_LIMIT`), 422 (validation), 429 (`RATE_LIMITED` + `Retry-After`), 500 (`INTERNAL_ERROR`, message always "Internal server error"), 502 (`WINDCHILL_UNAVAILABLE`), 503 (`SERVICE_UNAVAILABLE`, Entra keys unreachable)
 
 ## Decisions
 
@@ -452,6 +457,8 @@ Status codes: 400 (malformed), 401 (`UNAUTHORIZED`, entra mode), 403 (`FORBIDDEN
 | 2026-12-13 | Scheduled Windchill pulls live in the database (`windchill_pulls`), set up in the app; state is matched on each number's latest version in the app, not in the OData filter | Engineers add a set without an IT change; an OData `State` filter would pick older released iterations of parts now in work |
 | 2026-12-12 | Windchill is off unless `WINDCHILL_URL` is set; bad settings fail startup; the stand-in mock is a separate binary in the API image under a compose profile | Same pattern as `AUTH_MODE`; demos and CI exercise the real client code path |
 | 2026-12-13 | Hydration loads links, link targets, lookup chains and owner names for all requested records at once (`graph_engine::GraphCache`), then works lookups out in memory | The grid ran several queries per record (2,460 parts took 2.3 s); batched it takes about 0.06 s with identical output |
+| 2026-12-13 | Demo data is seeded only with `SEED_DEMO=true` (on in `.env.example`) | A first real deploy must not start with the HX-200 demo records; the demo still works from a copied `.env` |
+| 2026-12-13 | Rate limits are in-memory token buckets per person on live Windchill calls and imports only, not a proxy or Redis | One API process in the POC; these are the routes that cost Windchill or seconds of CPU; other routes are cheap |
 | 2026-12-13 | The API shuts down gracefully on SIGTERM/Ctrl+C (`stop_grace_period: 60s` in Compose) | A redeploy no longer cuts saves or imports off mid-transaction |
 | 2026-12-12 | Attachment bytes are stored in Postgres (`attachment_blobs`, deduplicated by SHA-256), not on a volume or object store | Backups, restore and the restore drill carry files with no extra step; an upload commits with its audit row; fine at POC sizes (25 MB cap), move to object storage if files grow large |
 | 2026-12-12 | Attachments belong to a revision and follow its lock: only Drafts change; revise copies them | Keeps invariant 4: a released revision's files are as fixed as its values |
