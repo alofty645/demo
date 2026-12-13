@@ -58,6 +58,8 @@ services:
       retries: 10
       start_period: 30s
     restart: unless-stopped
+    # On stop the API finishes requests in flight first; give imports time
+    stop_grace_period: 60s
 
   web:
     build:

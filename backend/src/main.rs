@@ -70,13 +70,48 @@ async fn main() -> anyhow::Result<()> {
     plm_api::routes::dashboards::reports::spawn_scheduler(pool.clone());
 
     // Build router
-    let app = build_router_with(pool, auth_mode, WindchillState(windchill));
+    let app = build_router_with(pool.clone(), auth_mode, WindchillState(windchill));
 
     // Start server
     let listener = tokio::net::TcpListener::bind(&bind_addr).await?;
     info!("Server listening on {}", bind_addr);
 
-    axum::serve(listener, app).await?;
+    // On Ctrl+C or SIGTERM (docker stop, a redeploy) stop taking new
+    // connections and let requests in flight finish, so nobody's save or
+    // import is cut off half way. Docker waits 10 s before it kills.
+    axum::serve(listener, app)
+        .with_graceful_shutdown(shutdown_signal())
+        .await?;
+    pool.close().await;
+    info!("Server stopped");
 
     Ok(())
+}
+
+async fn shutdown_signal() {
+    let ctrl_c = async {
+        if let Err(e) = tokio::signal::ctrl_c().await {
+            tracing::error!("Cannot listen for Ctrl+C: {e}");
+            std::future::pending::<()>().await;
+        }
+    };
+    #[cfg(unix)]
+    let terminate = async {
+        match tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate()) {
+            Ok(mut s) => {
+                s.recv().await;
+            }
+            Err(e) => {
+                tracing::error!("Cannot listen for SIGTERM: {e}");
+                std::future::pending::<()>().await;
+            }
+        }
+    };
+    #[cfg(not(unix))]
+    let terminate = std::future::pending::<()>();
+    tokio::select! {
+        _ = ctrl_c => {},
+        _ = terminate => {},
+    }
+    info!("Shutting down: finishing requests in flight");
 }
