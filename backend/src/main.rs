@@ -66,6 +66,9 @@ async fn main() -> anyhow::Result<()> {
         windchill::sync::spawn_scheduler(pool.clone(), wc.clone());
     }
 
+    // Scheduled reports on shared dashboards (kept in the app; no email yet)
+    plm_api::routes::dashboards::reports::spawn_scheduler(pool.clone());
+
     // Build router
     let app = build_router_with(pool, auth_mode, WindchillState(windchill));
 

@@ -19,10 +19,10 @@ use serde_json::{json, Value};
 use sqlx::{PgConnection, PgPool};
 use uuid::Uuid;
 
-use super::engine::{self, Columns, Schema};
+use super::engine::{self, check_filters, describe, parse_filters, Columns, Filter, Schema};
 use super::{
     chart_data, line_data, problem, resolve_tz, validate_chart, ChartInput, DashboardChart,
-    ReorderInput, CHART_COLUMNS, MAX_CHARTS,
+    ReorderInput, ValuesQuery, CHART_COLUMNS, MAX_CHARTS,
 };
 use crate::actor::Actor;
 use crate::audit::insert_outbox;
@@ -58,6 +58,10 @@ pub struct SharedChart {
     pub type_slug: String,
     pub type_name: String,
     pub type_icon: String,
+    /// The dashboard filters this chart's table applies
+    pub filters: Vec<Filter>,
+    /// Columns of dashboard filters this chart's table doesn't have
+    pub skipped_filters: Vec<String>,
     pub data: Value,
 }
 
@@ -65,6 +69,8 @@ pub struct SharedChart {
 pub struct SharedDashboard {
     #[serde(flatten)]
     pub info: DashboardInfo,
+    /// The dashboard filters asked for
+    pub filters: Vec<Filter>,
     pub charts: Vec<SharedChart>,
 }
 
@@ -89,8 +95,11 @@ pub struct SharedChartInput {
 }
 
 #[derive(Debug, Deserialize)]
-pub struct TzQuery {
+pub struct SharedQuery {
     pub tz: Option<String>,
+    /// Dashboard filters, a JSON list of [`engine::Filter`]; each applies to
+    /// the charts whose table has its column
+    pub filters: Option<String>,
 }
 
 fn clean_name(name: Option<&str>) -> AppResult<String> {
@@ -266,14 +275,80 @@ pub async fn create_dashboard(
     Ok(Json(info(&pool, id).await?))
 }
 
-/// `GET /api/dashboards/{id}?tz=` → the dashboard with every chart's numbers.
+/// `GET /api/dashboards/{id}?tz=&filters=` → the dashboard with every chart's numbers.
 pub async fn get_shared_dashboard(
     State(pool): State<PgPool>,
     Path(id): Path<Uuid>,
-    Query(query): Query<TzQuery>,
+    Query(query): Query<SharedQuery>,
 ) -> AppResult<Json<SharedDashboard>> {
-    let info = info(&pool, id).await?;
     let tz = resolve_tz(&pool, query.tz.as_deref()).await?;
+    let filters = query_filters(query.filters.as_deref())?;
+    Ok(Json(build(&pool, id, &tz, &filters).await?))
+}
+
+/// Dashboard filters from the query string (not yet checked against tables).
+pub(crate) fn query_filters(raw: Option<&str>) -> AppResult<Vec<Filter>> {
+    let Some(raw) = raw.filter(|r| !r.trim().is_empty()) else {
+        return Ok(Vec::new());
+    };
+    let value: Value = serde_json::from_str(raw)
+        .map_err(|_| AppError::field("filters", "Filters must be a JSON list"))?;
+    parse_filters(&value).map_err(|m| AppError::field("filters", m))
+}
+
+/// The dashboard filters one table applies, and the columns it skips.
+pub(crate) type TableFilters = (Vec<Filter>, Vec<String>);
+
+/// Which of the dashboard filters a table can apply: a filter applies where
+/// the table has a column with that key (its own, or a link path), and is
+/// skipped elsewhere. A filter no chart's table can apply is refused.
+pub(crate) fn split_filters(
+    schemas: &[(&str, &Schema)],
+    filters: &[Filter],
+) -> AppResult<HashMap<String, TableFilters>> {
+    let mut out: HashMap<String, TableFilters> = schemas
+        .iter()
+        .map(|(slug, _)| (slug.to_string(), (Vec::new(), Vec::new())))
+        .collect();
+    for f in filters {
+        let mut used = false;
+        let mut first_error = None;
+        for (slug, schema) in schemas {
+            let entry = out.get_mut(*slug).expect("every slug has an entry");
+            match check_filters(schema, std::slice::from_ref(f)) {
+                Ok(mut checked) => {
+                    used = true;
+                    entry.0.append(&mut checked);
+                }
+                Err(m) => {
+                    if describe(schema, &f.column).is_ok() && first_error.is_none() {
+                        first_error = Some(m);
+                    }
+                    entry.1.push(f.column.clone());
+                }
+            }
+        }
+        if !used && !schemas.is_empty() {
+            return Err(AppError::field(
+                "filters",
+                first_error.unwrap_or_else(|| {
+                    format!("No chart on this dashboard has a '{}' column", f.column)
+                }),
+            ));
+        }
+    }
+    Ok(out)
+}
+
+/// The dashboard with every chart worked out over the records `filters` keep
+/// (each filter only on the tables that have its column).
+pub async fn build(
+    pool: &PgPool,
+    id: Uuid,
+    tz: &str,
+    filters: &[Filter],
+) -> AppResult<SharedDashboard> {
+    let info = info(pool, id).await?;
 
     let rows: Vec<(DashboardChart, String)> = {
         let charts = sqlx::query_as::<_, DashboardChart>(&format!(
@@ -281,13 +356,13 @@ pub async fn get_shared_dashboard(
             CHART_COLUMNS
         ))
         .bind(id)
-        .fetch_all(&pool)
+        .fetch_all(pool)
         .await?;
         let slugs: HashMap<Uuid, String> = sqlx::query_as::<_, (Uuid, String)>(
             "SELECT id, slug FROM item_types WHERE id = ANY($1)",
         )
         .bind(charts.iter().map(|c| c.item_type_id).collect::<Vec<_>>())
-        .fetch_all(&pool)
+        .fetch_all(pool)
         .await?
         .into_iter()
         .collect();
@@ -309,50 +384,111 @@ pub async fn get_shared_dashboard(
             })
             .push(i);
     }
-    let mut data: Vec<Option<(String, String, String, Value)>> =
-        (0..rows.len()).map(|_| None).collect();
-    for slug in order {
-        let item_type = get_item_type_by_slug(&pool, &slug).await?;
-        let schema = Schema::load(&pool, item_type.id).await?;
-        let records = engine::load_records(&pool, &item_type, schema.fields()).await?;
-        let mut columns = Columns::new(&pool, &schema, &records);
-        let all = match columns.filter(&[]).await? {
-            Ok(all) => all,
-            Err(m) => return Err(AppError::Internal(anyhow::anyhow!(m))),
-        };
-        for &i in &by_table[&slug] {
-            let chart = &rows[i].0;
+    let mut tables = Vec::with_capacity(order.len());
+    for slug in &order {
+        let item_type = get_item_type_by_slug(pool, slug).await?;
+        let schema = Schema::load(pool, item_type.id).await?;
+        tables.push((item_type, schema));
+    }
+    let split = split_filters(
+        &tables
+            .iter()
+            .map(|(t, s)| (t.slug.as_str(), s))
+            .collect::<Vec<_>>(),
+        filters,
+    )?;
+
+    let mut data: Vec<Option<SharedChart>> = (0..rows.len()).map(|_| None).collect();
+    let mut rows: Vec<Option<DashboardChart>> = rows.into_iter().map(|(c, _)| Some(c)).collect();
+    for (item_type, schema) in &tables {
+        let (applied, skipped) = &split[&item_type.slug];
+        let records = engine::load_records(pool, item_type, schema.fields()).await?;
+        let mut columns = Columns::new(pool, schema, &records);
+        let shown = columns
+            .filter(applied)
+            .await?
+            .map_err(|m| AppError::field("filters", m))?;
+        let codes: Option<Vec<String>> =
+            (!applied.is_empty()).then(|| shown.iter().map(|r| r.code.clone()).collect());
+        for &i in &by_table[&item_type.slug] {
+            let chart = rows[i].take().expect("each chart is worked out once");
             let value = if chart.kind == "line" {
-                line_data(&pool, item_type.id, &chart.config, None, &tz).await?
+                line_data(pool, item_type.id, &chart.config, codes.as_deref(), tz).await?
             } else {
-                match chart_data(&mut columns, &all, &chart.kind, &chart.config).await? {
+                match chart_data(&mut columns, &shown, &chart.kind, &chart.config).await? {
                     Ok(v) => v,
                     Err(message) => problem(&message),
                 }
             };
-            data[i] = Some((
-                item_type.slug.clone(),
-                item_type.name.clone(),
-                item_type.icon.clone(),
-                value,
-            ));
+            data[i] = Some(SharedChart {
+                chart,
+                type_slug: item_type.slug.clone(),
+                type_name: item_type.name.clone(),
+                type_icon: item_type.icon.clone(),
+                filters: applied.clone(),
+                skipped_filters: skipped.clone(),
+                data: value,
+            });
         }
     }
 
-    let charts = rows
-        .into_iter()
-        .zip(data)
-        .filter_map(|((chart, _), d)| {
-            d.map(|(type_slug, type_name, type_icon, data)| SharedChart {
-                chart,
-                type_slug,
-                type_name,
-                type_icon,
-                data,
-            })
-        })
-        .collect();
-    Ok(Json(SharedDashboard { info, charts }))
+    Ok(SharedDashboard {
+        info,
+        filters: filters.to_vec(),
+        charts: data.into_iter().flatten().collect(),
+    })
+}
+
+/// `GET /api/dashboards/{id}/values?column=`: the values a column holds across
+/// every table on the dashboard that has it, merged by key, for picking
+/// dashboard filter values.
+pub async fn dashboard_values(
+    State(pool): State<PgPool>,
+    Path(id): Path<Uuid>,
+    Query(query): Query<ValuesQuery>,
+) -> AppResult<Json<Value>> {
+    info(&pool, id).await?;
+    let slugs: Vec<String> = sqlx::query_scalar(
+        r#"SELECT t.slug FROM dashboard_charts c JOIN item_types t ON t.id = c.item_type_id
+           WHERE c.dashboard_id = $1 GROUP BY t.slug ORDER BY min(c.position)"#,
+    )
+    .bind(id)
+    .fetch_all(&pool)
+    .await?;
+    let mut merged: Vec<(Value, Value, u64)> = Vec::new();
+    let mut first_error = None;
+    let mut found = false;
+    for slug in slugs {
+        match super::values_of(&pool, &slug, &query).await {
+            Ok(values) => {
+                found = true;
+                for v in values {
+                    let count = v["count"].as_u64().unwrap_or(0);
+                    match merged.iter_mut().find(|m| m.0 == v["key"]) {
+                        Some(m) => m.2 += count,
+                        None => merged.push((v["key"].clone(), v["label"].clone(), count)),
+                    }
+                }
+            }
+            Err(e @ AppError::Validation(_)) => {
+                first_error.get_or_insert(e);
+            }
+            Err(e) => return Err(e),
+        }
+    }
+    if !found {
+        return Err(first_error.unwrap_or_else(|| {
+            AppError::field("column", "No chart on this dashboard has that column")
+        }));
+    }
+    // Blank last, as on a table's own values list
+    merged.sort_by_key(|m| m.0.is_null());
+    Ok(Json(Value::Array(
+        merged
+            .into_iter()
+            .map(|(key, label, count)| json!({ "key": key, "label": label, "count": count }))
+            .collect(),
+    )))
 }
 
 /// `PATCH /api/dashboards/{id}` `{ name?, description? }`

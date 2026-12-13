@@ -1,8 +1,17 @@
 import { useMemo, useState } from 'react'
-import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
+import { keepPreviousData, useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { Link, useNavigate, useParams } from 'react-router-dom'
 import { toast } from 'sonner'
-import { ArrowLeft, BarChart3, FileDown, LayoutDashboard, Pencil, Plus, Trash2 } from 'lucide-react'
+import {
+  ArrowLeft,
+  BarChart3,
+  CalendarClock,
+  FileDown,
+  LayoutDashboard,
+  Pencil,
+  Plus,
+  Trash2,
+} from 'lucide-react'
 import {
   addSharedChart,
   deleteSharedChart,
@@ -22,21 +31,15 @@ import {
   DialogTitle,
 } from '@/components/ui/dialog'
 import { ChartCard } from '@/components/dashboard/DashboardView'
+import { useDashboardFilters } from '@/lib/dashboardFilters'
+import { SourceFilterChips } from '@/components/dashboard/Filters'
+import { useSharedSource } from '@/lib/filterSource'
+import { ReportsDialog } from '@/components/dashboard/ReportsDialog'
 import { ChartDialog } from '@/components/dashboard/ChartDialog'
 import { DashboardDetailsDialog } from '@/components/dashboard/SharedDashboardDialogs'
 import { tableIcon } from '@/lib/tableIcons'
-
-/** Save the page as PDF through the browser's print dialog, named after the dashboard. */
-function printToPdf(name: string) {
-  const before = document.title
-  document.title = name
-  const restore = () => {
-    document.title = before
-    window.removeEventListener('afterprint', restore)
-  }
-  window.addEventListener('afterprint', restore)
-  window.print()
-}
+import { describeFilter } from '@/lib/dashboard'
+import { printToPdf, skippedNote } from '@/lib/sharedDashboard'
 
 /** A shared dashboard: charts from several tables on one page. */
 export function SharedDashboardView() {
@@ -50,12 +53,24 @@ export function SharedDashboardView() {
     chart: SharedChartWithData | null
   } | null>(null)
 
+  const [reportsOpen, setReportsOpen] = useState(false)
+  const [filters, setFilters] = useDashboardFilters()
+
   const { data, isLoading, isError, error } = useQuery({
-    queryKey: ['sharedDashboard', id],
-    queryFn: () => getSharedDashboard(id),
+    queryKey: ['sharedDashboard', id, filters],
+    queryFn: () => getSharedDashboard(id, filters),
+    placeholderData: keepPreviousData,
   })
   const { data: itemTypes = [] } = useQuery({ queryKey: ['itemTypes'], queryFn: listItemTypes })
   const typeBySlug = useMemo(() => new Map(itemTypes.map((t) => [t.slug, t])), [itemTypes])
+  const dashboardTables = useMemo(
+    () =>
+      (data?.tables ?? [])
+        .map((t) => typeBySlug.get(t.slug))
+        .filter((t): t is ItemTypeWithFields => !!t),
+    [data?.tables, typeBySlug]
+  )
+  const filterSource = useSharedSource(id, dashboardTables, itemTypes)
 
   const refresh = () => {
     queryClient.invalidateQueries({ queryKey: ['sharedDashboard', id] })
@@ -115,6 +130,11 @@ export function SharedDashboardView() {
     return (
       <div className="p-6 space-y-2">
         <p className="text-destructive">Couldn't load the dashboard: {(error as Error)?.message}</p>
+        {filters.length > 0 && (
+          <button className="text-sm underline mr-4" onClick={() => setFilters([])}>
+            Clear the filters
+          </button>
+        )}
         <Link to="/dashboards" className="text-sm underline">
           All dashboards
         </Link>
@@ -137,6 +157,9 @@ export function SharedDashboardView() {
         onEdit={() => setBuilder({ itemType, chart })}
         onDelete={() => remove.mutate(chart)}
         onMove={(dir) => move.mutate({ from: i, to: i + dir })}
+        dashboardFilters={chart.filters}
+        onFilter={(add) => setFilters([...filters, ...add])}
+        note={skippedNote(chart, filterSource.nameOf)}
       />
     )
   }
@@ -159,9 +182,15 @@ export function SharedDashboardView() {
           {data.description && <p className="text-sm text-muted-foreground">{data.description}</p>}
           <p className="text-xs text-muted-foreground mt-1 hidden print:block">
             Printed {new Date().toLocaleString()}
+            {filters.length > 0 &&
+              ` · ${filters.map((f) => describeFilter(filterSource.nameOf, f)).join(' · ')}`}
           </p>
         </div>
         <div className="flex items-center gap-2 shrink-0 print:hidden">
+          <Button size="sm" variant="outline" onClick={() => setReportsOpen(true)}>
+            <CalendarClock className="h-4 w-4 mr-1" />
+            Reports
+          </Button>
           <Button size="sm" variant="outline" onClick={() => printToPdf(data.name)}>
             <FileDown className="h-4 w-4 mr-1" />
             Save as PDF
@@ -186,6 +215,17 @@ export function SharedDashboardView() {
           </Button>
         </div>
       </div>
+
+      {charts.length > 0 && (
+        <div className="px-6 pt-3 print:hidden">
+          <SourceFilterChips
+            source={filterSource}
+            filters={filters}
+            onChange={setFilters}
+            addLabel={filters.length ? 'Add filter' : 'Filter dashboard'}
+          />
+        </div>
+      )}
 
       <div className="p-4 space-y-4">
         {charts.length === 0 ? (
@@ -260,6 +300,13 @@ export function SharedDashboardView() {
         />
       )}
       <DashboardDetailsDialog open={renaming} onOpenChange={setRenaming} dashboard={data} />
+      <ReportsDialog
+        open={reportsOpen}
+        onOpenChange={setReportsOpen}
+        dashboardId={id}
+        filters={filters}
+        nameOf={filterSource.nameOf}
+      />
     </div>
   )
 }

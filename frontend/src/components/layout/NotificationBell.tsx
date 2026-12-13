@@ -1,7 +1,7 @@
 import { useState } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { useNavigate } from 'react-router-dom'
-import { AlertTriangle, Bell, CheckCircle2, Clock, Inbox, XCircle } from 'lucide-react'
+import { AlertTriangle, Bell, CheckCircle2, Clock, FileText, Inbox, XCircle } from 'lucide-react'
 import { listNotifications, markAllNotificationsRead, markNotificationRead } from '@/api/client'
 import type { AppNotification, NotificationKind } from '@/api/types'
 import { Button } from '@/components/ui/button'
@@ -16,10 +16,16 @@ const KIND_ICON: Record<NotificationKind, { icon: typeof Bell; className: string
   approved: { icon: CheckCircle2, className: 'text-success' },
   rejected: { icon: XCircle, className: 'text-destructive' },
   suspect: { icon: AlertTriangle, className: 'text-warning' },
+  report_ready: { icon: FileText, className: 'text-info' },
 }
 
-/** Where a notification leads: the approval review, or the record itself for suspect links. */
+/** Where a notification leads: the approval review, the record itself for suspect links, or a kept report. */
 function target(n: AppNotification): string | null {
+  if (n.kind === 'report_ready') {
+    return n.snapshot_id && n.dashboard_id
+      ? `/dashboards/${n.dashboard_id}/reports/${n.snapshot_id}`
+      : null
+  }
   if (!n.item_id) return null
   if (n.kind === 'suspect') {
     return n.type_slug ? `/t/${n.type_slug}?view=table&item=${n.item_id}` : null
