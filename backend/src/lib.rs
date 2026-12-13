@@ -146,6 +146,11 @@ pub fn build_router_full(
             "/api/item-types/{slug}/fields",
             post(routes::item_types::create_field),
         )
+        // The caller's table design draft (columns, rules, owner, flow)
+        .route(
+            "/api/item-types/{slug}/draft",
+            post(routes::item_types::open_table_draft),
+        )
         .route(
             "/api/item-types/{slug}/fields/{field_id}",
             patch(routes::item_types::update_field).delete(routes::item_types::delete_field),
@@ -211,6 +216,7 @@ pub fn build_router_full(
         )
         // Design drafts: review and decide changes to tables and dashboards
         .route("/api/design-drafts", get(routes::design::list_drafts))
+        .route("/api/design-audit", get(routes::design::list_design_audit))
         .route("/api/design-drafts/{id}", get(routes::design::get_draft))
         .route(
             "/api/design-drafts/{id}/submit",

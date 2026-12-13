@@ -1,13 +1,14 @@
 use axum::{
-    extract::{Path, State},
-    Json,
+    extract::{Path, Query, State},
+    Extension, Json,
 };
-use sqlx::PgPool;
+use sqlx::{PgConnection, PgPool};
 use uuid::Uuid;
 
 use crate::actor::Actor;
 use crate::audit::insert_outbox;
-use crate::data_quality;
+use crate::design::table::{self, TableOp};
+use crate::design::{self, DesignPolicy, DraftInfo, DraftParam, OpenDraftInfo, Target};
 use crate::error::{AppError, AppResult};
 use crate::models::*;
 use crate::routes::items::hydrate::{get_fields_for_type, get_item_type_by_slug};
@@ -23,30 +24,83 @@ pub async fn list_item_types(
     .fetch_all(&pool)
     .await?;
 
+    let mut conn = pool.acquire().await?;
     let mut result = Vec::with_capacity(item_types.len());
     for item_type in item_types {
-        result.push(with_fields(&pool, item_type).await?);
+        result.push(with_fields(&mut conn, item_type).await?);
     }
 
     Ok(Json(result))
 }
 
+/// A table with its fields; `open_draft` names someone's open table design
+/// draft. `?draft=` shows that draft's columns and owner (and adds `draft`).
+#[derive(Debug, serde::Serialize)]
+pub struct ItemTypeView {
+    #[serde(flatten)]
+    pub item_type: ItemTypeWithFields,
+    pub open_draft: Option<OpenDraftInfo>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub draft: Option<DraftInfo>,
+}
+
 pub async fn get_item_type(
     State(pool): State<PgPool>,
     Path(slug): Path<String>,
-) -> AppResult<Json<ItemTypeWithFields>> {
+    Query(dq): DraftParam,
+) -> AppResult<Json<ItemTypeView>> {
     let item_type = get_item_type_by_slug(&pool, &slug).await?;
-    Ok(Json(with_fields(&pool, item_type).await?))
+    let mut tx = pool.begin().await?;
+    let target = Target::Table(item_type.id);
+    let open_draft = design::open_draft_info(&mut tx, target).await?;
+    let draft = match dq.draft {
+        Some(_) => {
+            let (_, d) = design::read_scope(&mut tx, &dq, target).await?;
+            match d {
+                Some(d) => Some(design::draft_info(&mut tx, &d).await?),
+                None => None,
+            }
+        }
+        None => None,
+    };
+    table::apply_read_draft(&mut tx, &dq, item_type.id).await?;
+    // Re-read: a draft may change the owner or label column
+    let item_type = get_item_type_by_slug(&mut *tx, &slug).await?;
+    let view = with_fields(&mut tx, item_type).await?;
+    tx.rollback().await?;
+    Ok(Json(ItemTypeView {
+        item_type: view,
+        open_draft,
+        draft,
+    }))
+}
+
+/// `POST /api/item-types/{slug}/draft`: the caller's open table design draft,
+/// opened if there is none (409 `DRAFT_OPEN` when someone else has one).
+pub async fn open_table_draft(
+    State(pool): State<PgPool>,
+    actor: Actor,
+    Path(slug): Path<String>,
+) -> AppResult<Json<DraftInfo>> {
+    let item_type = get_item_type_by_slug(&pool, &slug).await?;
+    let mut tx = pool.begin().await?;
+    let draft = design::open_draft(&mut tx, Target::Table(item_type.id), &actor).await?;
+    let info = design::draft_info(&mut tx, &draft).await?;
+    tx.commit().await?;
+    Ok(Json(info))
 }
 
 /// A table with its ordered fields and its count of current records.
-async fn with_fields(pool: &PgPool, item_type: ItemType) -> AppResult<ItemTypeWithFields> {
-    let fields = get_fields_for_type(pool, item_type.id).await?;
+async fn with_fields(
+    conn: &mut PgConnection,
+    item_type: ItemType,
+) -> AppResult<ItemTypeWithFields> {
+    let fields = get_fields_for_type(&mut *conn, item_type.id).await?;
     let item_count: i64 = sqlx::query_scalar(
         "SELECT COUNT(*) FROM items WHERE item_type_id = $1 AND is_latest = true",
     )
     .bind(item_type.id)
-    .fetch_one(pool)
+    .fetch_one(&mut *conn)
     .await?;
     Ok(ItemTypeWithFields {
         item_type,
@@ -204,42 +258,54 @@ pub async fn create_item_type(
 
 pub async fn create_field(
     State(pool): State<PgPool>,
+    Extension(policy): Extension<DesignPolicy>,
     Path(slug): Path<String>,
-    _actor: Actor,
+    Query(dq): DraftParam,
+    actor: Actor,
     Json(input): Json<CreateFieldDefinition>,
 ) -> AppResult<Json<FieldWithViolations>> {
     let item_type = get_item_type_by_slug(&pool, &slug).await?;
     crate::windchill::ensure_writable(&item_type)?;
+    let op = TableOp::AddField {
+        id: Uuid::now_v7(),
+        input,
+    };
+    let written = table::write(&pool, policy, &dq, item_type.id, &actor, op).await?;
+    Ok(Json(written.fields.into_iter().next().ok_or_else(
+        || AppError::Internal(anyhow::anyhow!("column was not added")),
+    )?))
+}
 
-    let mut tx = pool.begin().await?;
-
-    let max_order: Option<i32> = sqlx::query_scalar(
-        "SELECT MAX(display_order) FROM field_definitions WHERE item_type_id = $1",
+/// Add a column at the end of the table (in the caller's transaction); the
+/// first text column becomes the table's label when none is set.
+pub(crate) async fn add_field_tx(
+    conn: &mut PgConnection,
+    item_type_id: Uuid,
+    input: CreateFieldDefinition,
+    id: Uuid,
+) -> AppResult<FieldDefinition> {
+    let (max_order, label_field_key): (Option<i32>, Option<String>) = sqlx::query_as(
+        "SELECT (SELECT MAX(display_order) FROM field_definitions WHERE item_type_id = $1), \
+                (SELECT label_field_key FROM item_types WHERE id = $1)",
     )
-    .bind(item_type.id)
-    .fetch_one(&mut *tx)
+    .bind(item_type_id)
+    .fetch_one(&mut *conn)
     .await?;
-
     let display_order = input
         .display_order
         .unwrap_or_else(|| max_order.unwrap_or(-1) + 1);
 
-    let field = create_field_internal(&mut tx, item_type.id, input, display_order).await?;
+    let field = create_field_with_id(conn, item_type_id, input, display_order, id).await?;
 
     // Update label_field_key if this is the first text field and none is set
-    if item_type.label_field_key.is_none() && field.data_type == "text" {
+    if label_field_key.is_none() && field.data_type == "text" {
         sqlx::query("UPDATE item_types SET label_field_key = $1 WHERE id = $2")
             .bind(&field.key)
-            .bind(item_type.id)
-            .execute(&mut *tx)
+            .bind(item_type_id)
+            .execute(&mut *conn)
             .await?;
     }
-
-    tx.commit().await?;
-
-    // A new column has no data yet unless it is a required one; report anyway
-    let violations = data_quality::count_field_violations(&pool, item_type.id, &field.key).await?;
-    Ok(Json(FieldWithViolations { field, violations }))
+    Ok(field)
 }
 
 /// Change a field's rules or required flag. Rules may be added over data
@@ -247,21 +313,35 @@ pub async fn create_field(
 /// "allow multiple" while records hold several links is a 409.
 pub async fn update_field(
     State(pool): State<PgPool>,
+    Extension(policy): Extension<DesignPolicy>,
     Path((slug, field_id)): Path<(String, Uuid)>,
-    _actor: Actor,
+    Query(dq): DraftParam,
+    actor: Actor,
     Json(input): Json<UpdateFieldDefinition>,
 ) -> AppResult<Json<FieldWithViolations>> {
     let item_type = get_item_type_by_slug(&pool, &slug).await?;
     crate::windchill::ensure_writable(&item_type)?;
+    let op = TableOp::UpdateField { field_id, input };
+    let written = table::write(&pool, policy, &dq, item_type.id, &actor, op).await?;
+    Ok(Json(written.fields.into_iter().next().ok_or_else(
+        || AppError::Internal(anyhow::anyhow!("column was not changed")),
+    )?))
+}
 
-    let mut tx = pool.begin().await?;
+/// [`update_field`] in the caller's transaction.
+pub(crate) async fn update_field_tx(
+    conn: &mut PgConnection,
+    item_type_id: Uuid,
+    field_id: Uuid,
+    input: UpdateFieldDefinition,
+) -> AppResult<FieldDefinition> {
     let field = sqlx::query_as::<_, FieldDefinition>(&format!(
         "SELECT {} FROM field_definitions WHERE id = $1 AND item_type_id = $2 FOR UPDATE",
         FIELD_COLUMNS
     ))
     .bind(field_id)
-    .bind(item_type.id)
-    .fetch_optional(&mut *tx)
+    .bind(item_type_id)
+    .fetch_optional(&mut *conn)
     .await?
     .ok_or_else(|| AppError::NotFound("Field not found".to_string()))?;
 
@@ -284,8 +364,8 @@ pub async fn update_field(
             schema_validator::validate_field_config(
                 &field.data_type,
                 &serde_json::Value::Object(merged),
-                item_type.id,
-                &mut tx,
+                item_type_id,
+                &mut *conn,
             )
             .await?
         }
@@ -316,9 +396,9 @@ pub async fn update_field(
                GROUP BY l.source_item_id, i.item_code HAVING COUNT(*) > 1
                ORDER BY i.item_code LIMIT 1"#,
         )
-        .bind(item_type.id)
+        .bind(item_type_id)
         .bind(&field.key)
-        .fetch_optional(&mut *tx)
+        .fetch_optional(&mut *conn)
         .await?;
         if let Some(code) = crowded {
             return Err(AppError::Conflict(format!(
@@ -333,35 +413,41 @@ pub async fn update_field(
         .bind(&config)
         .bind(is_required)
         .bind(field.id)
-        .execute(&mut *tx)
+        .execute(&mut *conn)
         .await?;
 
     insert_outbox(
-        &mut tx,
+        &mut *conn,
         "item_type",
-        item_type.id,
+        item_type_id,
         "FIELD_UPDATED",
         serde_json::json!({ "field_key": field.key, "config": config, "is_required": is_required }),
     )
     .await?;
-    tx.commit().await?;
-
-    let violations = data_quality::count_field_violations(&pool, item_type.id, &field.key).await?;
-    Ok(Json(FieldWithViolations {
-        field: FieldDefinition {
-            config,
-            is_required,
-            ..field
-        },
-        violations,
-    }))
+    Ok(FieldDefinition {
+        config,
+        is_required,
+        ..field
+    })
 }
 
 pub(crate) async fn create_field_internal(
-    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    conn: &mut PgConnection,
     item_type_id: Uuid,
     input: CreateFieldDefinition,
     display_order: i32,
+) -> AppResult<FieldDefinition> {
+    create_field_with_id(conn, item_type_id, input, display_order, Uuid::now_v7()).await
+}
+
+/// [`create_field_internal`] with a chosen id (a design draft keeps the id it
+/// first gave a new column, so later edits in the draft can name it).
+pub(crate) async fn create_field_with_id(
+    conn: &mut PgConnection,
+    item_type_id: Uuid,
+    input: CreateFieldDefinition,
+    display_order: i32,
+    id: Uuid,
 ) -> AppResult<FieldDefinition> {
     let key = to_key(&input.name);
 
@@ -424,11 +510,9 @@ pub(crate) async fn create_field_internal(
         &input.data_type,
         &input.config,
         item_type_id,
-        &mut *tx,
+        &mut *conn,
     )
     .await?;
-
-    let id = Uuid::now_v7();
 
     sqlx::query(
         r#"INSERT INTO field_definitions (id, item_type_id, name, key, data_type, config, is_required, display_order)
@@ -442,7 +526,7 @@ pub(crate) async fn create_field_internal(
     .bind(&config)
     .bind(input.is_required)
     .bind(display_order)
-    .execute(&mut **tx)
+    .execute(&mut *conn)
     .await
     .map_err(|e| {
         if let sqlx::Error::Database(ref db_err) = e {
@@ -454,7 +538,7 @@ pub(crate) async fn create_field_internal(
     })?;
 
     insert_outbox(
-        tx,
+        conn,
         "item_type",
         item_type_id,
         "FIELD_ADDED",
@@ -476,24 +560,36 @@ pub(crate) async fn create_field_internal(
 
 pub async fn delete_field(
     State(pool): State<PgPool>,
+    Extension(policy): Extension<DesignPolicy>,
     Path((slug, field_id)): Path<(String, Uuid)>,
-    _actor: Actor,
+    Query(dq): DraftParam,
+    actor: Actor,
 ) -> AppResult<axum::http::StatusCode> {
     let item_type = get_item_type_by_slug(&pool, &slug).await?;
     crate::windchill::ensure_writable(&item_type)?;
+    let op = TableOp::DeleteField { field_id };
+    table::write(&pool, policy, &dq, item_type.id, &actor, op).await?;
+    Ok(axum::http::StatusCode::NO_CONTENT)
+}
 
-    // The "in use" checks and the delete run in one transaction under the
-    // table's lock, so a create or import can't add a value in between.
-    let mut tx = pool.begin().await?;
-    crate::data_quality::lock_item_type(&mut tx, item_type.id).await?;
+/// Remove a column (in the caller's transaction): refused (409) while records
+/// hold values or links in it, or a lookup or calculated column uses it. The
+/// checks and the delete run under the table's lock, so a create or import
+/// can't add a value in between.
+pub(crate) async fn delete_field_tx(
+    conn: &mut PgConnection,
+    item_type_id: Uuid,
+    field_id: Uuid,
+) -> AppResult<FieldDefinition> {
+    crate::data_quality::lock_item_type(conn, item_type_id).await?;
 
     let field = sqlx::query_as::<_, FieldDefinition>(&format!(
         "SELECT {} FROM field_definitions WHERE id = $1 AND item_type_id = $2 FOR UPDATE",
         FIELD_COLUMNS
     ))
     .bind(field_id)
-    .bind(item_type.id)
-    .fetch_optional(&mut *tx)
+    .bind(item_type_id)
+    .fetch_optional(&mut *conn)
     .await?
     .ok_or_else(|| AppError::NotFound("Field not found".to_string()))?;
 
@@ -506,9 +602,9 @@ pub async fn delete_field(
             AND properties->>$2 IS NOT NULL
         )"#,
     )
-    .bind(item_type.id)
+    .bind(item_type_id)
     .bind(&field.key)
-    .fetch_one(&mut *tx)
+    .fetch_one(&mut *conn)
     .await?;
 
     if has_values {
@@ -525,9 +621,9 @@ pub async fn delete_field(
             WHERE i.item_type_id = $1 AND il.source_field_key = $2
         )"#,
     )
-    .bind(item_type.id)
+    .bind(item_type_id)
     .bind(&field.key)
-    .fetch_one(&mut *tx)
+    .fetch_one(&mut *conn)
     .await?;
 
     if has_links {
@@ -548,9 +644,9 @@ pub async fn delete_field(
         )"#,
     )
     .bind(&field.key)
-    .bind(item_type.id)
-    .bind(item_type.id)
-    .fetch_one(&mut *tx)
+    .bind(item_type_id)
+    .bind(item_type_id)
+    .fetch_one(&mut *conn)
     .await?;
 
     if has_lookups {
@@ -564,9 +660,9 @@ pub async fn delete_field(
            WHERE item_type_id = $1 AND data_type = 'formula' AND config->'refs' ? $2
            LIMIT 1"#,
     )
-    .bind(item_type.id)
+    .bind(item_type_id)
     .bind(&field.key)
-    .fetch_optional(&mut *tx)
+    .fetch_optional(&mut *conn)
     .await?;
     if let Some(name) = formula {
         return Err(AppError::Conflict(format!(
@@ -576,22 +672,20 @@ pub async fn delete_field(
     }
 
     sqlx::query("DELETE FROM field_definitions WHERE id = $1")
-        .bind(field_id)
-        .execute(&mut *tx)
+        .bind(field.id)
+        .execute(&mut *conn)
         .await?;
 
     insert_outbox(
-        &mut tx,
+        &mut *conn,
         "item_type",
-        item_type.id,
+        item_type_id,
         "FIELD_REMOVED",
         serde_json::json!({ "field_key": field.key }),
     )
     .await?;
 
-    tx.commit().await?;
-
-    Ok(axum::http::StatusCode::NO_CONTENT)
+    Ok(field)
 }
 
 fn to_slug(name: &str) -> String {
@@ -605,7 +699,7 @@ fn to_slug(name: &str) -> String {
         .join("-")
 }
 
-fn to_key(name: &str) -> String {
+pub(crate) fn to_key(name: &str) -> String {
     name.to_lowercase()
         .chars()
         .map(|c| if c.is_alphanumeric() { c } else { '_' })

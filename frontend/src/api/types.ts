@@ -78,6 +78,32 @@ export interface ItemTypeWithFields extends ItemType {
   item_count: number
 }
 
+/** A table as `GET /api/item-types/{slug}` returns it: who has a table design
+ * draft open, and with `?draft=` that draft's summary. */
+export interface ItemTypeView extends ItemTypeWithFields {
+  open_draft?: OpenDraftInfo | null
+  draft?: DraftInfo
+}
+
+/** One published design change: what changed, who proposed and approved it. */
+export interface DesignAuditRow {
+  id: string
+  draft_id: string | null
+  target_kind: 'table' | 'table_dashboard' | 'dashboard'
+  target_name: string
+  type_slug: string | null
+  dashboard_id: string | null
+  element: string
+  element_key: string | null
+  element_name: string
+  action: 'add' | 'change' | 'remove'
+  before: unknown
+  after: unknown
+  proposed_by: string
+  approved_by: string
+  published_at: string
+}
+
 export interface HydratedLink {
   link_id: string
   target_id: string

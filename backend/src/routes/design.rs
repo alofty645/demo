@@ -435,3 +435,56 @@ pub async fn put_dashboard_flow(
     tx.commit().await?;
     Ok(Json(out))
 }
+
+#[derive(Debug, Deserialize)]
+pub struct AuditQuery {
+    /// A table's slug: its design changes and its Dashboard tab's
+    pub item_type: Option<String>,
+    pub dashboard: Option<Uuid>,
+    pub limit: Option<i64>,
+}
+
+/// One published design change: who proposed it and who approved it.
+#[derive(Debug, Serialize, sqlx::FromRow)]
+pub struct DesignAuditRow {
+    pub id: Uuid,
+    pub draft_id: Option<Uuid>,
+    pub target_kind: String,
+    pub target_name: String,
+    pub type_slug: Option<String>,
+    pub dashboard_id: Option<Uuid>,
+    pub element: String,
+    pub element_key: Option<String>,
+    pub element_name: String,
+    pub action: String,
+    pub before: Option<Value>,
+    pub after: Option<Value>,
+    pub proposed_by: String,
+    pub approved_by: String,
+    pub published_at: DateTime<Utc>,
+}
+
+/// `GET /api/design-audit?item_type=<slug>&dashboard=<id>&limit=` → published
+/// design changes, newest first (max 500, default 200).
+pub async fn list_design_audit(
+    State(pool): State<PgPool>,
+    Query(q): Query<AuditQuery>,
+) -> AppResult<Json<Vec<DesignAuditRow>>> {
+    let limit = q.limit.unwrap_or(200).clamp(1, 500);
+    let rows = sqlx::query_as::<_, DesignAuditRow>(
+        r#"SELECT a.id, a.draft_id, a.target_kind, a.target_name, t.slug AS type_slug,
+                  a.dashboard_id, a.element, a.element_key, a.element_name, a.action, a.before,
+                  a.after, a.proposed_by, a.approved_by, a.published_at
+           FROM design_audit a LEFT JOIN item_types t ON t.id = a.item_type_id
+           WHERE ($1::text IS NULL OR t.slug = $1)
+             AND ($2::uuid IS NULL OR a.dashboard_id = $2)
+           ORDER BY a.published_at DESC, a.id DESC
+           LIMIT $3"#,
+    )
+    .bind(&q.item_type)
+    .bind(q.dashboard)
+    .bind(limit)
+    .fetch_all(&pool)
+    .await?;
+    Ok(Json(rows))
+}

@@ -179,13 +179,18 @@ export async function deleteGroup(id: string): Promise<void> {
   if (!response.ok) throw await toApiError(response)
 }
 
-export async function getTableOwner(slug: string): Promise<TableOwner> {
-  return handleResponse(await apiFetch(`${API_BASE}/item-types/${slug}/owner`))
+export async function getTableOwner(slug: string, design?: string | null): Promise<TableOwner> {
+  return handleResponse(await apiFetch(`${API_BASE}/item-types/${slug}/owner${draftQs(design)}`))
 }
 
-export async function setTableOwner(slug: string, owner: OwnerRef | null): Promise<TableOwner> {
+/** Set the table's default owner (into a table design draft with `design`). */
+export async function setTableOwner(
+  slug: string,
+  owner: OwnerRef | null,
+  design?: string | null
+): Promise<TableOwner> {
   return handleResponse(
-    await apiFetch(`${API_BASE}/item-types/${slug}/owner`, {
+    await apiFetch(`${API_BASE}/item-types/${slug}/owner${draftQs(design)}`, {
       method: 'PUT',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ owner }),
@@ -243,9 +248,27 @@ export async function listItemTypes(): Promise<ItemTypeWithFields[]> {
   return handleResponse(response)
 }
 
-export async function getItemType(slug: string): Promise<ItemTypeWithFields> {
-  const response = await apiFetch(`${API_BASE}/item-types/${slug}`)
+/** A table; with `design`, as its table design draft would make it. */
+export async function getItemType(slug: string, design?: string | null): Promise<ItemTypeView> {
+  const response = await apiFetch(`${API_BASE}/item-types/${slug}${draftQs(design)}`)
   return handleResponse(response)
+}
+
+/** Open (or resume) the acting person's table design draft. */
+export async function openTableDraft(slug: string): Promise<DraftInfo> {
+  return handleResponse(await apiFetch(`${API_BASE}/item-types/${slug}/draft`, { method: 'POST' }))
+}
+
+/** Published design changes (tables and dashboards), newest first. */
+export async function listDesignAudit(
+  params: { item_type?: string; dashboard?: string; limit?: number } = {}
+): Promise<DesignAuditRow[]> {
+  const qs = new URLSearchParams()
+  if (params.item_type) qs.set('item_type', params.item_type)
+  if (params.dashboard) qs.set('dashboard', params.dashboard)
+  if (params.limit) qs.set('limit', String(params.limit))
+  const q = qs.toString()
+  return handleResponse(await apiFetch(`${API_BASE}/design-audit${q ? `?${q}` : ''}`))
 }
 
 export async function createItemType(data: CreateItemType): Promise<ItemTypeWithFields> {
@@ -259,9 +282,10 @@ export async function createItemType(data: CreateItemType): Promise<ItemTypeWith
 
 export async function createField(
   slug: string,
-  data: CreateFieldDefinition
+  data: CreateFieldDefinition,
+  design?: string | null
 ): Promise<FieldWithViolations> {
-  const response = await apiFetch(`${API_BASE}/item-types/${slug}/fields`, {
+  const response = await apiFetch(`${API_BASE}/item-types/${slug}/fields${draftQs(design)}`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(data),
@@ -273,13 +297,17 @@ export async function createField(
 export async function updateField(
   slug: string,
   fieldId: string,
-  data: UpdateFieldDefinition
+  data: UpdateFieldDefinition,
+  design?: string | null
 ): Promise<FieldWithViolations> {
-  const response = await apiFetch(`${API_BASE}/item-types/${slug}/fields/${fieldId}`, {
-    method: 'PATCH',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify(data),
-  })
+  const response = await apiFetch(
+    `${API_BASE}/item-types/${slug}/fields/${fieldId}${draftQs(design)}`,
+    {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(data),
+    }
+  )
   return handleResponse(response)
 }
 
@@ -426,9 +454,10 @@ export async function listApprovalFlows(): Promise<ApprovalFlow[]> {
 /** Replace a table's flow (approvers only). No steps = the default flow. */
 export async function saveApprovalFlow(
   slug: string,
-  steps: ApprovalFlowStepInput[]
+  steps: ApprovalFlowStepInput[],
+  design?: string | null
 ): Promise<ApprovalFlow> {
-  const response = await apiFetch(`${API_BASE}/item-types/${slug}/approval-flow`, {
+  const response = await apiFetch(`${API_BASE}/item-types/${slug}/approval-flow${draftQs(design)}`, {
     method: 'PUT',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ steps }),
@@ -913,9 +942,10 @@ export async function previewWindchillPull(
 
 export async function createWindchillColumn(
   slug: string,
-  data: WindchillColumnInput
+  data: WindchillColumnInput,
+  design?: string | null
 ): Promise<FieldDefinition[]> {
-  const response = await apiFetch(`${API_BASE}/item-types/${slug}/windchill-columns`, {
+  const response = await apiFetch(`${API_BASE}/item-types/${slug}/windchill-columns${draftQs(design)}`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(data),
@@ -924,13 +954,17 @@ export async function createWindchillColumn(
 }
 
 // Conditional formatting: one shared, ordered rule list per table
-export async function getFormatRules(slug: string): Promise<FormatRules> {
-  const response = await apiFetch(`${API_BASE}/item-types/${slug}/format-rules`)
+export async function getFormatRules(slug: string, design?: string | null): Promise<FormatRules> {
+  const response = await apiFetch(`${API_BASE}/item-types/${slug}/format-rules${draftQs(design)}`)
   return handleResponse(response)
 }
 
-export async function putFormatRules(slug: string, rules: FormatRule[]): Promise<FormatRules> {
-  const response = await apiFetch(`${API_BASE}/item-types/${slug}/format-rules`, {
+export async function putFormatRules(
+  slug: string,
+  rules: FormatRule[],
+  design?: string | null
+): Promise<FormatRules> {
+  const response = await apiFetch(`${API_BASE}/item-types/${slug}/format-rules${draftQs(design)}`, {
     method: 'PUT',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ rules }),

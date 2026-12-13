@@ -12,10 +12,11 @@ use sqlx::PgPool;
 use uuid::Uuid;
 
 use crate::actor::Actor;
+use crate::design::table::{self, TableOp};
+use crate::design::{DesignPolicy, DraftParam};
 use crate::error::{AppError, AppResult};
 use crate::models::{CreateFieldDefinition, FieldDefinition};
 use crate::rate_limit::{self, Kind, RateLimits};
-use crate::routes::item_types::create_field_internal;
 use crate::routes::items::hydrate::get_item_type_by_slug;
 use crate::windchill::{
     self, client::MAX_SEARCH, mirror, sync, table_for_kind, ObjectKind, WindchillState,
@@ -207,8 +208,10 @@ pub struct WindchillColumnInput {
 pub async fn create_windchill_column(
     State(pool): State<PgPool>,
     Extension(wc): Extension<WindchillState>,
+    Extension(policy): Extension<DesignPolicy>,
     Path(slug): Path<String>,
-    _actor: Actor,
+    Query(dq): DraftParam,
+    actor: Actor,
     Json(input): Json<WindchillColumnInput>,
 ) -> AppResult<Json<Vec<FieldDefinition>>> {
     wc.client()?;
@@ -233,52 +236,35 @@ pub async fn create_windchill_column(
     }
     let target = mirror::mirror_table_id(&pool, kind).await?;
 
-    let mut tx = pool.begin().await?;
-    let max_order: Option<i32> = sqlx::query_scalar(
-        "SELECT MAX(display_order) FROM field_definitions WHERE item_type_id = $1",
-    )
-    .bind(item_type.id)
-    .fetch_one(&mut *tx)
-    .await?;
-    let mut order = max_order.unwrap_or(-1) + 1;
-    let link = create_field_internal(
-        &mut tx,
-        item_type.id,
-        CreateFieldDefinition {
-            name: name.to_string(),
-            data_type: "record_link".into(),
-            config: json!({
-                "target_item_type_id": target.to_string(),
-                "display_field_key": "name",
-                "allow_multiple": input.allow_multiple,
-            }),
-            is_required: false,
-            display_order: Some(order),
-        },
-        order,
-    )
-    .await?;
-    let mut fields = vec![link.clone()];
+    let link = CreateFieldDefinition {
+        name: name.to_string(),
+        data_type: "record_link".into(),
+        config: json!({
+            "target_item_type_id": target.to_string(),
+            "display_field_key": "name",
+            "allow_multiple": input.allow_multiple,
+        }),
+        is_required: false,
+        display_order: None,
+    };
+    let link_key = crate::routes::item_types::to_key(name);
+    let mut columns_to_add = vec![link];
     for (key, col_name) in columns
         .iter()
         .filter(|(k, _)| input.show.contains(&k.to_string()))
     {
-        order += 1;
-        let field = create_field_internal(
-            &mut tx,
-            item_type.id,
-            CreateFieldDefinition {
-                name: format!("{} {}", name, col_name.to_lowercase()),
-                data_type: "lookup".into(),
-                config: json!({ "link_field_key": link.key, "target_field_key": key }),
-                is_required: false,
-                display_order: Some(order),
-            },
-            order,
-        )
-        .await?;
-        fields.push(field);
+        columns_to_add.push(CreateFieldDefinition {
+            name: format!("{} {}", name, col_name.to_lowercase()),
+            data_type: "lookup".into(),
+            config: json!({ "link_field_key": link_key, "target_field_key": key }),
+            is_required: false,
+            display_order: None,
+        });
     }
-    tx.commit().await?;
-    Ok(Json(fields))
+    let op = TableOp::AddFields {
+        ids: columns_to_add.iter().map(|_| Uuid::now_v7()).collect(),
+        inputs: columns_to_add,
+    };
+    let written = table::write(&pool, policy, &dq, item_type.id, &actor, op).await?;
+    Ok(Json(written.fields.into_iter().map(|f| f.field).collect()))
 }
