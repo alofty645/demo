@@ -27,6 +27,7 @@ use super::{mirror, ObjectKind, WindchillState};
 use crate::actor::Actor;
 use crate::audit::insert_outbox;
 use crate::error::{AppError, AppResult};
+use crate::rate_limit::{self, Kind, RateLimits};
 
 const MAX_PULLS: i64 = 20;
 const DEFAULT_MAX: i32 = 1000;
@@ -386,9 +387,11 @@ pub async fn delete(
 /// in Windchill now (up to 500), with a few examples. Reads only.
 pub async fn preview(
     Extension(wc): Extension<WindchillState>,
-    _actor: Actor,
+    limits: Option<Extension<RateLimits>>,
+    actor: Actor,
     Json(input): Json<PullInput>,
 ) -> AppResult<Json<Value>> {
+    rate_limit::check(&limits, Kind::Windchill, actor.id)?;
     let client = wc.client()?;
     let mut input = input;
     input.name.get_or_insert_with(|| "Preview".into());

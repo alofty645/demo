@@ -2,7 +2,9 @@ use std::sync::Arc;
 
 use plm_api::{
     auth::AuthMode,
-    build_router_with, seed,
+    build_router_with,
+    rate_limit::RateLimits,
+    seed,
     windchill::{self, WindchillClient, WindchillConfig, WindchillState},
 };
 use sqlx::postgres::PgPoolOptions;
@@ -43,6 +45,14 @@ async fn main() -> anyhow::Result<()> {
         }
     };
 
+    // Per-person limits on live Windchill calls and imports; bad values stop startup
+    let rate_limits = RateLimits::from_env()?;
+    info!(
+        "Rate limits a minute per person: Windchill {}, imports {} (0 = off)",
+        rate_limits.windchill_per_minute(),
+        rate_limits.imports_per_minute()
+    );
+
     info!("Connecting to database...");
 
     // Create connection pool
@@ -58,8 +68,13 @@ async fn main() -> anyhow::Result<()> {
 
     info!("Migrations complete");
 
-    // Run seeder
-    seed::run_seeder_with(&pool, windchill.clone()).await?;
+    // Demo data only when asked for (SEED_DEMO=true, set in .env.example),
+    // so a first real deploy starts empty
+    if seed::seed_demo_from_env()? {
+        seed::run_seeder_with(&pool, windchill.clone()).await?;
+    } else {
+        info!("Demo data: off (SEED_DEMO is not true)");
+    }
 
     if let Some(wc) = &windchill {
         windchill::ensure_tables(&pool).await?;
@@ -70,7 +85,8 @@ async fn main() -> anyhow::Result<()> {
     plm_api::routes::dashboards::reports::spawn_scheduler(pool.clone());
 
     // Build router
-    let app = build_router_with(pool.clone(), auth_mode, WindchillState(windchill));
+    let app = build_router_with(pool.clone(), auth_mode, WindchillState(windchill))
+        .layer(axum::Extension(rate_limits));
 
     // Start server
     let listener = tokio::net::TcpListener::bind(&bind_addr).await?;
