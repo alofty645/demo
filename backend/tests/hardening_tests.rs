@@ -111,3 +111,19 @@ async fn test_cors_allows_app_origin(pool: PgPool) {
         "http://localhost:3000"
     );
 }
+
+/// Health is 200 while the database answers and 503 once it doesn't, so
+/// container health checks stop routing to an API that can't serve.
+#[sqlx::test(migrations = "./migrations")]
+async fn test_health_reports_database_down_as_503(pool: PgPool) {
+    let app = build_router(pool.clone());
+    let req = || Request::get("/api/health").body(Body::empty()).unwrap();
+    let (status, _, body) = send_raw(&app, req()).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body, json!({ "status": "ok", "db": "ok" }));
+
+    pool.close().await;
+    let (status, _, body) = send_raw(&app, req()).await;
+    assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
+    assert_eq!(body["db"], "error");
+}

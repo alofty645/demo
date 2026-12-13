@@ -279,3 +279,37 @@ async fn test_conflict_names_the_editor_not_a_later_suspect_flag(pool: PgPool) {
     assert_eq!(status, StatusCode::CONFLICT);
     assert_eq!(body["error"]["details"]["changed_by"], "Priya Shah");
 }
+
+/// An open transaction that has inserted into a table (as an import dry run
+/// does until it rolls back) holds a `FOR KEY SHARE` lock on the table's row.
+/// Creating a record in that table must not wait for it.
+#[sqlx::test(migrations = "./migrations")]
+async fn test_create_not_blocked_by_open_insert_in_same_table(pool: PgPool) {
+    let app = build_router(pool.clone());
+    let first = create_item(&app).await;
+    let type_id: uuid::Uuid = sqlx::query_scalar("SELECT id FROM item_types WHERE slug = 'parts'")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert!(first["id"].is_string());
+
+    let mut other = pool.begin().await.unwrap();
+    sqlx::query("SELECT id FROM item_types WHERE id = $1 FOR KEY SHARE")
+        .bind(type_id)
+        .execute(&mut *other)
+        .await
+        .unwrap();
+
+    let create = send(
+        &app,
+        Method::POST,
+        "/api/item-types/parts/items",
+        None,
+        Some(json!({ "properties": { "name": "Nut" } })),
+    );
+    let (status, body) = tokio::time::timeout(std::time::Duration::from_secs(5), create)
+        .await
+        .expect("create waited on another transaction's foreign-key lock");
+    assert_eq!(status, StatusCode::OK, "{body}");
+    other.rollback().await.unwrap();
+}

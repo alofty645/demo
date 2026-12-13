@@ -480,13 +480,18 @@ pub async fn delete_field(
     let item_type = get_item_type_by_slug(&pool, &slug).await?;
     crate::windchill::ensure_writable(&item_type)?;
 
+    // The "in use" checks and the delete run in one transaction under the
+    // table's lock, so a create or import can't add a value in between.
+    let mut tx = pool.begin().await?;
+    crate::data_quality::lock_item_type(&mut tx, item_type.id).await?;
+
     let field = sqlx::query_as::<_, FieldDefinition>(&format!(
-        "SELECT {} FROM field_definitions WHERE id = $1 AND item_type_id = $2",
+        "SELECT {} FROM field_definitions WHERE id = $1 AND item_type_id = $2 FOR UPDATE",
         FIELD_COLUMNS
     ))
     .bind(field_id)
     .bind(item_type.id)
-    .fetch_optional(&pool)
+    .fetch_optional(&mut *tx)
     .await?
     .ok_or_else(|| AppError::NotFound("Field not found".to_string()))?;
 
@@ -501,7 +506,7 @@ pub async fn delete_field(
     )
     .bind(item_type.id)
     .bind(&field.key)
-    .fetch_one(&pool)
+    .fetch_one(&mut *tx)
     .await?;
 
     if has_values {
@@ -520,7 +525,7 @@ pub async fn delete_field(
     )
     .bind(item_type.id)
     .bind(&field.key)
-    .fetch_one(&pool)
+    .fetch_one(&mut *tx)
     .await?;
 
     if has_links {
@@ -543,7 +548,7 @@ pub async fn delete_field(
     .bind(&field.key)
     .bind(item_type.id)
     .bind(item_type.id)
-    .fetch_one(&pool)
+    .fetch_one(&mut *tx)
     .await?;
 
     if has_lookups {
@@ -559,7 +564,7 @@ pub async fn delete_field(
     )
     .bind(item_type.id)
     .bind(&field.key)
-    .fetch_optional(&pool)
+    .fetch_optional(&mut *tx)
     .await?;
     if let Some(name) = formula {
         return Err(AppError::Conflict(format!(
@@ -567,8 +572,6 @@ pub async fn delete_field(
             name
         )));
     }
-
-    let mut tx = pool.begin().await?;
 
     sqlx::query("DELETE FROM field_definitions WHERE id = $1")
         .bind(field_id)
