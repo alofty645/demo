@@ -18,9 +18,7 @@ import { toast } from 'sonner'
 import {
   Camera,
   ChevronDown,
-  ChevronRight,
   Download,
-  Eye,
   Paintbrush,
   Search,
   FileSpreadsheet,
@@ -28,9 +26,7 @@ import {
   LayoutDashboard,
   Plus,
   Table2,
-  Lock,
   Redo2,
-  SlidersHorizontal,
   Undo2,
   UserRound,
   X,
@@ -51,14 +47,11 @@ import type {
   OwnerRef,
   HydratedItem,
   FieldDefinition,
-  ItemTypeWithFields,
   IssueKind,
   LinkValue,
   ChartSelection,
 } from '@/api/types'
-import { formatDate, formatNumber } from '@/lib/dashboard'
 import { Button } from '@/components/ui/button'
-import { Badge } from '@/components/ui/badge'
 import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover'
 import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip'
 import { Tabs, TabsList, TabsTrigger } from '@/components/ui/tabs'
@@ -100,13 +93,21 @@ import { getFormatRules } from '@/api/client'
 import { type RowColours, rowColours } from '@/lib/formatRules'
 import { useSavedViews } from '@/components/grid/useSavedViews'
 import { ISSUE_LABELS } from '@/lib/quality'
-import { LinkCellEditor } from '@/components/grid/LinkCellEditor'
-import { LinkCellRenderer } from '@/components/grid/LinkCellRenderer'
-import { linkList, linkText } from '@/lib/links'
-import { cn, stringToColor } from '@/lib/utils'
-import { isLocked, lifecycleLabel, lockReason } from '@/lib/lifecycle'
+import { cn } from '@/lib/utils'
+import { isLocked } from '@/lib/lifecycle'
 import { WINDCHILL_NOUN, windchillKind } from '@/lib/windchill'
-import { OpenInWindchill, WindchillMark } from '@/components/windchill/WindchillMark'
+import { WindchillMark } from '@/components/windchill/WindchillMark'
+import {
+  InspectCellRenderer,
+  LockCellRenderer,
+  CodeCellRenderer,
+  OwnerCellRenderer,
+  RevisionCellRenderer,
+  GroupLabelCell,
+  SubtotalCell,
+  EmptyCell,
+} from '@/components/grid/tableCells'
+import { createColumnDef } from '@/components/grid/tableColumns'
 
 // Dark theme for AG Grid matching shadcn
 const darkTheme = themeQuartz.withParams({
@@ -1342,361 +1343,4 @@ export function TableView() {
       <RecordInspectorSheet itemId={selectedItemId} onClose={handleCloseInspector} />
     </div>
   )
-}
-
-interface ColumnContext {
-  itemTypes: ItemTypeWithFields[]
-  onSaveLinks: (itemId: string, fieldKey: string, value: LinkValue) => void
-  onEditRules: (field: FieldDefinition) => void
-}
-
-/** Keys the grid hands to the link picker instead of moving between cells. */
-const PICKER_KEYS = ['Enter', 'ArrowUp', 'ArrowDown', 'Home', 'End']
-
-function createColumnDef(field: FieldDefinition, ctx: ColumnContext): ColDef {
-  const base: ColDef = {
-    field: field.key,
-    headerName: field.name,
-    headerComponentParams: {
-      innerHeaderComponent: ColumnHeader,
-      innerHeaderComponentParams: { field, onEditRules: ctx.onEditRules },
-    },
-  }
-
-  switch (field.data_type) {
-    case 'text':
-      return { ...base, cellEditor: 'agTextCellEditor' }
-
-    case 'number':
-      return {
-        ...base,
-        cellEditor: 'agNumberCellEditor',
-        valueFormatter: (params) => (params.value != null ? String(params.value) : ''),
-      }
-
-    case 'boolean':
-      return {
-        ...base,
-        cellRenderer: 'agCheckboxCellRenderer',
-        cellEditor: 'agCheckboxCellEditor',
-      }
-
-    case 'date':
-      return {
-        ...base,
-        cellEditor: 'agDateStringCellEditor',
-        cellDataType: 'dateString',
-        filter: 'agDateColumnFilter',
-        filterParams: {
-          // Values are ISO date strings
-          comparator: (filterDate: Date, cell: string | null) => {
-            if (!cell) return -1
-            const d = new Date(`${cell}T00:00:00`)
-            return d < filterDate ? -1 : d > filterDate ? 1 : 0
-          },
-        },
-        valueFormatter: (params) => (params.value ? formatDate(params.value) : ''),
-      }
-
-    case 'enum':
-      return {
-        ...base,
-        cellEditor: 'agSelectCellEditor',
-        cellEditorParams: { values: field.config.options || [] },
-        cellRenderer: EnumCellRenderer,
-      }
-
-    case 'unit_number':
-      return {
-        ...base,
-        cellEditor: 'agNumberCellEditor',
-        valueGetter: (params) => {
-          const val = params.data?.[field.key]
-          return val?.value ?? val
-        },
-        valueSetter: (params) => {
-          params.data[field.key] = { value: params.newValue, unit: field.config.unit }
-          return true
-        },
-        cellRenderer: UnitNumberCellRenderer,
-        cellRendererParams: { unit: field.config.unit },
-      }
-
-    case 'record_link': {
-      const target = ctx.itemTypes.find((t) => t.id === field.config.target_item_type_id)
-      return {
-        ...base,
-        // Windchill chips carry a tag, the number, the name and a link out
-        ...(windchillKind(target) ? { minWidth: 260 } : {}),
-        // Text used for sorting and filtering: the linked records' display values
-        valueGetter: (params) =>
-          linkList((params.data as HydratedItem | undefined)?.links?.[field.key])
-            .map(linkText)
-            .join(', '),
-        cellRenderer: LinkCellRenderer,
-        cellRendererParams: { fieldKey: field.key },
-        cellEditor: LinkCellEditor,
-        cellEditorPopup: true,
-        cellEditorParams: {
-          field,
-          targetSlug: target?.slug,
-          targetName: target?.name,
-          onSaveLinks: ctx.onSaveLinks,
-        },
-        suppressKeyboardEvent: (params) =>
-          (params.editing && PICKER_KEYS.includes(params.event.key)) || suppressExcelKeys(params),
-      }
-    }
-
-    case 'lookup':
-    case 'formula':
-      return {
-        ...base,
-        minWidth: 150,
-        headerTooltip: field.name,
-        editable: false,
-        // Numbers stay numbers (for sorting, sums and formatting rules); the unit is display only
-        valueGetter: (params) => {
-          const v = (params.data as HydratedItem | undefined)?.lookups?.[field.key]
-          if (v == null) return ''
-          if (typeof v === 'object' && 'value' in (v as object)) {
-            return (v as { value: number }).value
-          }
-          return typeof v === 'number' ? v : String(v)
-        },
-        valueFormatter: (params) => {
-          if (typeof params.value !== 'number') return String(params.value ?? '')
-          const v = (params.data as HydratedItem | undefined)?.lookups?.[field.key]
-          const unit =
-            v && typeof v === 'object' && 'unit' in (v as object)
-              ? (v as { unit?: string }).unit
-              : undefined
-          return `${formatNumber(params.value)} ${unit ?? ''}`.trim()
-        },
-        cellClass: 'text-muted-foreground',
-      }
-
-    default:
-      return base
-  }
-}
-
-// Cell Renderers
-
-function InspectCellRenderer(props: { data: HydratedItem; onInspect: (id: string) => void }) {
-  return (
-    <button
-      className="p-1 hover:bg-accent rounded"
-      onClick={() => props.onInspect(props.data.id)}
-      title="View details"
-    >
-      <Eye className="h-4 w-4" />
-    </button>
-  )
-}
-
-/** Lock icon for In Review/Released/Obsolete rows; click opens the record, where Revise lives. */
-function LockCellRenderer(props: { data?: HydratedItem; onInspect: (id: string) => void }) {
-  const state = props.data?.lifecycle_state
-  if (!props.data || !isLocked(state)) return null
-  const id = props.data.id
-  if (props.data.external_url) {
-    return (
-      <Tooltip>
-        <TooltipTrigger asChild>
-          <button
-            className="p-1 hover:bg-accent rounded text-muted-foreground"
-            onClick={() => props.onInspect(id)}
-            aria-label="From Windchill, read-only"
-          >
-            <Lock className="h-4 w-4" />
-          </button>
-        </TooltipTrigger>
-        <TooltipContent className="max-w-xs">
-          From Windchill, read-only here. Change it in Windchill.
-        </TooltipContent>
-      </Tooltip>
-    )
-  }
-  return (
-    <Tooltip>
-      <TooltipTrigger asChild>
-        <button
-          className="p-1 hover:bg-accent rounded text-muted-foreground"
-          onClick={() => props.onInspect(id)}
-          aria-label={lockReason(state)}
-        >
-          <Lock className="h-4 w-4" />
-        </button>
-      </TooltipTrigger>
-      <TooltipContent className="max-w-xs">
-        <div>{lockReason(state)}</div>
-        {state === 'Released' && (
-          <div className="text-muted-foreground mt-1">
-            Click to open it and use Create new revision.
-          </div>
-        )}
-      </TooltipContent>
-    </Tooltip>
-  )
-}
-
-function CodeCellRenderer(props: { value: string; data?: HydratedItem }) {
-  const url = props.data?.external_url
-  return (
-    <span className="inline-flex items-center gap-1.5">
-      <span className="font-mono text-sm">{props.value}</span>
-      {url && <OpenInWindchill url={url} iconOnly />}
-    </span>
-  )
-}
-
-function OwnerCellRenderer(props: { data?: HydratedItem }) {
-  const owner = props.data?.owner
-  if (!owner) return null
-  // Records going by the table's owner (or their creator) show it muted
-  const own = owner.source === 'record'
-  return (
-    <span
-      className={cn(!own && 'text-muted-foreground')}
-      title={
-        own
-          ? 'Owner set on this record'
-          : owner.source === 'table'
-            ? "The table's owner"
-            : 'Created this revision (no owner set)'
-      }
-    >
-      {owner.name}
-      {owner.kind === 'group' && <span className="text-muted-foreground"> (group)</span>}
-    </span>
-  )
-}
-
-function RevisionCellRenderer(props: { value: string; data?: HydratedItem }) {
-  const state = props.data?.lifecycle_state
-  if (state && state !== 'Draft') {
-    return (
-      <Tooltip>
-        <TooltipTrigger asChild>
-          <Badge
-            variant={
-              state === 'Released' ? 'success' : state === 'InReview' ? 'warning' : 'secondary'
-            }
-            className="gap-1"
-          >
-            <Lock className="h-3 w-3" />
-            {props.value}
-          </Badge>
-        </TooltipTrigger>
-        <TooltipContent>{lifecycleLabel(state)}</TooltipContent>
-      </Tooltip>
-    )
-  }
-  return <Badge variant="outline">{props.value}</Badge>
-}
-
-function EnumCellRenderer(props: { value: string }) {
-  if (!props.value) return null
-  const color = stringToColor(props.value)
-  return (
-    <Badge style={{ backgroundColor: color, color: '#fff' }} className="border-0">
-      {props.value}
-    </Badge>
-  )
-}
-
-function UnitNumberCellRenderer(props: {
-  value: number | { value: number; unit: string }
-  unit: string
-}) {
-  const val = typeof props.value === 'object' ? props.value?.value : props.value
-  const unit = typeof props.value === 'object' ? props.value?.unit : props.unit
-  if (val == null) return null
-  return (
-    <span className="text-right tabular-nums">
-      {val} <span className="text-muted-foreground">{unit}</span>
-    </span>
-  )
-}
-
-/** Column header label with a button to edit the column's rules. */
-function ColumnHeader(props: {
-  displayName: string
-  field: FieldDefinition
-  onEditRules: (field: FieldDefinition) => void
-}) {
-  const { field } = props
-  const c = field.config
-  const hasRules = !!c.unique || c.min != null || c.max != null || !!c.pattern || !!c.allow_multiple
-  const editable =
-    field.data_type !== 'lookup' &&
-    field.data_type !== 'formula' &&
-    field.data_type !== 'boolean' &&
-    field.data_type !== 'enum' &&
-    field.data_type !== 'date'
-  return (
-    <span className="inline-flex items-center gap-1 group/header">
-      <span>{props.displayName}</span>
-      {field.is_required && <span className="text-destructive">*</span>}
-      {editable && (
-        <button
-          type="button"
-          className={cn(
-            'p-0.5 rounded hover:bg-accent text-muted-foreground',
-            !hasRules && 'opacity-0 group-hover/header:opacity-100 focus:opacity-100'
-          )}
-          title={hasRules ? 'Column rules (set)' : 'Column rules'}
-          aria-label={`${field.name} rules`}
-          onClick={(e) => {
-            e.stopPropagation()
-            props.onEditRules(field)
-          }}
-        >
-          <SlidersHorizontal className={cn('h-3 w-3', hasRules && 'text-primary')} />
-        </button>
-      )}
-    </span>
-  )
-}
-
-// Group header rows
-
-function GroupLabelCell(props: {
-  group: { key: string; label: string }
-  count: number
-  collapsed: boolean
-  onToggle: (key: string) => void
-}) {
-  const { group, count, collapsed, onToggle } = props
-  return (
-    <button
-      type="button"
-      className="w-full h-full flex items-center gap-1.5 px-2 text-left font-semibold"
-      title={collapsed ? 'Show this group' : 'Hide this group'}
-      onClick={() => onToggle(group.key)}
-    >
-      {collapsed ? (
-        <ChevronRight className="h-4 w-4 shrink-0" />
-      ) : (
-        <ChevronDown className="h-4 w-4 shrink-0" />
-      )}
-      <span className="truncate">{group.label}</span>
-      <span className="text-xs font-normal text-muted-foreground tabular-nums">({count})</span>
-    </button>
-  )
-}
-
-function SubtotalCell(props: { total: Subtotal | null; unit: string | null }) {
-  if (!props.total) return null
-  return (
-    <span className="font-semibold tabular-nums" title="Sum of the group">
-      {formatNumber(Math.round(props.total.sum * 1e6) / 1e6)}
-      {props.unit ? ` ${props.unit}` : ''}
-    </span>
-  )
-}
-
-function EmptyCell() {
-  return null
 }
