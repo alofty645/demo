@@ -21,8 +21,8 @@ use uuid::Uuid;
 
 use super::engine::{self, check_filters, describe, parse_filters, Columns, Filter, Schema};
 use super::{
-    chart_data, line_data, problem, resolve_tz, validate_chart, ChartInput, DashboardChart,
-    ReorderInput, ValuesQuery, CHART_COLUMNS, MAX_CHARTS,
+    chart_data, history_chart, line_data, problem, resolve_tz, validate_chart, ChartInput,
+    DashboardChart, ReorderInput, ValuesQuery, CHART_COLUMNS, MAX_CHARTS,
 };
 use crate::actor::Actor;
 use crate::audit::insert_outbox;
@@ -414,6 +414,13 @@ pub async fn build(
             let chart = rows[i].take().expect("each chart is worked out once");
             let value = if chart.kind == "line" {
                 line_data(pool, item_type.id, &chart.config, codes.as_deref(), tz).await?
+            } else if chart.kind == "history" {
+                match history_chart(item_type, schema, &mut columns, &shown, &chart.config, tz)
+                    .await?
+                {
+                    Ok(v) => v,
+                    Err(message) => problem(&message),
+                }
             } else {
                 match chart_data(&mut columns, &shown, &chart.kind, &chart.config).await? {
                     Ok(v) => v,

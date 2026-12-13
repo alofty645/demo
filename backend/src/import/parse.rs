@@ -1,16 +1,28 @@
 //! Read an uploaded .xlsx or .csv file into a header row and data rows.
 //! Only the first worksheet is read. Formula cells carry their cached values.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::io::Cursor;
 
-use calamine::{open_workbook_auto_from_rs, Data, Reader};
+use calamine::{open_workbook_from_rs, Data, Reader, Xlsx};
 use serde_json::Value;
 
 use crate::error::{AppError, AppResult};
 
 /// Most data rows one file may hold.
 pub const MAX_ROWS: usize = 20_000;
+
+/// Most columns one file may hold. Real sheets have tens; this stops a file
+/// with one stray cell far to the right from making every row that wide.
+pub const MAX_COLUMNS: usize = 500;
+
+/// Most non-empty cells read from one worksheet. 20,000 rows of 500 columns
+/// would be 10 million; no realistic import comes near this, and it bounds
+/// memory whatever the sheet's declared size.
+pub const MAX_CELLS: usize = 2_000_000;
+
+/// Rows of the sheet, by 0-based row number. Blank rows may be missing.
+type Grid = Vec<(usize, Vec<CellValue>)>;
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum CellValue {
@@ -109,7 +121,10 @@ fn file_error(message: String) -> AppError {
     AppError::Validation(HashMap::from([("file".to_string(), message)]))
 }
 
-/// Parse an upload by its extension: .xlsx/.xlsm/.xls/.ods or .csv.
+/// Parse an upload by its extension: .xlsx/.xlsm or .csv.
+///
+/// This is CPU-bound (a 10 MB workbook takes a while), so async callers run it
+/// on the blocking pool with [`parse_upload_blocking`].
 pub fn parse_upload(filename: &str, bytes: &[u8]) -> AppResult<ParsedSheet> {
     let ext = filename
         .rsplit_once('.')
@@ -117,7 +132,12 @@ pub fn parse_upload(filename: &str, bytes: &[u8]) -> AppResult<ParsedSheet> {
         .unwrap_or_default();
     let grid = match ext.as_str() {
         "csv" => read_csv(bytes)?,
-        "xlsx" | "xlsm" | "xls" | "ods" => read_workbook(bytes)?,
+        "xlsx" | "xlsm" => read_workbook(bytes)?,
+        "xls" | "ods" => {
+            return Err(AppError::BadRequest(
+                "Save the file as .xlsx (Excel Workbook) or .csv, then upload it again".to_string(),
+            ))
+        }
         _ => {
             return Err(AppError::BadRequest(
                 "Upload an .xlsx or .csv file".to_string(),
@@ -127,23 +147,62 @@ pub fn parse_upload(filename: &str, bytes: &[u8]) -> AppResult<ParsedSheet> {
     build_sheet(grid)
 }
 
-fn read_workbook(bytes: &[u8]) -> AppResult<Vec<Vec<CellValue>>> {
-    let mut workbook = open_workbook_auto_from_rs(Cursor::new(bytes.to_vec()))
+/// [`parse_upload`] on the blocking thread pool, so a big file doesn't stall
+/// other requests sharing the async worker.
+pub async fn parse_upload_blocking(filename: String, bytes: Vec<u8>) -> AppResult<ParsedSheet> {
+    tokio::task::spawn_blocking(move || parse_upload(&filename, &bytes))
+        .await
+        .map_err(|e| AppError::Internal(anyhow::anyhow!("spreadsheet parser failed: {e}")))?
+}
+
+/// Read the first worksheet cell by cell. Only cells that hold something are
+/// kept, so memory follows the cells actually in the file, never the sheet's
+/// declared size (a 5 KB file can claim a used range of billions of cells).
+fn read_workbook(bytes: &[u8]) -> AppResult<Grid> {
+    let mut workbook: Xlsx<_> = open_workbook_from_rs(Cursor::new(bytes))
         .map_err(|e| file_error(format!("Could not read the spreadsheet: {}", e)))?;
-    let range = workbook
-        .worksheet_range_at(0)
-        .ok_or_else(|| file_error("The spreadsheet has no sheets".to_string()))?
+    let first = workbook
+        .sheet_names()
+        .into_iter()
+        .next()
+        .ok_or_else(|| file_error("The spreadsheet has no sheets".to_string()))?;
+    let mut reader = workbook
+        .worksheet_cells_reader(&first)
         .map_err(|e| file_error(format!("Could not read the first sheet: {}", e)))?;
 
-    // Rows before the used range's start are blank; keep row numbers true
-    let (start_row, start_col) = range.start().unwrap_or((0, 0));
-    let mut grid: Vec<Vec<CellValue>> = vec![Vec::new(); start_row as usize];
-    for row in range.rows() {
-        let mut cells = vec![CellValue::Empty; start_col as usize];
-        cells.extend(row.iter().map(cell_from_excel));
-        grid.push(cells);
+    let mut rows: BTreeMap<usize, Vec<CellValue>> = BTreeMap::new();
+    let mut cells_read = 0usize;
+    while let Some(cell) = reader
+        .next_cell()
+        .map_err(|e| file_error(format!("Could not read the first sheet: {}", e)))?
+    {
+        let value = cell_from_excel(&Data::from(cell.get_value().clone()));
+        if value.is_empty() {
+            continue;
+        }
+        let (row, col) = cell.get_position();
+        let (row, col) = (row as usize, col as usize);
+        if col >= MAX_COLUMNS {
+            return Err(file_error(format!(
+                "The sheet has data in column {}; the limit is {} columns.",
+                group_thousands(col + 1),
+                MAX_COLUMNS
+            )));
+        }
+        cells_read += 1;
+        if cells_read > MAX_CELLS {
+            return Err(file_error(format!(
+                "The sheet has more than {} filled cells; split it into smaller files.",
+                group_thousands(MAX_CELLS)
+            )));
+        }
+        let cells = rows.entry(row).or_default();
+        if cells.len() <= col {
+            cells.resize(col + 1, CellValue::Empty);
+        }
+        cells[col] = value;
     }
-    Ok(grid)
+    Ok(rows.into_iter().collect())
 }
 
 fn cell_from_excel(cell: &Data) -> CellValue {
@@ -177,7 +236,7 @@ fn decode_text(bytes: &[u8]) -> String {
     }
 }
 
-fn read_csv(bytes: &[u8]) -> AppResult<Vec<Vec<CellValue>>> {
+fn read_csv(bytes: &[u8]) -> AppResult<Grid> {
     let text = decode_text(bytes);
     // Excel in some locales writes ';'-separated CSV
     let first_line = text.lines().next().unwrap_or_default();
@@ -192,30 +251,52 @@ fn read_csv(bytes: &[u8]) -> AppResult<Vec<Vec<CellValue>>> {
         .delimiter(delimiter)
         .from_reader(text.as_bytes());
     let mut grid = Vec::new();
-    for record in reader.records() {
+    let mut cells_read = 0usize;
+    for (index, record) in reader.records().enumerate() {
         let record = record.map_err(|e| file_error(format!("Could not read the CSV: {}", e)))?;
-        grid.push(
-            record
-                .iter()
-                .map(|s| {
-                    if s.trim().is_empty() {
-                        CellValue::Empty
-                    } else {
-                        CellValue::Text(s.to_string())
-                    }
-                })
-                .collect(),
-        );
+        let mut cells: Vec<CellValue> = record
+            .iter()
+            .map(|s| {
+                if s.trim().is_empty() {
+                    CellValue::Empty
+                } else {
+                    CellValue::Text(s.to_string())
+                }
+            })
+            .collect();
+        // Trailing blanks and blank rows carry nothing; dropping them keeps
+        // memory proportional to what the file actually holds.
+        while cells.last().is_some_and(CellValue::is_empty) {
+            cells.pop();
+        }
+        if cells.is_empty() {
+            continue;
+        }
+        if cells.len() > MAX_COLUMNS {
+            return Err(file_error(format!(
+                "Row {} has {} columns; the limit is {}.",
+                group_thousands(index + 1),
+                group_thousands(cells.len()),
+                MAX_COLUMNS
+            )));
+        }
+        cells_read += cells.len();
+        if cells_read > MAX_CELLS {
+            return Err(file_error(format!(
+                "The file has more than {} cells; split it into smaller files.",
+                group_thousands(MAX_CELLS)
+            )));
+        }
+        grid.push((index, cells));
     }
     Ok(grid)
 }
 
 /// Take the first non-blank row as headers, drop blank-named columns and
 /// blank rows, and refuse duplicate column names and oversized files.
-fn build_sheet(grid: Vec<Vec<CellValue>>) -> AppResult<ParsedSheet> {
+fn build_sheet(grid: Grid) -> AppResult<ParsedSheet> {
     let mut rows = grid
         .into_iter()
-        .enumerate()
         .filter(|(_, r)| r.iter().any(|c| !c.is_empty()));
     let Some((_, header_row)) = rows.next() else {
         return Err(file_error("The file is empty".to_string()));

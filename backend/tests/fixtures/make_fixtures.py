@@ -58,3 +58,21 @@ ws = wb.active
 ws.append(["Name", "Weight", "name"])
 ws.append(["x", 1, "y"])
 save(wb, "dup_headers.xlsx")
+
+# far_cell.xlsx: one value in the sheet's last cell, so the used range claims
+# 16,384 x 1,048,576 cells (the parser must refuse it without allocating that)
+wb = Workbook()
+ws = wb.active
+ws.append(["ID", "Name"])
+ws.append(["P-1", "Pump"])
+ws["XFD1048576"] = "far"
+save(wb, "far_cell.xlsx")
+
+# far_row.xlsx: data in row 2 and the sheet's last row, nothing between
+wb = Workbook()
+ws = wb.active
+ws.append(["ID", "Name"])
+ws.append(["P-1", "Pump"])
+ws["A1048576"] = "P-2"
+ws["B1048576"] = "Valve"
+save(wb, "far_row.xlsx")

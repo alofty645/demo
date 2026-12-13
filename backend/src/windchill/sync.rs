@@ -5,6 +5,7 @@
 //! if a process dies mid-run. Each object is written in its own transaction,
 //! so one bad object never undoes the others.
 
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -14,7 +15,7 @@ use serde_json::{json, Value};
 use sqlx::PgPool;
 use uuid::Uuid;
 
-use super::{mirror, table_for_kind, ObjectKind, WindchillClient};
+use super::{mirror, pulls, table_for_kind, ObjectKind, WindchillClient};
 use crate::actor::Actor;
 use crate::error::AppResult;
 
@@ -38,10 +39,12 @@ pub struct SyncRun {
     pub errors: i32,
     pub message: Option<String>,
     pub details: Value,
+    /// Objects a scheduled pull copied in for the first time
+    pub added: i32,
 }
 
 const RUN_COLUMNS: &str = "id, trigger, started_by, started_at, finished_at, status, checked, \
-     changed, flagged_links, missing, errors, message, details";
+     changed, flagged_links, missing, errors, message, details, added";
 
 /// Takes the lease and records a new run, or `None` if a run is in progress.
 pub async fn start_run(
@@ -90,6 +93,7 @@ pub async fn start_run(
 #[derive(Default)]
 struct Tally {
     checked: i32,
+    added: i32,
     changed: i32,
     flagged_links: i32,
     missing: i32,
@@ -125,7 +129,7 @@ pub async fn execute_run(pool: &PgPool, wc: &WindchillClient, run_id: Uuid) {
     let finished = sqlx::query(
         r#"UPDATE windchill_sync_runs
            SET finished_at = now(), status = $2, checked = $3, changed = $4, flagged_links = $5,
-               missing = $6, errors = $7, message = $8, details = $9
+               missing = $6, errors = $7, message = $8, details = $9, added = $10
            WHERE id = $1"#,
     )
     .bind(run_id)
@@ -137,6 +141,7 @@ pub async fn execute_run(pool: &PgPool, wc: &WindchillClient, run_id: Uuid) {
     .bind(tally.errors)
     .bind(&message)
     .bind(&details)
+    .bind(tally.added)
     .execute(pool)
     .await;
     let released = sqlx::query(
@@ -149,8 +154,9 @@ pub async fn execute_run(pool: &PgPool, wc: &WindchillClient, run_id: Uuid) {
         tracing::error!("Could not record the end of Windchill sync {run_id}: {e}");
     }
     tracing::info!(
-        "Windchill sync {run_id} {status}: {} checked, {} changed, {} links flagged, {} missing, {} errors",
+        "Windchill sync {run_id} {status}: {} checked, {} added, {} changed, {} links flagged, {} missing, {} errors",
         tally.checked,
+        tally.added,
         tally.changed,
         tally.flagged_links,
         tally.missing,
@@ -165,6 +171,8 @@ async fn sync_all(
     tally: &mut Tally,
     fatal: &mut Option<String>,
 ) -> AppResult<()> {
+    // Numbers this run has already read, so a pull doesn't read them again
+    let mut refreshed: HashSet<(ObjectKind, String)> = HashSet::new();
     for kind in ObjectKind::ALL {
         let Some(table) = table_for_kind(pool, kind).await? else {
             continue;
@@ -177,6 +185,7 @@ async fn sync_all(
         .await?;
         for number in records {
             tally.checked += 1;
+            refreshed.insert((kind, number.clone()));
             match wc.get_by_number(kind, &number).await {
                 Ok(Some(object)) => {
                     let update = mirror::upsert(pool, wc, table.id, &object, Utc::now()).await?;
@@ -218,6 +227,94 @@ async fn sync_all(
                 progress(pool, run_id, tally).await?;
             }
         }
+    }
+    run_pulls(pool, wc, run_id, tally, fatal, &mut refreshed).await
+}
+
+/// Each enabled pull: list its set in Windchill and copy in what is new or
+/// changed since the last copy. Unchanged objects (same revision, state and
+/// last-modified time) cost no further requests.
+async fn run_pulls(
+    pool: &PgPool,
+    wc: &WindchillClient,
+    run_id: Uuid,
+    tally: &mut Tally,
+    fatal: &mut Option<String>,
+    refreshed: &mut HashSet<(ObjectKind, String)>,
+) -> AppResult<()> {
+    for pull in pulls::enabled_pulls(pool).await? {
+        let Some(kind) = pull.object_kind() else {
+            continue;
+        };
+        let objects = match wc
+            .list_set(kind, &pull.set(), pull.max_objects.max(1) as usize)
+            .await
+        {
+            Ok(objects) => objects,
+            Err(e) => {
+                tally.errors += 1;
+                pulls::record_result(pool, pull.id, 0, 0, Some(&e.to_string())).await?;
+                if e.is_fatal() {
+                    *fatal = Some(e.to_string());
+                    return Ok(());
+                }
+                tally.last_error = Some(format!("{}: {e}", pull.name));
+                continue;
+            }
+        };
+        let table_id = mirror::mirror_table_id(pool, kind).await?;
+        // What each object looks like here now
+        let have: HashMap<String, Value> = sqlx::query_as::<_, (String, Value)>(
+            "SELECT item_code, properties FROM items WHERE item_type_id = $1 AND is_latest",
+        )
+        .bind(table_id)
+        .fetch_all(pool)
+        .await?
+        .into_iter()
+        .collect();
+        let found = objects.len() as i32;
+        let mut added = 0;
+        for object in objects {
+            if !refreshed.insert((kind, object.number.clone())) {
+                continue;
+            }
+            tally.checked += 1;
+            if let Some(props) = have.get(&object.number) {
+                let same = |key: &str, v: Option<&String>| {
+                    props.get(key).and_then(Value::as_str) == v.map(String::as_str)
+                };
+                if same("wc_revision", Some(&object.revision))
+                    && same("state", Some(&object.state))
+                    && same("wc_modified", object.last_modified.as_ref())
+                {
+                    continue;
+                }
+            }
+            let object = wc.with_change_notice(object).await;
+            let update = mirror::upsert(pool, wc, table_id, &object, Utc::now()).await?;
+            if update.created {
+                added += 1;
+                tally.added += 1;
+            } else if !update.changes.is_empty() {
+                tally.changed += 1;
+                tally.flagged_links += update.flagged_links as i32;
+                if tally.changed_list.len() < DETAIL_CAP {
+                    tally.changed_list.push(json!({
+                        "kind": kind.key(),
+                        "number": object.number,
+                        "item_id": update.item_id,
+                        "fields": update.changes.iter().map(|(k, before, after)| json!({
+                            "key": k, "from": before, "to": after
+                        })).collect::<Vec<_>>(),
+                        "flagged_links": update.flagged_links,
+                    }));
+                }
+            }
+            if tally.checked % 25 == 0 {
+                progress(pool, run_id, tally).await?;
+            }
+        }
+        pulls::record_result(pool, pull.id, found, added, None).await?;
     }
     Ok(())
 }

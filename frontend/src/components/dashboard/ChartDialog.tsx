@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useMemo, useState } from 'react'
 import { useMutation, useQueryClient } from '@tanstack/react-query'
 import { toast } from 'sonner'
 import {
@@ -6,6 +6,7 @@ import {
   BarChart3,
   Grid3x3,
   Hash,
+  History,
   PieChart,
   ScatterChart,
   TrendingUp,
@@ -68,11 +69,14 @@ const KIND_OPTIONS: { kind: ChartKind; label: string; hint: string; Icon: typeof
   { kind: 'scatter', label: 'Scatter', hint: 'Two values per record', Icon: ScatterChart },
   { kind: 'kpi', label: 'Number', hint: 'One headline figure', Icon: Hash },
   { kind: 'line', label: 'Progress', hint: 'Created and released', Icon: Activity },
+  { kind: 'history', label: 'Over time', hint: 'Values day by day', Icon: History },
 ]
 
 const HAS_GROUP: ChartKind[] = ['bar', 'pie', 'table', 'trend']
 const HAS_SPLIT: ChartKind[] = ['bar', 'table', 'trend']
-const HAS_MEASURE: ChartKind[] = ['bar', 'pie', 'table', 'trend', 'kpi']
+const HAS_MEASURE: ChartKind[] = ['bar', 'pie', 'table', 'trend', 'kpi', 'history']
+/** Field types an "over time" chart can split by (own columns; lifecycle too) */
+const HISTORY_GROUP_TYPES = ['text', 'enum', 'boolean']
 
 /** The title a chart gets until the person types their own. */
 function suggestTitle(itemType: ItemTypeWithFields, cols: ChartColumns, s: BuilderState): string {
@@ -85,6 +89,8 @@ function suggestTitle(itemType: ItemTypeWithFields, cols: ChartColumns, s: Build
       return `${itemType.name} progress over time`
     case 'kpi':
       return op === 'count' ? `${itemType.name} records` : what
+    case 'history':
+      return `${what} over time${s.groupBy ? ` by ${name(s.groupBy)}` : ''}`
     case 'scatter':
       return s.xField && s.yField ? `${cols.nameOf(s.yField)} against ${name(s.xField)}` : ''
     default: {
@@ -163,6 +169,13 @@ function configOf(s: BuilderState): ChartConfig {
     } satisfies ScatterChartConfig
   }
   if (s.kind === 'kpi') return { ...measure, ...filters } satisfies KpiChartConfig
+  if (s.kind === 'history') {
+    return {
+      ...(s.groupBy ? { group_by: s.groupBy } : {}),
+      ...measure,
+      ...filters,
+    } as GroupedChartConfig
+  }
   return {
     group_by: s.groupBy,
     step: s.step,
@@ -189,6 +202,16 @@ export function ChartDialog({ open, onOpenChange, itemType, chart, saveTo }: Cha
   const cols = useChartColumns(itemType)
   const { groupable, numbers: numeric, dates } = cols
   const isDate = (key: string) => cols.kindOf(key) === 'date'
+  // "Over time" reads the activity log: only this table's own columns
+  const { historyGroups, historyNumbers } = useMemo(() => {
+    const typeOf = (key: string) => itemType.fields.find((f) => f.key === key)?.data_type ?? ''
+    return {
+      historyGroups: groupable.filter(
+        (c) => c.key === LIFECYCLE_KEY || HISTORY_GROUP_TYPES.includes(typeOf(c.key))
+      ),
+      historyNumbers: numeric.filter((c) => ['number', 'unit_number'].includes(typeOf(c.key))),
+    }
+  }, [itemType.fields, groupable, numeric])
 
   const [s, setS] = useState<BuilderState>(() => stateOf(itemType, chart))
   const [title, setTitle] = useState('')
@@ -211,12 +234,28 @@ export function ChartDialog({ open, onOpenChange, itemType, chart, saveTo }: Cha
     if (s.kind === 'pie' && op !== 'count' && op !== 'sum') set({ measure: 'count' })
     if (s.kind === 'trend' && cols.kindOf(s.groupBy) !== 'date' && dates[0])
       set({ groupBy: dates[0].key })
+    if (s.kind === 'history') {
+      if (s.groupBy && !historyGroups.some((c) => c.key === s.groupBy)) set({ groupBy: '' })
+      const [, key] = s.measure.split(':')
+      if (key && !historyNumbers.some((c) => c.key === key)) set({ measure: 'count' })
+    }
     if (s.kind === 'scatter') {
       const axes = [...numeric, ...dates]
       if (!s.xField && axes[0]) set({ xField: (dates[0] ?? axes[0]).key })
       if (!s.yField && numeric[0]) set({ yField: numeric[0].key })
     }
-  }, [s.kind, s.measure, s.groupBy, s.xField, s.yField, cols, dates, numeric])
+  }, [
+    s.kind,
+    s.measure,
+    s.groupBy,
+    s.xField,
+    s.yField,
+    cols,
+    dates,
+    numeric,
+    historyGroups,
+    historyNumbers,
+  ])
 
   const shownTitle = titleEdited ? title : suggestTitle(itemType, cols, s)
 
@@ -251,7 +290,7 @@ export function ChartDialog({ open, onOpenChange, itemType, chart, saveTo }: Cha
       ? s.series.length > 0
       : s.kind === 'scatter'
         ? !!s.xField && !!s.yField
-        : s.kind === 'kpi' || s.groupBy !== '')
+        : s.kind === 'kpi' || s.kind === 'history' || s.groupBy !== '')
 
   const columnSelect = (
     id: string,
@@ -456,6 +495,24 @@ export function ChartDialog({ open, onOpenChange, itemType, chart, saveTo }: Cha
             </div>
           )}
 
+          {s.kind === 'history' && (
+            <div className="space-y-2">
+              <Label htmlFor="group_by">One line per</Label>
+              {columnSelect(
+                'group_by',
+                s.groupBy,
+                (v) => set({ groupBy: v }),
+                historyGroups,
+                'Nothing (one line)'
+              )}
+              <p className="text-xs text-muted-foreground">
+                Rebuilt from the activity log, so it shows past days too. Windchill tables change
+                with each sync. Conditions pick records by their values today.
+              </p>
+              {error('group_by')}
+            </div>
+          )}
+
           {HAS_MEASURE.includes(s.kind) && (
             <div className="space-y-2">
               <Label htmlFor="measure">Show</Label>
@@ -468,7 +525,7 @@ export function ChartDialog({ open, onOpenChange, itemType, chart, saveTo }: Cha
                   {(['sum', 'avg', 'min', 'max'] as const)
                     .filter((m) => s.kind !== 'pie' || m === 'sum')
                     .flatMap((m) =>
-                      numeric.map((f) => (
+                      (s.kind === 'history' ? historyNumbers : numeric).map((f) => (
                         <SelectItem key={`${m}:${f.key}`} value={`${m}:${f.key}`}>
                           {MEASURE_WORDS[m]} {f.name.toLowerCase()}
                         </SelectItem>
@@ -510,7 +567,7 @@ export function ChartDialog({ open, onOpenChange, itemType, chart, saveTo }: Cha
                 ? s.series.length > 0
                 : s.kind === 'scatter'
                   ? !!s.xField && !!s.yField
-                  : s.kind === 'kpi' || s.groupBy !== ''
+                  : s.kind === 'kpi' || s.kind === 'history' || s.groupBy !== ''
             }
           />
 

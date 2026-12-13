@@ -30,7 +30,7 @@ pub struct Preview {
 /// per column, so the client can build the mapping screen.
 pub async fn preview(multipart: Multipart) -> AppResult<Json<Preview>> {
     let upload = read_upload(multipart).await?;
-    let sheet = parse::parse_upload(&upload.filename, &upload.bytes)?;
+    let sheet = parse::parse_upload_blocking(upload.filename, upload.bytes).await?;
     let guessed_types = parse::guess_types(&sheet);
     Ok(Json(Preview {
         enum_options: parse::enum_options(&sheet, &guessed_types),
@@ -71,7 +71,7 @@ pub async fn import_items(
                 format!("Send the import options as JSON: {}", e),
             )]))
         })?;
-    let sheet = parse::parse_upload(&upload.filename, &upload.bytes)?;
+    let sheet = parse::parse_upload_blocking(upload.filename, upload.bytes).await?;
     let csv = query.format.as_deref() == Some("problems_csv");
     // The problem list is always a dry run: nothing is saved twice
     let dry_run = csv || query.dry_run.unwrap_or(true);

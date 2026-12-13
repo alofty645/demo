@@ -57,6 +57,9 @@ import type {
   WindchillColumnInput,
   WindchillHit,
   WindchillKind,
+  WindchillPull,
+  WindchillPullInput,
+  WindchillPullPreview,
   WindchillResolved,
   WindchillStatus,
   FormatRule,
@@ -826,6 +829,50 @@ export async function resolveWindchill(
 /** Starts a sync in the background; poll the status for its progress. */
 export async function startWindchillSync(): Promise<{ run_id: string }> {
   const response = await apiFetch(`${API_BASE}/windchill/sync`, { method: 'POST' })
+  return handleResponse(response)
+}
+
+// Scheduled Windchill pulls: whole sets copied in on every sync
+export async function listWindchillPulls(): Promise<WindchillPull[]> {
+  const response = await apiFetch(`${API_BASE}/windchill/pulls`)
+  return handleResponse(response)
+}
+
+export async function createWindchillPull(data: WindchillPullInput): Promise<WindchillPull> {
+  const response = await apiFetch(`${API_BASE}/windchill/pulls`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(data),
+  })
+  return handleResponse(response)
+}
+
+export async function updateWindchillPull(
+  id: string,
+  data: WindchillPullInput
+): Promise<WindchillPull> {
+  const response = await apiFetch(`${API_BASE}/windchill/pulls/${id}`, {
+    method: 'PATCH',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(data),
+  })
+  return handleResponse(response)
+}
+
+export async function deleteWindchillPull(id: string): Promise<void> {
+  const response = await apiFetch(`${API_BASE}/windchill/pulls/${id}`, { method: 'DELETE' })
+  await handleResponse(response)
+}
+
+/** How many objects the conditions match in Windchill now (live, up to 500). */
+export async function previewWindchillPull(
+  data: WindchillPullInput
+): Promise<WindchillPullPreview> {
+  const response = await apiFetch(`${API_BASE}/windchill/pulls/preview`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(data),
+  })
   return handleResponse(response)
 }
 
