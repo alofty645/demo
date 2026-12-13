@@ -58,7 +58,7 @@ jobs:
         run: cargo audit
 
   frontend:
-    name: Frontend (lint, build, audit)
+    name: Frontend (lint, tests, build, audit)
     runs-on: ubuntu-latest
     defaults:
       run:
@@ -75,6 +75,8 @@ jobs:
         run: npm run format:check
       - name: Lint
         run: npm run lint
+      - name: Unit tests
+        run: npm test
       - name: Build (type check)
         run: npm run build
       - name: Dependency audit
