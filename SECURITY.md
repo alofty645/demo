@@ -54,6 +54,9 @@ in Microsoft Entra ID; then `AUTH_MODE=entra` turns on single sign-on
 
 **API**
 - Request bodies limited to 1 MB (10 MB only for spreadsheet import); over the limit is 413.
+- Spreadsheets are read cell by cell with limits on rows, columns and filled cells, so a
+  small file that claims a huge sheet can't exhaust the API's memory; parsing runs off the
+  request threads.
 - Requests time out after 30 seconds (408).
 - CORS allows only the app's own origin (`ALLOWED_ORIGIN`).
 - Server errors return `"Internal server error"` and never SQL text or internals;
