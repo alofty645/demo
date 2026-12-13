@@ -49,7 +49,7 @@ in Microsoft Entra ID; then `AUTH_MODE=entra` turns on single sign-on
 - `Content-Security-Policy: default-src 'self'; connect-src 'self' https://login.microsoftonline.com; img-src 'self' data: blob:; frame-src blob:; object-src blob:; style-src 'self' 'unsafe-inline'; frame-ancestors 'none'`
   (`blob:` only lets the app show attachment previews it fetched itself)
 - `X-Content-Type-Options: nosniff`, `Referrer-Policy: strict-origin-when-cross-origin`,
-  `X-Frame-Options: DENY`; server version hidden; request bodies capped at 10 MB
+  `X-Frame-Options: DENY`, `Permissions-Policy` (no camera, microphone, location, payment, USB); server version hidden; request bodies capped at 10 MB
   (26 MB on the attachment upload route).
 
 **API**

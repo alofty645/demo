@@ -26,6 +26,13 @@ for h in "Content-Security-Policy: default-src 'self'" "X-Content-Type-Options: 
     grep -qiF "$h" <<<"$headers" || fail "missing header: $h"
 done
 grep -qiE '^server: nginx/' <<<"$headers" && fail "nginx version is exposed"
+grep -qiF "Permissions-Policy: camera=()" <<<"$headers" || fail "missing header: Permissions-Policy"
+grep -qiF "Cache-Control: no-cache" <<<"$headers" || fail "index.html should not be cached"
+asset="$(curl -fsS "$base/" | grep -oE '/assets/[^"]+\.js' | head -1)"
+[ -n "$asset" ] || fail "no script asset in index.html"
+asset_headers="$(curl -fsSI "$base$asset")"
+grep -qiF "Cache-Control: max-age=31536000" <<<"$asset_headers" || fail "assets should be cached"
+grep -qiF "Content-Security-Policy: default-src 'self'" <<<"$asset_headers" || fail "assets lost the security headers"
 
 echo "== health and API through nginx"
 curl -fsS "$base/api/health" | grep -q '"db":"ok"' || fail "health"

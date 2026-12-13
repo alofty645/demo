@@ -189,9 +189,17 @@ impl EntraSettings {
 
 /// Plain http is accepted only for a provider on this machine (a local mock).
 fn is_local_http(url: &str) -> bool {
-    ["http://localhost", "http://127.0.0.1", "http://[::1]"]
-        .iter()
-        .any(|p| url.starts_with(p))
+    // Compare the parsed host exactly: a prefix check would also accept
+    // `http://localhost.example.com`.
+    url::Url::parse(url).is_ok_and(|u| {
+        u.scheme() == "http"
+            && match u.host() {
+                Some(url::Host::Domain(d)) => d.eq_ignore_ascii_case("localhost"),
+                Some(url::Host::Ipv4(ip)) => ip.is_loopback(),
+                Some(url::Host::Ipv6(ip)) => ip.is_loopback(),
+                None => false,
+            }
+    })
 }
 
 /// The claims this app reads from an Entra access token.

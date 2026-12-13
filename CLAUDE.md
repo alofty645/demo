@@ -197,7 +197,7 @@ docker run --rm -v "$PWD/frontend:/app" -w /app node:22-alpine sh -c "npm ci && 
 - `GET /api/users` → `[{ id, name, title, role }]` (role `Engineer` | `Approver`); in entra mode only people who have signed in
 
 ### Health & Search
-- `GET /api/health` → `{ status, db }`
+- `GET /api/health` → 200 `{ status: "ok", db: "ok" }`, or 503 `{ status: "error", db: "error" }` when the database doesn't answer within 3 s
 - `GET /api/search?q=<query>&limit=20&type=<slug>` → array of matching items; with `type`, an empty `q` lists that table
 
 ### Item Types (Tables)

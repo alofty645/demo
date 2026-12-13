@@ -100,7 +100,7 @@ pub async fn validate(pool: &PgPool, config: &Value) -> AppResult<Value> {
     let mut names: HashSet<String> = HashSet::new();
     for (i, v) in inputs.iter().enumerate() {
         let err =
-            |field: &str, msg: String| AppError::field(&format!("values.{}.{}", i, field), msg);
+            |field: &str, msg: String| AppError::field(format!("values.{}.{}", i, field), msg);
         let name = v["name"].as_str().unwrap_or_default().trim().to_string();
         if !valid_name(&name) {
             return Err(err(
@@ -176,7 +176,7 @@ pub async fn validate(pool: &PgPool, config: &Value) -> AppResult<Value> {
     let mut rules = Vec::new();
     for (i, r) in rules_in.iter().enumerate() {
         let err = |field: &str, msg: &str| {
-            AppError::field(&format!("rag_rules.{}.{}", i, field), msg.to_string())
+            AppError::field(format!("rag_rules.{}.{}", i, field), msg.to_string())
         };
         let value = r["value"].as_str().unwrap_or_default();
         if !names.contains(value) {
