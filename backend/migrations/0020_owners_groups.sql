@@ -40,12 +40,12 @@ CREATE INDEX items_owner_group_idx ON items (owner_group_id) WHERE owner_group_i
 -- Approval steps can name groups as well as people
 ALTER TABLE approval_steps ADD COLUMN group_ids UUID[] NOT NULL DEFAULT '{}';
 
--- SET_OWNER joins the audit actions (full list so far)
+-- SET_OWNER joins the audit actions (full list so far, after 0019's attachments)
 ALTER TABLE audit_logs DROP CONSTRAINT audit_logs_action_check;
 ALTER TABLE audit_logs ADD CONSTRAINT audit_logs_action_check
     CHECK (action IN ('CREATE', 'UPDATE_FIELD', 'ADD_LINK', 'REMOVE_LINK', 'REVISE', 'RELEASE',
                       'OBSOLETE', 'CLEAR_SUSPECT', 'MARK_SUSPECT', 'SUBMIT', 'APPROVE', 'REJECT',
-                      'IMPORT', 'BASELINE', 'APPROVE_STEP', 'SET_OWNER'));
+                      'IMPORT', 'BASELINE', 'APPROVE_STEP', 'ATTACH', 'DETACH', 'SET_OWNER'));
 
 -- Group changes go to the outbox like other settings
 ALTER TABLE outbox_events DROP CONSTRAINT outbox_events_aggregate_type_check;

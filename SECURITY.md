@@ -46,9 +46,11 @@ in Microsoft Entra ID; then `AUTH_MODE=entra` turns on single sign-on
 - CI builds the images and checks headers, published ports and non-root users on every change.
 
 **Web server (nginx)**
-- `Content-Security-Policy: default-src 'self'; connect-src 'self' https://login.microsoftonline.com; img-src 'self' data:; style-src 'self' 'unsafe-inline'; frame-ancestors 'none'`
+- `Content-Security-Policy: default-src 'self'; connect-src 'self' https://login.microsoftonline.com; img-src 'self' data: blob:; frame-src blob:; object-src blob:; style-src 'self' 'unsafe-inline'; frame-ancestors 'none'`
+  (`blob:` only lets the app show attachment previews it fetched itself)
 - `X-Content-Type-Options: nosniff`, `Referrer-Policy: strict-origin-when-cross-origin`,
-  `X-Frame-Options: DENY`; server version hidden; request bodies capped at 10 MB.
+  `X-Frame-Options: DENY`; server version hidden; request bodies capped at 10 MB
+  (26 MB on the attachment upload route).
 
 **API**
 - Request bodies limited to 1 MB (10 MB only for spreadsheet import); over the limit is 413.
@@ -60,6 +62,19 @@ in Microsoft Entra ID; then `AUTH_MODE=entra` turns on single sign-on
   audit trail cannot drift from the data. Released records cannot be edited.
 - Edit conflict protection: a save based on stale data is refused (409) instead of
   silently overwriting someone else's change.
+
+**File attachments**
+- Accepted by an allow-list of types (PDF, PNG/JPEG/GIF/WebP, text/CSV, Excel, Word,
+  PowerPoint, STEP), each checked against the file's real contents, so a renamed HTML or
+  program is refused. HTML, SVG and scripts are never accepted. 25 MB per file, 100 per record.
+- The server sets the stored type from the extension, never from the browser, and strips
+  folders and control characters from file names.
+- Downloads are always sent as `attachment` with `nosniff` and
+  `Content-Security-Policy: default-src 'none'; sandbox`; previews are shown from a blob the
+  app fetched with the user's sign-in, so a file can't run script in the app.
+- Files are stored in the database, so backups and restores carry them; each upload and
+  removal has its audit row in the same transaction. Released revisions' files can't change.
+- Not yet: virus scanning. Add an antivirus check (e.g. ClamAV) before production use.
 
 **Change control**
 - CI on every pull request: formatting, `clippy -D warnings`, integration tests against

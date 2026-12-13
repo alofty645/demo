@@ -10,6 +10,7 @@ import {
   Inbox,
   LayoutDashboard,
   Network,
+  Radar,
   Search,
   Users,
 } from 'lucide-react'
@@ -166,6 +167,12 @@ export function Layout({ children }: LayoutProps) {
             label="Relationship map"
             isActive={pathname === '/graph'}
             onClick={() => navigate('/graph')}
+          />
+          <NavLink
+            icon={<Radar className="h-4 w-4" />}
+            label="Impact"
+            isActive={pathname === '/impact'}
+            onClick={() => navigate('/impact')}
           />
           <NavLink
             icon={<Users className="h-4 w-4" />}

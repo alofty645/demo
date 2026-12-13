@@ -4,7 +4,7 @@
 
 **Goal:** Groups, table/record owners, group approval steps and a "My work" landing page (PR 1 of the spec).
 
-**Architecture:** Migration 0018 adds `groups`/`group_members` and owner columns on `item_types` and `items`. A new `owners.rs` module resolves effective owners and owned-record sets; new routes `groups.rs`, `owners.rs` (set owner) and `my_work.rs`. Approval deciders expand groups in `approvals::step_deciders`. Frontend adds Groups and My work pages, an Owner grid column, and group pickers.
+**Architecture:** Migration 0020 adds `groups`/`group_members` and owner columns on `item_types` and `items`. A new `owners.rs` module resolves effective owners and owned-record sets; new routes `groups.rs`, `owners.rs` (set owner) and `my_work.rs`. Approval deciders expand groups in `approvals::step_deciders`. Frontend adds Groups and My work pages, an Owner grid column, and group pickers.
 
 **Tech Stack:** Rust (Axum 0.8, sqlx runtime queries), PostgreSQL 16, React + AG Grid Community, Prettier.
 
@@ -33,7 +33,7 @@
 
 ### Task 1: Migration and model columns
 
-**Files:** Create `backend/migrations/0018_owners_groups.sql`; Modify `backend/src/models.rs`.
+**Files:** Create `backend/migrations/0020_owners_groups.sql`; Modify `backend/src/models.rs`.
 
 - [ ] Tables `groups(id, name, description, created_at, updated_at)` with unique index on `lower(name)`; `group_members(group_id → groups ON DELETE CASCADE, user_id → users, PK both)`.
 - [ ] `item_types.owner_user_id/owner_group_id`, `items.owner_user_id/owner_group_id` (FK, `CHECK (num_nonnulls(..) <= 1)`), index on `items(owner_user_id)`, `items(owner_group_id)`.

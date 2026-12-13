@@ -12,7 +12,11 @@ dbq() {
     docker compose exec -T db sh -c 'psql -U "$POSTGRES_USER" -d "$POSTGRES_DB" -tAc "$0"' "$1" | tr -d '[:space:]'
 }
 counts() {
-    dbq "SELECT (SELECT count(*) FROM items)||'/'||(SELECT count(*) FROM item_links)||'/'||(SELECT count(*) FROM audit_logs)"
+    dbq "SELECT (SELECT count(*) FROM items)||'/'||(SELECT count(*) FROM item_links)||'/'||(SELECT count(*) FROM audit_logs)||'/'||(SELECT count(*) FROM attachments)"
+}
+# Fingerprint of every stored file's bytes, so the drill proves attachments survive intact
+files_md5() {
+    dbq "SELECT coalesce(md5(string_agg(md5(content), ',' ORDER BY id)), 'none') FROM attachment_blobs"
 }
 
 echo "== headers"
@@ -47,18 +51,37 @@ for s in api web backup windchill-mock; do
     [ "$user" != 0 ] || fail "$s runs as root"
 done
 
+echo "== attachments: a 12 MB upload through nginx, served back byte for byte"
+draft="$(dbq "SELECT i.id FROM items i JOIN item_types t ON t.id = i.item_type_id WHERE i.lifecycle_state = 'Draft' AND NOT t.is_external LIMIT 1")"
+[ -n "$draft" ] || fail "no Draft record to attach to"
+big="$(mktemp)"; got="$(mktemp)"
+{ printf '%%PDF-1.4\n'; head -c 12000000 /dev/urandom; } > "$big"
+att="$(curl -fsS -F "file=@$big;filename=smoke-report.pdf" "$base/api/items/$draft/attachments")" || fail "attachment upload"
+att_id="$(sed -E 's/.*"id":"([^"]+)".*/\1/' <<<"$att")"
+curl -fsS -D "$got.h" -o "$got" "$base/api/attachments/$att_id/content" || fail "attachment download"
+cmp -s "$big" "$got" || fail "downloaded attachment differs from the upload"
+grep -qiF "content-disposition: attachment" "$got.h" || fail "attachment not served as a download"
+grep -qiF "x-content-type-options: nosniff" "$got.h" || fail "attachment without nosniff"
+code="$(curl -s -o /dev/null -w '%{http_code}' -F "file=@$big;filename=page.html" "$base/api/items/$draft/attachments")"
+[ "$code" = 422 ] || fail "an .html upload got $code, expected 422"
+rm -f "$big" "$got" "$got.h"
+
 echo "== backup and restore drill"
 before="$(counts)"
+files_before="$(files_md5)"
+[ "$files_before" != none ] || fail "no attachment bytes to back up"
 [ "${before%%/*}" -gt 0 ] || fail "no seeded items to back up"
 docker compose run --rm -T backup now
 dump="$(docker compose run --rm -T --entrypoint ls backup -1 /backups | tr -d '\r' | grep '^plm-' | tail -1)"
 [ -n "$dump" ] || fail "no dump written"
-# Lose data: delete two records that nothing links to.
+# Lose data: delete two records that nothing links to, and every stored file.
 dbq "DELETE FROM items WHERE id IN (SELECT id FROM items WHERE id NOT IN (SELECT target_item_id FROM item_links) LIMIT 2)" >/dev/null
+dbq "DELETE FROM attachments; DELETE FROM attachment_blobs" >/dev/null
 [ "$(counts)" != "$before" ] || fail "delete did not change counts"
 if scripts/restore.sh "$dump"; then fail "restore into a non-empty database did not refuse"; fi
 scripts/restore.sh "$dump" --force
 after="$(counts)"
 [ "$after" = "$before" ] || fail "counts after restore $after differ from before $before"
-echo "items/links/audit before $before, after restore $after"
+[ "$(files_md5)" = "$files_before" ] || fail "attachment bytes differ after restore"
+echo "items/links/audit/attachments before $before, after restore $after (file bytes match)"
 echo "OK"

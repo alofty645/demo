@@ -42,6 +42,8 @@ import type {
   CreateBaseline,
   CreateMultiBaseline,
   RelationshipGraph,
+  Impact,
+  ChangeNoticeSummary,
   ApprovalFlow,
   ApprovalFlowStepInput,
   ItemApproval,
@@ -60,6 +62,7 @@ import type {
   MyWork,
   OwnerRef,
   TableOwner,
+  Attachment,
 } from './types'
 import { getActorId } from '@/lib/actor'
 import { accessToken, authMode, signIn } from '@/lib/auth'
@@ -498,6 +501,49 @@ function saveBlob(blob: Blob, fileName: string) {
   URL.revokeObjectURL(url)
 }
 
+// File attachments
+
+/** One revision's files, oldest first. */
+export async function listAttachments(itemId: string): Promise<Attachment[]> {
+  const response = await apiFetch(`${API_BASE}/items/${itemId}/attachments`)
+  return handleResponse(response)
+}
+
+/** Add a file to a Draft revision. The server checks its type and size. */
+export async function uploadAttachment(itemId: string, file: File): Promise<Attachment> {
+  const form = new FormData()
+  form.append('file', file)
+  const response = await apiFetch(`${API_BASE}/items/${itemId}/attachments`, {
+    method: 'POST',
+    body: form,
+  })
+  return handleResponse(response)
+}
+
+export async function deleteAttachment(id: string): Promise<void> {
+  const response = await apiFetch(`${API_BASE}/attachments/${id}`, { method: 'DELETE' })
+  if (!response.ok) {
+    throw await toApiError(response)
+  }
+}
+
+/**
+ * A file's bytes as a Blob typed by the server. Fetched (not linked) so sign-in
+ * headers go with it; previews show the blob, never the API URL.
+ */
+export async function fetchAttachmentBlob(attachment: Attachment): Promise<Blob> {
+  const response = await apiFetch(`${API_BASE}/attachments/${attachment.id}/content`)
+  if (!response.ok) {
+    throw await toApiError(response)
+  }
+  const bytes = await response.arrayBuffer()
+  return new Blob([bytes], { type: attachment.content_type })
+}
+
+export async function downloadAttachment(attachment: Attachment): Promise<void> {
+  saveBlob(await fetchAttachmentBlob(attachment), attachment.filename)
+}
+
 // Spreadsheet import
 
 /** Headers, first rows and guessed column types of an .xlsx/.csv file. */
@@ -682,6 +728,25 @@ export async function getRelationshipGraph(
   if (focus && depth) params.set('depth', String(depth))
   const query = params.toString()
   const response = await apiFetch(`${API_BASE}/graph${query ? `?${query}` : ''}`)
+  return handleResponse(response)
+}
+
+/** Everything a change to a record, or a Windchill change notice, reaches through links. */
+export async function getImpact(
+  source: { focus: string } | { changeNotice: string },
+  depth?: number
+): Promise<Impact> {
+  const params = new URLSearchParams()
+  if ('focus' in source) params.set('focus', source.focus)
+  else params.set('change_notice', source.changeNotice)
+  if (depth) params.set('depth', String(depth))
+  const response = await apiFetch(`${API_BASE}/impact?${params}`)
+  return handleResponse(response)
+}
+
+/** Change notices the Windchill copies refer to, newest first. */
+export async function listChangeNotices(): Promise<ChangeNoticeSummary[]> {
+  const response = await apiFetch(`${API_BASE}/impact/change-notices`)
   return handleResponse(response)
 }
 

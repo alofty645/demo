@@ -39,7 +39,8 @@ A graph-native, low-code Product Lifecycle Management platform for engineers to 
 │   │   ├── 0015_calculated_columns.sql
 │   │   ├── 0016_shared_dashboards.sql
 │   │   ├── 0017_format_rules.sql
-│   │   └── 0018_owners_groups.sql
+│   │   ├── 0019_attachments.sql
+│   │   └── 0020_owners_groups.sql
 │   ├── src/
 │   │   ├── main.rs           # Thin entrypoint
 │   │   ├── lib.rs            # Router builder, app state
@@ -53,6 +54,7 @@ A graph-native, low-code Product Lifecycle Management platform for engineers to 
 │   │   ├── formula.rs        # calculated (`formula`) columns: parse, check, evaluate
 │   │   ├── approvals.rs      # Approval flow steps, deciders (people + groups), notifications
 │   │   ├── owners.rs         # Effective owner (record → table → creator), group members, owned-by SQL
+│   │   ├── attachments.rs    # file type allow-list + content check, names, blob storage, revise copy
 │   │   ├── import/           # parse (xlsx/csv) and run (dry run/commit)
 │   │   ├── audit.rs          # audit_logs / outbox_events row helpers
 │   │   ├── actor.rs          # Actor extractor: signed-in user, or X-Acting-As in demo mode
@@ -69,6 +71,7 @@ A graph-native, low-code Product Lifecycle Management platform for engineers to 
 │   │   │   ├── quality.rs    # data quality dashboard
 │   │   │   ├── dashboards/   # per-table charts (mod.rs), shared dashboards (shared.rs), chart engine (engine.rs)
 │   │   │   ├── graph.rs      # relationship map (records + links across tables)
+│   │   │   ├── impact.rs     # impact view: what a record or change notice reaches back through links
 │   │   │   ├── approval_flows.rs # per-table approval flow builder
 │   │   │   ├── notifications.rs  # the acting user's notifications
 │   │   │   ├── users.rs
@@ -77,6 +80,7 @@ A graph-native, low-code Product Lifecycle Management platform for engineers to 
 │   │   │   ├── groups.rs     # groups of people (own tables/records, approve steps)
 │   │   │   ├── owners.rs     # set table owner / records' own owner
 │   │   │   ├── my_work.rs    # the acting person's work: approvals, suspects, rule problems, drafts
+│   │   │   ├── attachments.rs # list, upload, download, remove files on a record
 │   │   │   ├── windchill.rs  # status, search, resolve, sync, Windchill reference columns
 │   │   │   └── search.rs
 │   │   └── seed.rs           # Demo data seeder
@@ -103,7 +107,7 @@ A graph-native, low-code Product Lifecycle Management platform for engineers to 
         │   ├── approvals/    # Diff view, flow steps
         │   ├── windchill/    # WC mark, open-in-Windchill link, sync panel
         │   └── dialogs/      # AddColumn, NewTable, etc.
-        └── routes/           # Page components
+        └── routes/           # Page components (ImpactView: impact of a change)
 ```
 
 ## Architectural Invariants
@@ -301,9 +305,23 @@ docker run --rm -v "$PWD/frontend:/app" -w /app node:22-alpine sh -c "npm ci && 
 - `GET /api/approval-flows`, `GET|PUT /api/item-types/{slug}/approval-flow` `{ steps: [{ name, rule: any|all, approver_ids }] }`; PUT approvers only, max 6 steps, `all` needs 2+ named approvers, empty `approver_ids` = anyone with the Approver role, `[]` steps = default flow (one step, any approver)
 - `GET /api/notifications?limit=30` → `{ unread_count, notifications: [{ id, kind, title, body, actor_name, item_id, type_slug, created_at, read_at }] }`; kinds `approval_waiting`, `approval_progress`, `approved`, `rejected`, `suspect`; `POST /api/notifications/{id}/read`, `POST /api/notifications/read-all`
 
+### File attachments (per revision)
+- `GET /api/items/{id}/attachments` → `[{ id, item_id, filename, content_type, preview: image|pdf|text|none, size_bytes, sha256, uploaded_by, uploaded_by_id, uploaded_at }]` oldest first
+- `POST /api/items/{id}/attachments` (multipart `file`) → the attachment; Draft only (409 `RECORD_LOCKED` otherwise, and on Windchill tables); 422 under `file` for types off the allow-list (pdf, png, jpg/jpeg, gif, webp, txt, log, csv, xlsx, xls, docx, doc, pptx, step/stp) or contents that don't match the extension; 413 over 25 MB; 409 past 100 files
+- `GET /api/attachments/{id}/content` → the bytes, always `Content-Disposition: attachment`, `nosniff`, `CSP: default-src 'none'; sandbox`; the browser previews from a fetched blob
+- `DELETE /api/attachments/{id}` → 204; Draft only
+- Writes `ATTACH`/`DETACH` audit rows (`field_key` `attachments`, value `{ attachment_id, filename, size_bytes, sha256 }`) and `ATTACHMENT_ADDED`/`ATTACHMENT_REMOVED` outbox events; revise copies the files onto the new Draft
+- Bytes live in `attachment_blobs` (one row per distinct SHA-256), so pg_dump backups and restore carry them; route body limit 25 MB + framing, 120 s timeout, nginx 26 MB
+
 ### Links
 - `POST /api/links/{id}/clear-suspect` → clear suspect flag on link
 - `GET /api/graph?focus=<id>&depth=1..6` → relationship map `{ focus, depth, tables, nodes: [{ id, item_code, revision, label, lifecycle_state, type_slug, distance, suspect_links }], edges: [{ id, source, target, field_key, field_name, is_suspect, pinned_target_revision }], suspect_count, truncated }`; nodes are latest revisions, a link to an older revision lands on its record's latest; no `focus` = every record (max 600), with `focus` = records within `depth` links either way (default 2); 400 bad depth, 404 unknown focus
+
+### Impact (read only; `/impact` in the app)
+- `GET /api/impact?focus=<id>|change_notice=<number>&depth=1..10` (default 6) → `{ source: { kind: record|change_notice, number, record }, changed, records, tables: [{ slug, name, icon, is_external, count }], counts: { total, released, in_review, draft, suspect, by_distance }, depth, truncated }`
+- Walks links backwards (records that link to the change, then records that link to those, …), breadth first over latest revisions; a link pinned to an older revision still counts. Each record: `distance`, `via` (the link it holds onto a record one hop nearer: `target_id, target_code, field_name, is_suspect, pinned_target_revision`), `via_count`, `path` (codes from the change); max 2000 records
+- A change notice starts from the Windchill copies whose `change_notice` (latest change notice) is that number, case-insensitive, whether or not the notice itself was copied in; a focus on a copied-in change notice does the same. 400 neither/both or bad depth, 404 unknown record or a number nothing refers to
+- `GET /api/impact/change-notices` → `[{ number, name, record_id, changed_count, changed: [{ code, name }] (first 3) }]`, newest number first
 
 ### Windchill (read-only; off unless `WINDCHILL_URL` is set)
 - Env: `WINDCHILL_URL` (…/Windchill), `WINDCHILL_USER`, `WINDCHILL_PASSWORD` (both required with the URL), optional `WINDCHILL_LINK_URL`, `WINDCHILL_ODATA_PATH` (default `servlet/odata`), `WINDCHILL_SYNC_MINUTES` (default 60, 0 = manual only), `WINDCHILL_TIMEOUT_SECS` (default 20); bad values fail startup
@@ -336,7 +354,7 @@ scripts/restore.sh <dump-name> [--force]                   # restore (see docs/r
 }
 ```
 
-Status codes: 400 (malformed), 401 (`UNAUTHORIZED`, entra mode), 403 (`FORBIDDEN`), 404 (not found), 408 (`TIMEOUT`, over 30 s), 409 (conflict), 413 (`PAYLOAD_TOO_LARGE`, body over 1 MB; import 10 MB via `IMPORT_BODY_LIMIT`), 422 (validation), 500 (`INTERNAL_ERROR`, message always "Internal server error"), 502 (`WINDCHILL_UNAVAILABLE`), 503 (`SERVICE_UNAVAILABLE`, Entra keys unreachable)
+Status codes: 400 (malformed), 401 (`UNAUTHORIZED`, entra mode), 403 (`FORBIDDEN`), 404 (not found), 408 (`TIMEOUT`, over 30 s), 409 (conflict), 413 (`PAYLOAD_TOO_LARGE`, body over 1 MB; import 10 MB via `IMPORT_BODY_LIMIT`; attachments 25 MB via `ATTACHMENT_BODY_LIMIT`), 422 (validation), 500 (`INTERNAL_ERROR`, message always "Internal server error"), 502 (`WINDCHILL_UNAVAILABLE`), 503 (`SERVICE_UNAVAILABLE`, Entra keys unreachable)
 
 ## Decisions
 
@@ -405,4 +423,8 @@ Status codes: 400 (malformed), 401 (`UNAUTHORIZED`, entra mode), 403 (`FORBIDDEN
 | 2026-12-12 | Windchill sync is read-only (GET via WRS OData, basic auth service account), scheduled plus on demand, one run at a time via `windchill_sync_lease` | Windchill stays the master; no write access to request from IT |
 | 2026-12-12 | A Windchill revision or state change marks inbound links suspect through `graph_engine::mark_suspect_for_external_change`; other field changes only update the copy | Reuses the existing review/clear flow; name or owner edits don't need engineering review |
 | 2026-12-12 | Sync writes are attributed to a "Windchill sync" system actor (`changed_by_id` NULL) | Every change still has an audit row without inventing a user |
+| 2026-12-12 | Impact follows links backwards from the change (who depends on it), not both ways like the map; a change notice's scope is the Windchill copies whose latest change notice it is | A record's own links are what it uses, not what a change to it breaks; the sync already keeps `change_notice`, so no extra Windchill calls or stored copy |
 | 2026-12-12 | Windchill is off unless `WINDCHILL_URL` is set; bad settings fail startup; the stand-in mock is a separate binary in the API image under a compose profile | Same pattern as `AUTH_MODE`; demos and CI exercise the real client code path |
+| 2026-12-12 | Attachment bytes are stored in Postgres (`attachment_blobs`, deduplicated by SHA-256), not on a volume or object store | Backups, restore and the restore drill carry files with no extra step; an upload commits with its audit row; fine at POC sizes (25 MB cap), move to object storage if files grow large |
+| 2026-12-12 | Attachments belong to a revision and follow its lock: only Drafts change; revise copies them | Keeps invariant 4: a released revision's files are as fixed as its values |
+| 2026-12-12 | File type comes from an extension allow-list checked against the file's magic bytes; downloads are always `attachment` + sandbox CSP and previews use fetched blobs | No HTML/SVG/script can run in the app's origin, and previews work with Entra bearer tokens |
