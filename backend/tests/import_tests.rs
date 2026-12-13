@@ -710,3 +710,51 @@ async fn test_import_unique_clash_with_existing_record(pool: PgPool) {
     assert_eq!(body["summary"]["duplicate"], 1, "{}", body);
     assert_eq!(row(&body, 2)["errors"]["serial"], "Already used by P-1");
 }
+
+// ---------------------------------------------------------------- oversized sheets
+
+/// A 5 KB workbook whose used range claims every cell of the sheet (one value in
+/// A1 and one in XFD1048576) used to make the parser allocate the whole range
+/// and abort the API. It is refused straight away instead.
+#[sqlx::test(migrations = "./migrations")]
+async fn test_sheet_with_far_away_cell_is_refused(pool: PgPool) {
+    let app = build_router(pool);
+    let started = std::time::Instant::now();
+    let (status, body) = preview(&app, "far.xlsx", &fixture("far_cell.xlsx")).await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{}", body);
+    let msg = body["error"]["details"]["file"].as_str().unwrap();
+    assert!(msg.contains("column 16,384"), "{msg}");
+    assert!(started.elapsed() < std::time::Duration::from_secs(10));
+}
+
+/// Data in the last row of the sheet is read without filling the rows between,
+/// and keeps its true row number.
+#[sqlx::test(migrations = "./migrations")]
+async fn test_sheet_with_far_away_row_reads_only_used_rows(pool: PgPool) {
+    let app = build_router(pool);
+    let (status, body) = preview(&app, "far.xlsx", &fixture("far_row.xlsx")).await;
+    assert_eq!(status, StatusCode::OK, "{}", body);
+    assert_eq!(body["row_count"], 2);
+    assert_eq!(body["sample_rows"][1][1], "Valve");
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn test_old_excel_formats_ask_for_xlsx(pool: PgPool) {
+    let app = build_router(pool);
+    let (status, body) = preview(&app, "parts.xls", b"\xD0\xCF\x11\xE0").await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{}", body);
+    assert!(body["error"]["message"].as_str().unwrap().contains(".xlsx"));
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn test_csv_column_limit(pool: PgPool) {
+    let app = build_router(pool);
+    let header: Vec<String> = (0..501).map(|i| format!("c{i}")).collect();
+    let csv = format!("{}\n", header.join(","));
+    let (status, body) = preview(&app, "wide.csv", csv.as_bytes()).await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{}", body);
+    // Trailing empty cells don't count towards the limit
+    let csv = format!("ID,Name{}\nP-1,Pump\n", ",".repeat(800));
+    let (status, body) = preview(&app, "trailing.csv", csv.as_bytes()).await;
+    assert_eq!(status, StatusCode::OK, "{}", body);
+}

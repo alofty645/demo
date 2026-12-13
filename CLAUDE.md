@@ -217,7 +217,7 @@ docker run --rm -v "$PWD/frontend:/app" -w /app node:22-alpine sh -c "npm ci && 
 - Links payload: single field → UUID string or null; multi field → array of UUIDs in order. Hydrated `links[key]` is an object for single fields and an array for multi fields; lookups through a multi link join values with ", "
 
 ### Spreadsheet import (multipart `file`, plus `options` JSON for runs)
-- `POST /api/imports/preview` → `{ headers, sample_rows (20), row_count, guessed_types, enum_options }`; .xlsx/.csv only (400 otherwise), 10 MB, 20,000 rows (422)
+- `POST /api/imports/preview` → `{ headers, sample_rows (20), row_count, guessed_types, enum_options }`; .xlsx/.xlsm/.csv only (400 otherwise, .xls/.ods asked to resave as .xlsx), 10 MB, 20,000 rows, 500 columns, 2,000,000 filled cells (422); parsed on the blocking pool, worksheets read cell by cell so a sheet's declared size never sets memory
 - `POST /api/item-types/{slug}/import?dry_run=true|false` with `options` `{ id_column, mapping: { header: field_key|null }, update_existing }` → `{ batch_id, summary: { ok, error, duplicate, updated }, rows: [{ row_number, status, item_code, errors }] }`; `dry_run` defaults to true; `&format=problems_csv` returns the problem rows as CSV with an `error` column
 - Link cells match the target's ID then its label (case-insensitive, trimmed); multi-link cells split on `,`/`;`; unmatched → row error, never created
 - Each committed record writes one `IMPORT` audit row with the shared `import_batch_id`; `GET /api/activity?batch=<id>` filters to one import

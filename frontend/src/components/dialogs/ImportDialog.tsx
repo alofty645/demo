@@ -331,7 +331,7 @@ export function ImportDialog({ open, onOpenChange, itemType }: ImportDialogProps
             <input
               ref={fileInput}
               type="file"
-              accept=".xlsx,.xlsm,.xls,.csv"
+              accept=".xlsx,.xlsm,.csv"
               className="hidden"
               aria-label="Spreadsheet file"
               onChange={(e) => {
