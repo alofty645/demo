@@ -1,18 +1,21 @@
-import { useEffect, useRef } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { useMutation, useQueryClient } from '@tanstack/react-query'
 import { useNavigate } from 'react-router-dom'
-import { AlertTriangle, Radar, RefreshCw } from 'lucide-react'
+import { AlertTriangle, Layers, Radar, RefreshCw } from 'lucide-react'
 import { toast } from 'sonner'
 import { ApiRequestError, startWindchillSync } from '@/api/client'
 import type { WindchillSyncRun } from '@/api/types'
 import { Button } from '@/components/ui/button'
 import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover'
 import { timeAgo, useWindchillStatus } from '@/lib/windchill'
+import { WindchillPullsDialog } from './WindchillPullsDialog'
 import { cn } from '@/lib/utils'
 
 function summary(run: WindchillSyncRun): string {
   if (run.status === 'running') return `Syncing… ${run.checked} checked`
   if (run.status === 'failed') return 'Last sync failed'
+  if (run.added > 0)
+    return `${run.added} new, ${run.changed} changed · ${timeAgo(run.finished_at ?? run.started_at)}`
   if (run.changed === 0) return `Up to date · ${timeAgo(run.finished_at ?? run.started_at)}`
   return `${run.changed} changed · ${timeAgo(run.finished_at ?? run.started_at)}`
 }
@@ -39,6 +42,7 @@ export function WindchillSyncPanel() {
   const queryClient = useQueryClient()
   const { data: status } = useWindchillStatus()
   const wasRunning = useRef(false)
+  const [pullsOpen, setPullsOpen] = useState(false)
 
   useEffect(() => {
     const running = !!status?.running
@@ -48,6 +52,8 @@ export function WindchillSyncPanel() {
       queryClient.invalidateQueries({ queryKey: ['itemTypes'] })
       queryClient.invalidateQueries({ queryKey: ['notifications'] })
       queryClient.invalidateQueries({ queryKey: ['dashboard'] })
+      queryClient.invalidateQueries({ queryKey: ['sharedDashboard'] })
+      queryClient.invalidateQueries({ queryKey: ['windchillPulls'] })
       const run = status?.last_run
       if (run?.status === 'failed') toast.error(run.message ?? 'Windchill sync failed')
       else if (run)
@@ -102,6 +108,16 @@ export function WindchillSyncPanel() {
             {status.sync_minutes ? `every ${status.sync_minutes} min` : 'on demand only'}
           </div>
           {run ? <RunDetails run={run} /> : <p className="text-xs">No sync has run yet.</p>}
+          <Button
+            size="sm"
+            variant="outline"
+            className="mt-3 w-full"
+            onClick={() => setPullsOpen(true)}
+            data-testid="windchill-pulls-open"
+          >
+            <Layers className="h-3.5 w-3.5 mr-1" />
+            Scheduled pulls
+          </Button>
         </PopoverContent>
       </Popover>
       <Button
@@ -115,6 +131,11 @@ export function WindchillSyncPanel() {
         <RefreshCw className={cn('h-3.5 w-3.5 mr-1', running && 'animate-spin')} />
         Sync now
       </Button>
+      <WindchillPullsDialog
+        open={pullsOpen}
+        onOpenChange={setPullsOpen}
+        syncMinutes={status.sync_minutes}
+      />
     </div>
   )
 }
@@ -132,6 +153,12 @@ function RunDetails({ run }: { run: WindchillSyncRun }) {
       <div className="grid grid-cols-2 gap-x-3 gap-y-0.5">
         <span className="text-muted-foreground">Checked</span>
         <span>{run.checked}</span>
+        {run.added > 0 && (
+          <>
+            <span className="text-muted-foreground">New, from scheduled pulls</span>
+            <span>{run.added}</span>
+          </>
+        )}
         <span className="text-muted-foreground">Changed in Windchill</span>
         <span>{run.changed}</span>
         <span className="text-muted-foreground">Links flagged for review</span>

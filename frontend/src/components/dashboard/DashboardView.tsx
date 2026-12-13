@@ -492,6 +492,10 @@ export function ChartCard({
     subtitle = `${d.y.name} against ${d.x.name}${d.color ? `, coloured by ${d.color.toLowerCase()}` : ''}`
   } else if (kind === 'kpi') {
     subtitle = ''
+  } else if (kind === 'history') {
+    const d = chartData as GroupedChartData
+    const split = d.split ? `, by ${d.split.name.toLowerCase()}` : ''
+    subtitle = `${measureName(d.measure, d.value_field)} at the end of each day${split} · ${d.records.toLocaleString()} records`
   } else {
     const d = chartData as GroupedChartData
     const by = d.group.step
@@ -519,7 +523,7 @@ export function ChartCard({
   }
   const drawable = !asTable && !['kpi', 'table'].includes(kind) && !problem
 
-  const wide = chart.kind === 'line' || chart.kind === 'trend' || chart.kind === 'table'
+  const wide = ['line', 'trend', 'table', 'history'].includes(chart.kind)
 
   const body = !chartData ? (
     <p className="text-sm text-muted-foreground py-6">Counting…</p>

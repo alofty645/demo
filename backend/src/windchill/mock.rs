@@ -3,7 +3,8 @@
 //! It answers the few Windchill REST Services (OData) requests the app makes,
 //! in the shape PTC documents: `ProdMgmt/Parts`, `DocMgmt/Documents` and
 //! `ChangeMgmt/ChangeNotices` with `$filter` (`Number eq`, `startswith(Number,..)`,
-//! `contains(Name,..)`, joined by `or`) and `$top`, single objects by key, and
+//! `contains(Name,..)`, `State/Value eq`, joined by `or` or by `and`), `$top`
+//! and `$skip`, single objects by key, and
 //! `ResultedByChangeObjects`. It checks HTTP basic credentials like a real
 //! server would.
 //!
@@ -273,19 +274,36 @@ enum Term {
     Contains(String, String),
 }
 
+/// How a filter's terms combine (the app never mixes `and` with `or`).
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Join {
+    Any,
+    All,
+}
+
 /// Parses the `$filter` forms the app sends; anything else is a 400, as a
 /// real OData service would answer an expression it can't evaluate.
-fn parse_filter(filter: &str) -> Option<Vec<Term>> {
+fn parse_filter(filter: &str) -> Option<(Vec<Term>, Join)> {
     let mut terms = Vec::new();
+    let mut join: Option<Join> = None;
     let mut rest = filter.trim();
     loop {
         let (term, after) = parse_term(rest)?;
         terms.push(term);
         let after = after.trim_start();
         if after.is_empty() {
-            return Some(terms);
+            return Some((terms, join.unwrap_or(Join::Any)));
         }
-        rest = after.strip_prefix("or ")?;
+        let (this, next) = if let Some(n) = after.strip_prefix("or ") {
+            (Join::Any, n)
+        } else {
+            (Join::All, after.strip_prefix("and ")?)
+        };
+        if join.is_some_and(|j| j != this) {
+            return None;
+        }
+        join = Some(this);
+        rest = next;
     }
 }
 
@@ -329,19 +347,24 @@ fn parse_term(s: &str) -> Option<(Term, &str)> {
     Some((Term::Eq(prop.trim().to_string(), value), after))
 }
 
-fn matches(entity: &Value, terms: &[Term]) -> bool {
+fn matches(entity: &Value, (terms, join): &(Vec<Term>, Join)) -> bool {
+    // `State/Value` reads a property of a complex value
     let prop = |name: &str| {
-        entity
-            .get(name)
+        name.split('/')
+            .try_fold(entity, |v, part| v.get(part))
             .and_then(Value::as_str)
             .unwrap_or("")
             .to_string()
     };
-    terms.iter().any(|t| match t {
+    let test = |t: &Term| match t {
         Term::Eq(p, v) => prop(p) == *v,
         Term::StartsWith(p, v) => prop(p).to_lowercase().starts_with(&v.to_lowercase()),
         Term::Contains(p, v) => prop(p).to_lowercase().contains(&v.to_lowercase()),
-    })
+    };
+    match join {
+        Join::Any => terms.iter().any(test),
+        Join::All => terms.iter().all(test),
+    }
 }
 
 fn odata_error(status: StatusCode, message: &str) -> Response {
@@ -389,12 +412,17 @@ async fn odata(
             .get("$top")
             .and_then(|t| t.parse::<usize>().ok())
             .unwrap_or(usize::MAX);
+        let skip = query
+            .get("$skip")
+            .and_then(|t| t.parse::<usize>().ok())
+            .unwrap_or(0);
         let value: Vec<Value> = store
             .objects
             .iter()
             .filter(|o| o.kind == *kind)
             .flat_map(|o| o.entities())
             .filter(|e| terms.as_ref().is_none_or(|t| matches(e, t)))
+            .skip(skip)
             .take(top)
             .collect();
         return Json(json!({
@@ -696,16 +724,35 @@ mod tests {
     fn filters_parse() {
         assert_eq!(
             parse_filter("Number eq 'BRK-1001'"),
-            Some(vec![Term::Eq("Number".into(), "BRK-1001".into())])
+            Some((
+                vec![Term::Eq("Number".into(), "BRK-1001".into())],
+                Join::Any
+            ))
         );
         assert_eq!(
             parse_filter("startswith(Number,'o''b') or contains(Name,'o''b')"),
-            Some(vec![
-                Term::StartsWith("Number".into(), "o'b".into()),
-                Term::Contains("Name".into(), "o'b".into())
-            ])
+            Some((
+                vec![
+                    Term::StartsWith("Number".into(), "o'b".into()),
+                    Term::Contains("Name".into(), "o'b".into())
+                ],
+                Join::Any
+            ))
         );
-        assert_eq!(parse_filter("Number eq 'x' and Name eq 'y'"), None);
+        assert_eq!(
+            parse_filter("startswith(Number,'BRK') and State/Value eq 'RELEASED'"),
+            Some((
+                vec![
+                    Term::StartsWith("Number".into(), "BRK".into()),
+                    Term::Eq("State/Value".into(), "RELEASED".into())
+                ],
+                Join::All
+            ))
+        );
+        assert_eq!(
+            parse_filter("Number eq 'x' and Name eq 'y' or Name eq 'z'"),
+            None
+        );
         assert_eq!(parse_filter("Number eq 'unterminated"), None);
     }
 
