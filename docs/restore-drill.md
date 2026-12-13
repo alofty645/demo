@@ -8,6 +8,8 @@ the schema. Takes about two minutes.
 - The `backup` service runs `pg_dump -Fc` every day at `BACKUP_SCHEDULE` (default `02:00`,
   container time `TZ`, default UTC) into the `backups` volume as
   `plm-YYYYmmdd-HHMMSS.dump`, keeping the newest `BACKUP_KEEP` (default 14).
+- File attachments are stored in the database, so every dump includes them and a restore
+  brings them back with their records. Expect dumps to grow with the files people attach.
 - A dump is written under a temporary name and renamed only when complete, so a failed
   run never replaces a good backup.
 - `scripts/restore.sh <dump> [--force]` refuses if the database already has records unless

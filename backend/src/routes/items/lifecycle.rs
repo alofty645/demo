@@ -726,6 +726,9 @@ pub async fn revise_item(
     // target's latest revision (suspect if the target moved past the pin).
     graph_engine::copy_links_to_revision(&mut tx, &actor, id, new_id, now).await?;
 
+    // The new Draft starts with the same files (shared bytes, own rows)
+    crate::attachments::copy_to_revision(&mut tx, id, new_id).await?;
+
     // Unpinned inbound links follow the new revision and become suspect
     let suspect_sources =
         graph_engine::propagate_suspects(&mut tx, &actor, id, new_id, now).await?;

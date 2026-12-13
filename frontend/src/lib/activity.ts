@@ -18,6 +18,8 @@ export const ACTION_LABELS: Record<string, string> = {
   CLEAR_SUSPECT: 'Cleared suspect',
   IMPORT: 'Imported',
   BASELINE: 'Baselined',
+  ATTACH: 'Attached file',
+  DETACH: 'Removed file',
 }
 
 export function actionLabel(action: string): string {
@@ -52,7 +54,10 @@ export type FieldLabeler = (key: string) => string
 
 /** The audit field to show beside a change; lifecycle and revision changes say it in the action already. */
 export function shownFieldKey(fieldKey: string | null): string | null {
-  return fieldKey === 'lifecycle_state' || fieldKey === 'revision' || fieldKey === 'approval_step'
+  return fieldKey === 'lifecycle_state' ||
+    fieldKey === 'revision' ||
+    fieldKey === 'approval_step' ||
+    fieldKey === 'attachments'
     ? null
     : fieldKey
 }
@@ -82,12 +87,22 @@ export function changeValues(e: AuditChange): { old: unknown; new: unknown } {
       }
       return { old: null, new: `${target} was revised` }
     }
+    case 'ATTACH':
+      return { old: null, new: fileName(e.new_value) }
+    case 'DETACH':
+      return { old: fileName(e.old_value), new: null }
     case 'BASELINE':
       // The baseline's name is the row's comment
       return { old: null, new: null }
     default:
       return { old: e.old_value, new: e.new_value }
   }
+}
+
+/** The file name in an ATTACH/DETACH row's value. */
+function fileName(value: unknown): string {
+  const v = value as { filename?: unknown } | null
+  return typeof v?.filename === 'string' ? v.filename : 'a file'
 }
 
 /** A stored JSON value as short readable text. */

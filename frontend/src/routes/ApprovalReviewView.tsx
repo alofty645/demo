@@ -1,7 +1,7 @@
 import { useState } from 'react'
 import { useQuery } from '@tanstack/react-query'
 import { useNavigate, useParams } from 'react-router-dom'
-import { ArrowLeft, Check, ExternalLink, GitCompare, X } from 'lucide-react'
+import { ArrowLeft, Check, ExternalLink, GitCompare, Paperclip, X } from 'lucide-react'
 import { getItemApproval } from '@/api/client'
 import type { ApprovalRequestView } from '@/api/types'
 import { Badge } from '@/components/ui/badge'
@@ -11,6 +11,7 @@ import { ScrollArea } from '@/components/ui/scroll-area'
 import { Textarea } from '@/components/ui/textarea'
 import { LifecycleBadge } from '@/components/LifecycleBadge'
 import { DiffView } from '@/components/approvals/DiffView'
+import { AttachmentsPanel } from '@/components/attachments/AttachmentsPanel'
 import { FlowSteps } from '@/components/approvals/FlowSteps'
 import { useApprove, useReject } from '@/lib/approvalActions'
 import { relativeTime } from '@/lib/editConflict'
@@ -113,6 +114,13 @@ export function ApprovalReviewView() {
               current={data.item}
               columnCount={data.diff.column_count}
             />
+            <div className="flex items-center gap-2 pt-4">
+              <Paperclip className="h-4 w-4 text-muted-foreground" />
+              <h3 className="font-medium">Files on this revision</h3>
+            </div>
+            <div className="max-w-xl">
+              <AttachmentsPanel itemId={data.item.id} editable={false} />
+            </div>
           </div>
         </ScrollArea>
 
